@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 
 import { sendConversationMessage } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { confirmTripCompensation } from '@/api/finance'
 import { closeNotification } from '@/api/notifications'
+import { acceptRequest, deleteRequest } from '@/api/trips'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useNotificationsStore } from '@/stores/notifications'
 import type { AppNotification } from '@/types/notifications'
 import { conversationTime } from '@/utils/conversations'
@@ -81,6 +83,25 @@ const isDirectChat = computed(() => item.value.kind === 'direct_chat')
 const unread = computed(() => chatUnreadOf(item.value))
 
 /**
+ * Заявка на участие (28.11.2026).
+ *
+ * У карточки свои кнопки («Принять», «Чат», «Отклонить») и нет «ОК»:
+ * уведомление закрывается не человеком, а решением по тикету. Содержимое
+ * собирается здесь из `subject*`: аватарка и имя кандидата кликабельны,
+ * а `body` сервера остаётся простым текстом для остальных потребителей.
+ */
+const isParticipantRequest = computed(
+  () => item.value.kind === 'participant_request',
+)
+
+const canActOnRequest = computed(
+  () =>
+    isParticipantRequest.value &&
+    item.value.tripId !== null &&
+    item.value.subjectUserId !== null,
+)
+
+/**
  * «Текущий список общих продуктов» — только у закупки (§3.14).
  *
  * Карточка закупки ведёт двумя путями: сразу в модалку закупки и просто
@@ -109,6 +130,12 @@ const genericTab = computed(() => {
     kind === 'direct_chat' ||
     kind === 'trip_chat' ||
     /**
+     * Заявка на участие (28.11.2026): кнопки решают тикет, перехода
+     * на вкладку не нужно. Вторая кнопка «Участники» отвлекала бы
+     * от «Принять»/«Отклонить».
+     */
+    kind === 'participant_request' ||
+    /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
      * или в «Гостевую» с историей некуда. Деньги открыты, но это его
@@ -135,7 +162,11 @@ const genericTabLabel = computed(() =>
  * Остальные виды, включая все новые, закрываются удалением карточки.
  */
 const canMarkOk = computed(
-  () => !isTransfer.value && !isPaymentRequest.value,
+  () =>
+    !isTransfer.value &&
+    !isPaymentRequest.value &&
+    // Заявку не закрывают «ОК»: она уходит, когда её приняли или отклонили.
+    !isParticipantRequest.value,
 )
 
 /**
@@ -250,6 +281,65 @@ async function markOk(): Promise<void> {
   } finally {
     isBusy.value = false
   }
+}
+
+/**
+ * «Принять» заявку — та же ручка, что у вкладки «Участники» (28.11.2026).
+ *
+ * Решение принимает сервер; карточку он же удаляет из панели (она теряет
+ * предмет), поэтому после ответа перечитываем секции. `going` — человек
+ * сразу идёт: у заявки нет промежуточного «пока не решил», это ответ
+ * организатора, а не приглашённого.
+ */
+async function acceptApplication(): Promise<void> {
+  const { tripId, subjectUserId } = item.value
+
+  if (!canActOnRequest.value || tripId === null || subjectUserId === null) return
+  if (isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+
+  try {
+    await acceptRequest(tripId, subjectUserId, 'going')
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось принять заявку')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+/** «Отклонить» заявку — `DELETE /trips/:id/requests/:userId`. */
+async function declineApplication(): Promise<void> {
+  const { tripId, subjectUserId } = item.value
+
+  if (!canActOnRequest.value || tripId === null || subjectUserId === null) return
+  if (isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+
+  try {
+    await deleteRequest(tripId, subjectUserId)
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось отклонить заявку')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+/**
+ * «Чат» с кандидатом — пока не функциональна (заказчик, 28.11.2026).
+ *
+ * Кнопка стоит в карточке и в «Участниках», но личного диалога с человеком,
+ * который ещё не в походе, в проекте нет: `POST /conversations/direct`
+ * требует общего похода. Записан в техдолг (`backlog.md` §57); до тех пор
+ * кнопка честно неактивна, а не молчит после нажатия.
+ */
+function openCandidateChat(): void {
+  // Намеренно пусто: реализация ждёт решения по личным диалогам.
 }
 
 /**
@@ -402,9 +492,44 @@ function openDirectChat(): void {
         последние сообщения: заголовок уже показывает последнее, повторять
         его абзацем незачем.
       -->
-      <p v-if="!isChat" class="text-xs leading-relaxed text-text">
+      <p v-if="!isChat && !isParticipantRequest" class="text-xs leading-relaxed text-text">
         {{ plain(item.body) }}
       </p>
+
+      <!--
+        Содержимое заявки (28.11.2026): аватарка и имя кандидата —
+        кликабельные, ведут в его профиль. Собираем здесь, а не из `body`:
+        аватарку и ссылку текстом не передать.
+      -->
+      <div
+        v-if="isParticipantRequest && item.subjectUserId"
+        class="flex items-center gap-2 text-xs leading-relaxed text-text"
+        :data-test="`${testPrefix}-request-subject`"
+      >
+        <RouterLink
+          :to="{ name: 'person', params: { id: item.subjectUserId } }"
+          class="shrink-0"
+          :aria-label="`Профиль: ${item.subjectName ?? 'кандидат'}`"
+          :data-test="`${testPrefix}-request-avatar`"
+        >
+          <UserAvatar
+            :src="item.subjectAvatarUrl"
+            :alt="item.subjectName ?? 'Кандидат'"
+            :size="32"
+          />
+        </RouterLink>
+
+        <span>
+          <RouterLink
+            :to="{ name: 'person', params: { id: item.subjectUserId } }"
+            class="font-medium text-text underline-offset-2 hover:text-primary hover:underline"
+            :data-test="`${testPrefix}-request-name`"
+          >
+            {{ item.subjectName ?? 'Кандидат' }}
+          </RouterLink>
+          желает принять участие
+        </span>
+      </div>
 
       <!--
         Перевод ушедшему: «Бухгалтерия» закрыта, подтвердить можно только
@@ -471,6 +596,45 @@ function openDirectChat(): void {
           @click="confirm()"
         >
           Подтвердить
+        </button>
+
+        <button
+          v-if="canActOnRequest"
+          type="button"
+          class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-request-accept`"
+          @click="acceptApplication()"
+        >
+          Принять
+        </button>
+
+        <!--
+          «Чат» пока не функциональна (заказчик, 28.11.2026): личного
+          диалога с человеком вне похода в проекте нет. Неактивная кнопка
+          честнее молчащего клика; техдолг — `backlog.md` §57.
+        -->
+        <button
+          v-if="canActOnRequest"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
+          disabled
+          title="Скоро: личный чат с кандидатом"
+          :data-test="`${testPrefix}-request-chat`"
+          @click="openCandidateChat()"
+        >
+          Чат
+        </button>
+
+        <button
+          v-if="canActOnRequest"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-request-decline`"
+          @click="declineApplication()"
+        >
+          Отклонить
         </button>
 
         <button

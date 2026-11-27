@@ -75,6 +75,28 @@ export class NotificationDto {
   compensationId: string | null;
 
   @ApiProperty({
+    description:
+      'Кандидат, подавший заявку: по нему карточка participant_request ' +
+      'принимает и отклоняет заявку. У остальных видов null',
+    nullable: true,
+  })
+  subjectUserId: string | null;
+
+  @ApiProperty({
+    description:
+      'Имя кандидата для содержимого карточки заявки; иначе null',
+    nullable: true,
+  })
+  subjectName: string | null;
+
+  @ApiProperty({
+    description:
+      'Аватарка кандидата для содержимого карточки заявки; иначе null',
+    nullable: true,
+  })
+  subjectAvatarUrl: string | null;
+
+  @ApiProperty({
     description: 'Сколько непрочитанных в этом чате; только у чатов',
     nullable: true,
   })

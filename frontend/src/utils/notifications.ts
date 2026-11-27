@@ -97,7 +97,12 @@ export function notificationPreview(notification: AppNotification): string {
  */
 export function canReadAllSection(items: readonly AppNotification[]): boolean {
   return items.some(
-    (item) => item.kind !== 'money_transfer' && item.kind !== 'payment_request',
+    (item) =>
+      item.kind !== 'money_transfer' &&
+      item.kind !== 'payment_request' &&
+      // Заявку двойная галочка не закрывает: её ещё не разобрали
+      // (28.11.2026, то же правило, что у сервера).
+      item.kind !== 'participant_request',
   )
 }
 
@@ -116,6 +121,7 @@ const TRIP_TAB_BY_KIND: Partial<Record<NotificationKind, string>> = {
   tent_lost: 'route',
   participant_joined: 'members',
   participant_left: 'members',
+  participant_request: 'members',
   role_assigned: 'members',
   role_removed: 'members',
   transfer_seat: 'transfer',

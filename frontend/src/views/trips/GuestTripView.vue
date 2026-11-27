@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { subscribeTripEvents } from '@/api/events'
 import { listObjectsByIds } from '@/api/objects'
 import { createRequest, deleteRequest, fetchGuestTrip, listRequests } from '@/api/trips'
 import { ApiError } from '@/api/errors'
@@ -302,6 +303,54 @@ function showPresence(person: TripParticipant): boolean {
 }
 
 onMounted(load)
+
+/**
+ * «Гостевая» живёт по SSE (28.11.2026).
+ *
+ * Заказчик: админ меняет свойства похода и состав, а гостевые других
+ * пользователей не реагируют. Шапку обновляет `TripView`, но содержимое
+ * «Гостевой» — свой запрос (`GET /trips/:id/guest`), и его надо перечитать.
+ * Канал общий с шапкой (`trip`), проверка на сервере — видимость похода,
+ * поэтому работает и у гостя.
+ *
+ * Без `isLoading`: перезагрузка по сигналу не должна на миг подменять
+ * экран «Загружаем…» и размонтировать открытый чат.
+ */
+let stopLive: (() => void) | null = null
+
+async function refreshGuest(): Promise<void> {
+  if (isLoading.value) return
+
+  try {
+    const fresh = await fetchGuestTrip(props.tripId)
+    trip.value = fresh
+    await resolveObjects(`${fresh.routeText}\n${fresh.requirementsText ?? ''}`)
+    await loadMyRequest()
+  } catch {
+    // Следующий кадр, фокус окна или F5 догонят: данные уже на сервере.
+  }
+}
+
+watch(
+  () => props.tripId,
+  (tripId) => {
+    stopLive?.()
+    stopLive = subscribeTripEvents(
+      tripId,
+      (event) => {
+        if (event.scope !== 'trip') return
+        void refreshGuest()
+      },
+      'trip',
+    )
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  stopLive?.()
+  stopLive = null
+})
 </script>
 
 <template>

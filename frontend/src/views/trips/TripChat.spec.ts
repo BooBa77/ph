@@ -112,6 +112,27 @@ describe('TripChat', () => {
     expect(wrapper.find('[data-test="chat-messages"]').text()).toContain('Взял горелку')
   })
 
+  /**
+   * Порядок показа развёрнут (28.11.2026): заказчик просил «сперва новые».
+   * Сервер по-прежнему отдаёт хронологию — переворачивает только показ.
+   */
+  it('новые сообщения сверху, старые снизу', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [
+        message({ id: '1', body: 'Старое' }),
+        message({ id: '2', body: 'Новое' }),
+      ],
+      hasMore: false,
+    })
+
+    const wrapper = await mountChat()
+
+    const items = wrapper.findAll('[data-test="chat-messages"] li')
+    expect(items).toHaveLength(2)
+    expect(items[0]?.text()).toContain('Новое')
+    expect(items[1]?.text()).toContain('Старое')
+  })
+
   it('пустой чат приглашает написать', async () => {
     const wrapper = await mountChat()
 

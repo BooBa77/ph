@@ -476,10 +476,12 @@ async function load(id: string) {
  * Поэтому «1 декабря — 5 декабря» и «Залог участия» на второй вкладке
  * браузера оставались прежними до перезахода.
  *
- * Слушаем канал «Снаряжения» (`gear` по умолчанию): канал на бэкенде один
- * на поход, а `scope` в кадре говорит, чьё это изменение. Подписка нужна
- * только участнику — у гостя вкладок «Снаряжения» нет, и сервер ответил бы
- * `403`, а клиент переподключался бы в пустоту.
+ * Слушаем общий канал похода (`/api/trips/:id/events`, 28.11.2026): он
+ * проверяет **видимость** похода, а не участие, поэтому подписка работает
+ * и у гостя. Раньше здесь стоял канал «Снаряжения» и только для состава —
+ * гость не подписывался ни на что, и смена дат, цели или видимости висела
+ * до перезагрузки (замечание заказчика). Канал на бэкенде один на поход,
+ * а `scope` в кадре говорит, чьё это изменение.
  */
 let stopLive: (() => void) | null = null
 
@@ -490,13 +492,14 @@ function listenForTripChanges(id: string) {
   stopLive?.()
   stopLive = null
 
-  const isParticipant = isTripParticipant.value
-  if (!isParticipant) return
-
-  stopLive = subscribeTripEvents(id, (event) => {
-    if (event.scope !== 'trip') return
-    void refreshTrip()
-  })
+  stopLive = subscribeTripEvents(
+    id,
+    (event) => {
+      if (event.scope !== 'trip') return
+      void refreshTrip()
+    },
+    'trip',
+  )
 }
 
 /**

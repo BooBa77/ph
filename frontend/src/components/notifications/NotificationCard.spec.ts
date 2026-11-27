@@ -1,11 +1,11 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import NotificationCard from '@/components/notifications/NotificationCard.vue'
 import type { AppNotification } from '@/types/notifications'
 
-const { push, notificationsApi, conversationsApi, financeApi } = vi.hoisted(() => ({
+const { push, notificationsApi, conversationsApi, financeApi, tripsApi } = vi.hoisted(() => ({
   push: vi.fn(),
   notificationsApi: {
     listNotifications: vi.fn(),
@@ -13,12 +13,22 @@ const { push, notificationsApi, conversationsApi, financeApi } = vi.hoisted(() =
   },
   conversationsApi: { sendConversationMessage: vi.fn() },
   financeApi: { confirmTripCompensation: vi.fn() },
+  tripsApi: { acceptRequest: vi.fn(), deleteRequest: vi.fn() },
 }))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push }),
+  // Карточка импортирует RouterLink напрямую: в моке он должен быть.
+  RouterLink: {
+    name: 'RouterLink',
+    props: ['to'],
+    template: '<a><slot /></a>',
+  },
+}))
 vi.mock('@/api/notifications', () => notificationsApi)
 vi.mock('@/api/conversations', () => conversationsApi)
 vi.mock('@/api/finance', () => financeApi)
+vi.mock('@/api/trips', () => tripsApi)
 
 function notification(overrides: Partial<AppNotification> = {}): AppNotification {
   return {
@@ -30,6 +40,9 @@ function notification(overrides: Partial<AppNotification> = {}): AppNotification
     conversationId: '1268',
     tripId: '193',
     compensationId: '55',
+    subjectUserId: null,
+    subjectName: null,
+    subjectAvatarUrl: null,
     unreadCount: null,
     viewerDeclined: null,
     preview: [],
@@ -80,6 +93,7 @@ function mountCard(
       expanded: options.expanded ?? true,
       testPrefix: options.testPrefix ?? 'rail',
     },
+    global: { stubs: { RouterLink: RouterLinkStub } },
   })
 }
 
@@ -105,6 +119,8 @@ beforeEach(() => {
     action: null,
   })
   financeApi.confirmTripCompensation.mockResolvedValue({})
+  tripsApi.acceptRequest.mockResolvedValue({})
+  tripsApi.deleteRequest.mockResolvedValue(undefined)
 })
 
 describe('NotificationCard', () => {
@@ -117,6 +133,49 @@ describe('NotificationCard', () => {
     )
     expect(wrapper.find('[data-test="rail-confirm"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="rail-reply-input"]').exists()).toBe(false)
+  })
+
+  /**
+   * Заявка на участие (28.11.2026). Заказчик: заголовок «Запрос на участие»,
+   * анонс — имя кандидата, содержимое — аватарка и кликабельное имя,
+   * кнопки «Принять», «Чат», «Отклонить», «ОК» нет.
+   */
+  it('заявка: имя и аватарка кандидата, решения, без «ОК»', async () => {
+    const wrapper = mountCard(
+      notification({
+        kind: 'participant_request',
+        title: 'Запрос на участие',
+        announce: 'Анна',
+        body: 'Анна желает принять участие',
+        conversationId: null,
+        compensationId: null,
+        subjectUserId: 'u-anna',
+        subjectName: 'Анна',
+        subjectAvatarUrl: '/api/uploads/avatars/anna.webp',
+      }),
+    )
+
+    expect(wrapper.find('[data-test="rail-request-subject"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-request-subject"]').text()).toContain(
+      'желает принять участие',
+    )
+    const link = wrapper.getComponent('[data-test="rail-request-name"]')
+    expect(link.text()).toBe('Анна')
+    expect(link.props('to')).toEqual({ name: 'person', params: { id: 'u-anna' } })
+
+    expect(wrapper.find('[data-test="rail-request-accept"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-request-decline"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-request-chat"]').exists()).toBe(true)
+    // «ОК» у заявки нет: её закрывает решение, а не человек.
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="rail-request-accept"]').trigger('click')
+    await flushPromises()
+    expect(tripsApi.acceptRequest).toHaveBeenCalledWith('193', 'u-anna', 'going')
+
+    await wrapper.get('[data-test="rail-request-decline"]').trigger('click')
+    await flushPromises()
+    expect(tripsApi.deleteRequest).toHaveBeenCalledWith('193', 'u-anna')
   })
 
   /**

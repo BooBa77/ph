@@ -17,6 +17,8 @@ import {
   type NotificationKind,
 } from './entities/notification.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
+import { TripParticipantRole } from './entities/trip-participant-role.entity';
+import { Role } from './entities/role.entity';
 import { Trip } from './entities/trip.entity';
 import {
   NOTIFICATION_PREVIEW_CHARS,
@@ -37,6 +39,7 @@ import {
   notificationPriority,
   participantJoinedText,
   participantLeftText,
+  participantRequestText,
   paymentRequestText,
   roleAssignedText,
   roleRemovedText,
@@ -71,8 +74,16 @@ const MONEY_KINDS: NotificationKind[] = [
  *
  * `money_transfer` висит до подтверждения или 72 часов, `payment_request` —
  * до оплаты или собственного «ОК». Остальное удаляется без архива.
+ *
+ * `participant_request` (28.11.2026) — тоже действие: заявку ещё не
+ * разобрали, и «прочитал» не значит «решил». Двойная галочка не должна
+ * стирать карточку, по которой ждут ответа кандидату.
  */
-const READ_ALL_KEEPS: NotificationKind[] = ['money_transfer', 'payment_request'];
+const READ_ALL_KEEPS: NotificationKind[] = [
+  'money_transfer',
+  'payment_request',
+  'participant_request',
+];
 
 /**
  * Активный состав (§4.1): `going`, `maybe`, `helping`.
@@ -140,6 +151,7 @@ interface NotificationInsert {
   conversationId?: string | null;
   tripId?: string | null;
   compensationId?: string | null;
+  subjectUserId?: string | null;
 }
 
 /**
@@ -202,6 +214,7 @@ export class NotificationsService {
 
     const rows = await manager.find(Notification, {
       where: { recipientUserId: userId, archivedAt: IsNull() },
+      relations: { subjectUser: true },
       order: { updatedAt: 'DESC' },
     });
 
@@ -381,9 +394,9 @@ export class NotificationsService {
           WHERE "recipient_user_id" = $1
             AND "trip_id" = $2
             AND "archived_at" IS NULL
-            AND "kind" NOT IN ($3, $4)
+            AND "kind" NOT IN ($3, $4, $5)
         RETURNING "id"`,
-        [userId, String(tripId), READ_ALL_KEEPS[0], READ_ALL_KEEPS[1]],
+        [userId, String(tripId), READ_ALL_KEEPS[0], READ_ALL_KEEPS[1], READ_ALL_KEEPS[2]],
       ),
     );
 
@@ -1212,6 +1225,93 @@ export class NotificationsService {
   }
 
   /**
+   * Заявка на участие — `participant_request` (28.11.2026).
+   *
+   * Получатели — организаторы похода, поэтому аудиторию собирает
+   * `organizerRecipientIds`, а не `tripAudience`: заявку решают они,
+   * остальному составу она не адресована. Ключ содержит кандидата:
+   * повторная заявка того же человека обновляет карточку, вторая заявка
+   * другого — вторая карточка.
+   *
+   * Вызывается в транзакции создания тикета: карточка не должна появиться,
+   * если заявка откатилась. Кадр `notifications` шлёт вызывающий после
+   * COMMIT.
+   */
+  async notifyParticipantRequest(
+    manager: EntityManager,
+    params: {
+      tripId: string;
+      subjectUserId: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+    if (recipients.length === 0) return [];
+
+    const subject = await this.userSummary(manager, params.subjectUserId);
+
+    return this.notifyTripCards(manager, {
+      tripId: params.tripId,
+      kind: 'participant_request',
+      ...participantRequestText(subject.displayName),
+      dedupKey: `participant_request:${params.tripId}:${params.subjectUserId}`,
+      recipientIds: recipients,
+      subjectUserId: params.subjectUserId,
+    });
+  }
+
+  /**
+   * Кому адресована заявка: организатор и соорганизаторы (§4.1).
+   *
+   * Организатор — колонка `trips.organizer_user_id`; соорганизаторы — роль
+   * `coOrganizer` в составе (то же правило, что `isOrganizerOrCoOrganizer`
+   * у `TripsService`). Виртуальных здесь быть не может: организатор —
+   * живой автор, роль выдаётся только человеку с аккаунтом.
+   */
+  async organizerRecipientIds(
+    manager: EntityManager,
+    tripId: string,
+  ): Promise<string[]> {
+    const trip = await manager.findOne(Trip, { where: { id: tripId } });
+    if (!trip) return [];
+
+    const ids = [trip.organizerUserId];
+
+    const role = await manager.findOne(Role, {
+      where: { code: 'coOrganizer' },
+    });
+
+    if (role) {
+      const rows = await manager.find(TripParticipantRole, {
+        where: { tripId, roleId: role.id },
+      });
+
+      for (const row of rows) ids.push(row.userId);
+    }
+
+    return uniqueIds(ids);
+  }
+
+  /**
+   * Заявка разобрана — карточки больше нет (28.11.2026).
+   *
+   * Приняли или отклонили — неважно: тикета нет, и уведомление теряет
+   * предмет. Возвращаются получатели, чьи строки ушли, чтобы вызвающий
+   * после COMMIT отправил им кадр `notifications`.
+   */
+  async dropParticipantRequest(
+    manager: EntityManager,
+    tripId: string,
+    subjectUserId: string,
+  ): Promise<string[]> {
+    return this.dropCards(
+      manager,
+      'participant_request',
+      `participant_request:${tripId}:${subjectUserId}`,
+    );
+  }
+
+  /**
    * Кому лично адресована карточка (§4.2): виртуальному — его ведущему.
    *
    * У человека без аккаунта входа нет. Если владельца нет (так не должно
@@ -1461,6 +1561,7 @@ export class NotificationsService {
       kind: NotificationKind;
       dedupKey: string;
       recipientIds: readonly string[];
+      subjectUserId?: string | null;
     } & NotificationText,
   ): Promise<string[]> {
     const recipients = uniqueIds(params.recipientIds);
@@ -1474,6 +1575,7 @@ export class NotificationsService {
         body: params.body,
         dedupKey: params.dedupKey,
         tripId: params.tripId,
+        subjectUserId: params.subjectUserId ?? null,
       });
     }
 
@@ -1489,12 +1591,13 @@ export class NotificationsService {
   private async userSummary(
     manager: EntityManager,
     userId: string,
-  ): Promise<{ displayName: string; gender: UserGender | null }> {
+  ): Promise<{ displayName: string; gender: UserGender | null; avatarUrl: string | null }> {
     const user = await manager.findOne(User, { where: { id: userId } });
 
     return {
       displayName: user?.displayName ?? 'Участник',
       gender: user?.gender ?? null,
+      avatarUrl: user?.avatarUrl ?? null,
     };
   }
 
@@ -1524,6 +1627,9 @@ export class NotificationsService {
       conversationId: row.conversationId,
       tripId: row.tripId,
       compensationId: row.compensationId,
+      subjectUserId: row.subjectUserId,
+      subjectName: row.subjectUser?.displayName ?? null,
+      subjectAvatarUrl: row.subjectUser?.avatarUrl ?? null,
       unreadCount,
       /**
        * Ушёл ли смотрящий из похода — только для перевода (25.11.2026).
@@ -1655,6 +1761,23 @@ export class NotificationsService {
         insert.compensationId ?? null,
       ],
     );
+
+    /**
+     * Кандидат заявки — отдельным UPDATE (28.11.2026).
+     *
+     * Колонка нужна только `participant_request`; тянуть её в общий INSERT
+     * значило бы добавить десятый параметр всем видам и переписать полсотни
+     * проверок ради одного. Две строки на организатора дешевле.
+     */
+    if (insert.subjectUserId) {
+      await manager.query(
+        `UPDATE "notifications"
+            SET "subject_user_id" = $3
+          WHERE "recipient_user_id" = $1
+            AND "dedup_key" = $2`,
+        [insert.recipientUserId, insert.dedupKey, insert.subjectUserId],
+      );
+    }
   }
 
   /**

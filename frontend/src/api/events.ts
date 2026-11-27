@@ -41,7 +41,7 @@ import { useAuthStore } from '@/stores/auth'
 export type TripEventScope = 'gear' | 'checklist' | 'finance' | 'meals' | 'diary' | 'route' | 'trip'
 
 /** Адрес потока: у «Снаряжения», «Бухгалтерии», «Питания» и «Дневника» свои контроллеры. */
-export type TripEventChannel = 'gear' | 'finance' | 'meals' | 'diary'
+export type TripEventChannel = 'gear' | 'finance' | 'meals' | 'diary' | 'trip'
 
 export interface TripEvent {
   scope: TripEventScope
@@ -444,6 +444,11 @@ const tripStreams = new Map<string, TripEventStream>()
  * «Питания» и «Дневника» свои контроллеры), но кадры получают все
  * подписчики похода: вкладка сама смотрит на `scope`. Отписка последнего
  * закрывает поток — держать соединение без слушателей незачем.
+ *
+ * **Канал `trip` открыт и гостю** (28.11.2026): `GET /api/trips/:id/events`
+ * проверяет видимость похода, а не участие. До этого шапка подписывалась
+ * на «Снаряжение» только для состава, и у гостя смена дат, цели или
+ * состава не появлялась без перезагрузки.
  */
 export function subscribeTripEvents(
   tripId: string,
@@ -463,8 +468,13 @@ export function subscribeTripEvents(
       stop: () => undefined,
     }
 
+    const url =
+      channel === 'trip'
+        ? `/api/trips/${tripId}/events`
+        : `/api/trips/${tripId}/${channel}/events`
+
     created.stop = openSseStream({
-      url: `/api/trips/${tripId}/${channel}/events`,
+      url,
       parse: parseSseFrame,
       onEvent: (event) => {
         for (const listener of [...listeners]) listener(event)

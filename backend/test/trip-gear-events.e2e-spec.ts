@@ -278,6 +278,79 @@ describe('Живые изменения снаряжения (e2e)', () => {
     await response.body?.cancel();
   });
 
+  /**
+   * Гость публичного похода (28.11.2026). Заказчик: «Админ меняет свойства
+   * похода — даты, цель, состав, — а гостевые других пользователей не
+   * реагируют». Каналы вкладок гостю закрыты, поэтому появился общий
+   * `GET /trips/:id/events`: проверка — видимость похода, а не участие.
+   */
+  it(
+    'гость публичного похода получает событие по общему каналу',
+    async () => {
+      const controller = new AbortController();
+      const response = await fetch(
+        `${baseUrl}/api/trips/${tripId}/events`,
+        {
+          headers: {
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${strangerToken}`,
+          },
+          signal: controller.signal,
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain(
+        'text/event-stream',
+      );
+      expect(response.headers.get('x-accel-buffering')).toBe('no');
+
+      const reader = response.body!.getReader();
+      const head = await readUntil(reader, 'retry:');
+      expect(head).toContain('retry: 3000');
+
+      // Организатор меняет свойства похода — гость должен узнать.
+      await call('patch', `/api/trips/${tripId}`, organizerToken, {
+        announcement: 'Гость тоже видит правку',
+      }).expect(200);
+
+      const frame = await readUntil(reader, '"scope":"trip"');
+      expect(frame).toContain('event: trip');
+      expect(frame).toContain(organizerId);
+
+      controller.abort();
+      await reader.cancel().catch(() => undefined);
+    },
+    15_000,
+  );
+
+  it('гостю приватного похода общий канал не открывается — 404', async () => {
+    await dataSource.query(
+      `UPDATE trips SET visibility = 'private' WHERE id = $1`,
+      [tripId],
+    );
+
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/trips/${tripId}/events`,
+        {
+          headers: {
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${strangerToken}`,
+          },
+        },
+      );
+
+      expect(response.status).toBe(404);
+      await response.body?.cancel();
+    } finally {
+      await dataSource.query(
+        `UPDATE trips SET visibility = 'public' WHERE id = $1`,
+        [tripId],
+      );
+    }
+  });
+
   it('чек-лист похода шлёт событие в тот же канал', async () => {
     const events = app.get(TripEventsService);
     const received: string[] = [];

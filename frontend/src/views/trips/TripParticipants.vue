@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/errors'
+import { subscribeTripEvents } from '@/api/events'
 import { getTripDeparture } from '@/api/finance'
 import type { TripDeparture } from '@/types/finance'
 import {
@@ -488,7 +489,57 @@ async function loadVirtuals() {
   }
 }
 
-watch(() => props.trip.id, load, { immediate: true })
+/**
+ * Живые тикеты и состав (28.11.2026).
+ *
+ * Заказчик: «Анна попросилась в чат, а у админа запрос появляется только
+ * при обновлении страницы». Экран не держал поток вовсе: `listRequests`
+ * читался один раз на монтировании. Теперь вкладка слушает общий канал
+ * похода и перечитывает оба списка по `scope = trip`; событие шлют
+ * создание заявки, принятие, отказ и правки состава.
+ *
+ * `load()` здесь не годится: он поднимает «Загружаем…» и сбрасывает
+ * прокрутку. Для события — тихое перечитывание, ошибку которого не
+ * показываем: живые данные — удобство, а не загрузка экрана.
+ */
+let stopLive: (() => void) | null = null
+
+async function refreshLive(): Promise<void> {
+  if (isLoading.value) return
+
+  try {
+    const [people, tickets] = await Promise.all([
+      listParticipants(props.trip.id),
+      listRequests(props.trip.id),
+    ])
+    participants.value = people
+    requests.value = tickets
+  } catch {
+    // Следующее событие, фокус окна или F5 догонят.
+  }
+}
+
+watch(
+  () => props.trip.id,
+  (tripId) => {
+    void load()
+    stopLive?.()
+    stopLive = subscribeTripEvents(
+      tripId,
+      (event) => {
+        if (event.scope !== 'trip') return
+        void refreshLive()
+      },
+      'trip',
+    )
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  stopLive?.()
+  stopLive = null
+})
 
 /** Общая обёртка: один запрос, одна ошибка, одна перезагрузка после. */
 async function act(userId: string | null, action: () => Promise<unknown>) {
@@ -955,6 +1006,22 @@ function invite(person: UserSearchResult) {
                 @click="accept(request.userId, 'going')"
               >
                 Принять
+              </button>
+              <!--
+                «Чат» с кандидатом — пока не функциональна (заказчик,
+                28.11.2026): личного диалога с человеком, который ещё не
+                в походе, нет. Та же кнопка в карточке уведомления;
+                техдолг — `backlog.md` §57.
+              -->
+              <button
+                v-if="!hasEnded"
+                type="button"
+                class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
+                disabled
+                title="Скоро: личный чат с кандидатом"
+                :data-test="`chat-${request.userId}`"
+              >
+                Чат
               </button>
               <button
                 type="button"

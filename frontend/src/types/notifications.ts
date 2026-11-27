@@ -35,6 +35,7 @@ export type NotificationKind =
   | 'trip_deposit'
   | 'participant_joined'
   | 'participant_left'
+  | 'participant_request'
   | 'transfer_seat'
   | 'transfer_lost'
   | 'tent_lost'
@@ -76,6 +77,14 @@ export interface AppNotification {
   tripId: string | null
   /** Перевод, если карточка денежная: по нему подтверждение. */
   compensationId: string | null
+  /**
+   * Кандидат, подавший заявку (`participant_request`, 28.11.2026).
+   * По нему карточка показывает аватарку и имя и принимает/отклоняет
+   * заявку; у остальных видов `null`.
+   */
+  subjectUserId: string | null
+  subjectName: string | null
+  subjectAvatarUrl: string | null
   /** Непрочитанных в этом чате; только у чатов, иначе `null`. */
   unreadCount: number | null
   /**

@@ -41,6 +41,7 @@ import { TripType } from './entities/trip-type.entity';
 import { Trip } from './entities/trip.entity';
 import { Vehicle } from './entities/vehicle.entity';
 import { TripsController } from './trips.controller';
+import { TripEventsController } from './trip-events.controller';
 import { TripContentInterceptor } from './trip-content.interceptor';
 import { TripEventsService } from './trip-events.service';
 import { TripsService } from './trips.service';
@@ -131,6 +132,8 @@ import { ObjectsService } from './objects.service';
   ],
   controllers: [
     TripsController,
+    // Поток изменений похода для гостя (28.11.2026): только сигнал, без данных.
+    TripEventsController,
     TripMealsController,
     TripMealsEventsController,
     TripFinanceController,

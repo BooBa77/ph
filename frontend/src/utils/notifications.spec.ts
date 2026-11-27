@@ -39,6 +39,9 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
     conversationId: null,
     tripId: '810',
     compensationId: null,
+    subjectUserId: null,
+    subjectName: null,
+    subjectAvatarUrl: null,
     unreadCount: null,
     viewerDeclined: null,
     preview: [],
@@ -101,6 +104,14 @@ describe('двойная галочка', () => {
     expect(
       canReadAllSection([card({ kind: 'payment_request' }), card({ kind: 'money_transfer' })]),
     ).toBe(false)
+    // Заявку на участие тоже не закрываем: её ещё не разобрали (28.11.2026).
+    expect(canReadAllSection([card({ kind: 'participant_request' })])).toBe(false)
+    expect(
+      canReadAllSection([
+        card({ kind: 'participant_request' }),
+        card({ kind: 'trip_chat' }),
+      ]),
+    ).toBe(true)
     expect(canReadAllSection([])).toBe(false)
   })
 })

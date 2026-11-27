@@ -31,6 +31,16 @@ vi.mock('@/api/trips', () => ({
   deleteRequest: vi.fn(),
 }))
 vi.mock('@/api/objects', () => ({ listObjectsByIds: vi.fn() }))
+
+/**
+ * Поток похода: «Гостевая» слушает его с 28.11.2026. `subscribeConversationEvents`
+ * нужен чату похода внутри секции — без заглушки он открывал бы сеть.
+ */
+const events = vi.hoisted(() => ({
+  subscribeTripEvents: vi.fn(),
+  subscribeConversationEvents: vi.fn(),
+}))
+vi.mock('@/api/events', () => events)
 vi.mock('@/api/diary', () => ({
   getTripAlmanac: vi.fn(),
   createAlmanacEntry: vi.fn(),
@@ -95,6 +105,8 @@ describe('GuestTripView', () => {
     mocked.listTripChats.mockResolvedValue([])
     mocked.markTripChatRead.mockResolvedValue(undefined)
     mocked.listRequests.mockResolvedValue([])
+    events.subscribeTripEvents.mockReturnValue(() => {})
+    events.subscribeConversationEvents.mockReturnValue(() => {})
     mockedObjects.listObjectsByIds.mockResolvedValue([])
     mockedDiary.getTripAlmanac.mockResolvedValue({
       tripId: '7',
@@ -114,6 +126,39 @@ describe('GuestTripView', () => {
     expect(wrapper.find('[data-test="guest-frame"]').text()).toContain('коммерческий')
     expect(wrapper.find('[data-test="guest-route"]').text()).toContain('Подход')
     expect(wrapper.find('[data-test="guest-requirements"]').text()).toContain('кошки')
+  })
+
+  /**
+   * Замечание заказчика 28.11.2026: «Админ меняет свойства похода — даты,
+   * цель, состав, — а гостевые других пользователей не реагируют».
+   * «Гостевая» слушает общий канал похода (`channel = trip`, доступен гостю)
+   * и перечитывает свой запрос без перезагрузки.
+   */
+  it('перечитывает обзор по событию похода, без «Загружаем…»', async () => {
+    const wrapper = await mountView()
+
+    expect(events.subscribeTripEvents).toHaveBeenCalledWith(
+      '7',
+      expect.any(Function),
+      'trip',
+    )
+    expect(wrapper.find('[data-test="guest-dates"]').text()).toContain('мая')
+
+    mocked.fetchGuestTrip.mockResolvedValue(
+      makeGuest({
+        startsAt: '2027-06-01T00:00:00.000Z',
+        endsAt: '2027-06-05T00:00:00.000Z',
+      }),
+    )
+
+    const onEvent = events.subscribeTripEvents.mock.calls[0]?.[1] as (event: {
+      scope: string
+    }) => void
+    onEvent({ scope: 'trip' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="guest-dates"]').text()).toContain('июня')
+    expect(wrapper.find('[data-test="guest-loading"]').exists()).toBe(false)
   })
 
   /**

@@ -40,6 +40,13 @@ const mocks = vi.hoisted(() => ({
   updateVirtual: vi.fn(),
   removeVirtual: vi.fn(),
   getTripDeparture: vi.fn(),
+  subscribeTripEvents: vi.fn(),
+  subscribeConversationEvents: vi.fn(),
+}))
+
+vi.mock('@/api/events', () => ({
+  subscribeTripEvents: mocks.subscribeTripEvents,
+  subscribeConversationEvents: mocks.subscribeConversationEvents,
 }))
 
 vi.mock('@/api/trips', () => ({
@@ -197,6 +204,8 @@ describe('TripParticipants', () => {
       coveredRub: 0,
       deposit: null,
     })
+    mocks.subscribeTripEvents.mockReturnValue(() => {})
+    mocks.subscribeConversationEvents.mockReturnValue(() => {})
   })
 
   it('показывает состав с ролями и статусами', async () => {
@@ -210,6 +219,43 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="participants-list"]').text()).toContain('организатор')
     expect(wrapper.find('[data-test="participants-list"]').text()).toContain('Медик')
     expect(wrapper.find('[data-test="participants-list"]').text()).toContain('Пока не решил')
+  })
+
+  /**
+   * Замечание 28.11.2026: «Анна попросилась в чат, а у админа запрос
+   * появляется только при обновлении страницы». Вкладка слушает общий канал
+   * похода и перечитывает состав и заявки по `scope = trip`.
+   */
+  it('обновляет состав и заявки по событию похода, без перезагрузки', async () => {
+    signIn(ORGANIZER)
+    const wrapper = await open(
+      [person({ userId: ORGANIZER, isOrganizer: true })],
+      [ticket({ userId: 'u-anna', displayName: 'Анна' })],
+    )
+
+    expect(wrapper.find('[data-test="applications"]').text()).toContain('Анна')
+    expect(wrapper.find('[data-test="applications"]').text()).not.toContain('Борис')
+
+    mocks.listRequests.mockResolvedValue([
+      ticket({ userId: 'u-anna', displayName: 'Анна' }),
+      ticket({ userId: 'u-boris', displayName: 'Борис' }),
+    ])
+
+    const onEvent = mocks.subscribeTripEvents.mock.calls[0]?.[1] as (event: {
+      scope: string
+    }) => void
+    expect(mocks.subscribeTripEvents).toHaveBeenCalledWith(
+      '7',
+      expect.any(Function),
+      'trip',
+    )
+
+    onEvent({ scope: 'trip' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="applications"]').text()).toContain('Борис')
+    // «Чат» с кандидатом — неактивная кнопка (техдолг §57).
+    expect(wrapper.find('[data-test="chat-u-boris"]').attributes('disabled')).toBeDefined()
   })
 
   it('участник меняет свой статус, и это уходит в API', async () => {

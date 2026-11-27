@@ -30,6 +30,14 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   trip_deposit: 7,
   participant_joined: 6,
   participant_left: 6,
+  /**
+   * Заявка на участие — 10 (заказчик, 28.11.2026).
+   *
+   * Это не «состав изменился», а действие, которое ждёт решения
+   * организатора: карточка стоит рядом с деньгами к действию и не
+   * закрывается двойной галочкой.
+   */
+  participant_request: 10,
   transfer_seat: 5,
   transfer_lost: 5,
   tent_lost: 5,
@@ -211,6 +219,22 @@ export function tripRouteText(routeText: string): NotificationText {
     // Анонс — тот же маршрут: до 75 символов его обрезает клиент.
     announce: routeText,
     body: routeText,
+  };
+}
+
+/**
+ * Заявка на участие — `participant_request`, приоритет 10 (28.11.2026).
+ *
+ * Тексты заказчика дословно: заголовок «Запрос на участие», анонс — имя
+ * кандидата, содержимое — «… желает принять участие». Аватарку и ссылку
+ * на профиль карточка берёт из колонок `subject_*`, поэтому `body`
+ * остаётся простым текстом для тех, кто карточку ещё не рисует.
+ */
+export function participantRequestText(name: string): NotificationText {
+  return {
+    title: 'Запрос на участие',
+    announce: name,
+    body: `${name} желает принять участие`,
   };
 }
 

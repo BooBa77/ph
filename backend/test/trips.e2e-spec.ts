@@ -1396,6 +1396,127 @@ describe('Походы (e2e)', () => {
       ).toBe(true);
     });
 
+    /**
+     * Уведомление «Запрос на участие» (28.11.2026). Заказчик: «забыли
+     * уведомление… уведомление всем организаторам, приоритет 10, кнопки
+     * Принять / Чат / Отклонить, без ОК». Проверяем адресатов, тексты,
+     * ссылку на кандидата и то, что решение снимает карточку, а двойная
+     * галочка — нет.
+     */
+    it('заявка заводит «Запрос на участие» организаторам, решение снимает', async () => {
+      const created = await createTrip({ announcement: 'Заявка с карточкой' });
+      const tripId = created.body.id as string;
+
+      // Второй организатор: заявку решают организатор и соорганизатор.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: coorgId })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${coorgId}/accept`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+      await request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/participants/${coorgId}/roles`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ roleCodes: [COORGANIZER_ROLE_CODE] })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ direction: 'apply', message: 'Возьмите меня' })
+        .expect(201);
+
+      const applicantName = (
+        (await dataSource.query(
+          `SELECT display_name FROM users WHERE id = $1`,
+          [applicantId],
+        )) as Array<{ display_name: string }>
+      )[0].display_name;
+
+      const cards = (await dataSource.query(
+        `SELECT recipient_user_id, title, announce, body, dedup_key,
+                subject_user_id
+           FROM notifications
+          WHERE kind = 'participant_request' AND trip_id = $1
+          ORDER BY recipient_user_id`,
+        [tripId],
+      )) as Array<{
+        recipient_user_id: string;
+        title: string;
+        announce: string;
+        body: string;
+        dedup_key: string;
+        subject_user_id: string;
+      }>;
+
+      expect(cards).toHaveLength(2);
+      expect(new Set(cards.map((card) => card.recipient_user_id))).toEqual(
+        new Set([userId, coorgId]),
+      );
+      expect(cards[0].title).toBe('Запрос на участие');
+      expect(cards.every((card) => card.announce === applicantName)).toBe(true);
+      expect(cards.every((card) => card.body === `${applicantName} желает принять участие`)).toBe(true);
+      expect(cards.every((card) => card.subject_user_id === applicantId)).toBe(true);
+      expect(cards[0].dedup_key).toBe(
+        `participant_request:${tripId}:${applicantId}`,
+      );
+
+      // Приняли — тикета нет, карточки нет ни у одного организатора.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+
+      expect(
+        (await dataSource.query(
+          `SELECT id FROM notifications
+            WHERE kind = 'participant_request' AND trip_id = $1`,
+          [tripId],
+        )) as Array<{ id: string }>,
+      ).toHaveLength(0);
+
+      // Новая заявка и «прочитать все»: карточка остаётся до решения.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .send({ direction: 'apply' })
+        .expect(201);
+
+      const readAll = await request(app.getHttpServer())
+        .post('/api/notifications/read-all')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ tripId })
+        .expect(200);
+      expect(readAll.body.left).toBeGreaterThanOrEqual(1);
+
+      expect(
+        (await dataSource.query(
+          `SELECT id FROM notifications
+            WHERE kind = 'participant_request' AND trip_id = $1`,
+          [tripId],
+        )) as Array<{ id: string }>,
+      ).toHaveLength(2);
+
+      // Отклонили — карточки снялись у обоих.
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${tripId}/requests/${strangerId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(204);
+
+      expect(
+        (await dataSource.query(
+          `SELECT id FROM notifications
+            WHERE kind = 'participant_request' AND trip_id = $1`,
+          [tripId],
+        )) as Array<{ id: string }>,
+      ).toHaveLength(0);
+    });
+
     it('при закрытом наборе заявку не принять — 409', async () => {
       const created = await createTrip({ announcement: 'Набор закрыт' });
       const tripId = created.body.id as string;

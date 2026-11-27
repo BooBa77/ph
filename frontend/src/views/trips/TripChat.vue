@@ -187,9 +187,29 @@ function bodyHtml(message: TripMessage): string {
   return markdownToHtml(message.body, {}, {})
 }
 
-async function scrollToBottom() {
+/**
+ * Порядок показа: новые сверху (28.11.2026).
+ *
+ * Заказчик: «Разворачиваем сортировку в чатах, сперва новые». Внутри
+ * `messages` остаётся хронология (её присылает сервер и на ней держатся
+ * правка/удаление), а разворачиваем только показ. Так свежая реплика
+ * всегда видна без прокрутки — в походном чате это важнее истории.
+ */
+const displayMessages = computed(() => [...messages.value].reverse())
+
+/**
+ * Прокрутка к свежему — вверх, а не вниз.
+ *
+ * `force` — после загрузки и своей отправки: человек должен увидеть новое.
+ * На чужое сообщение уводим к началу, только если он и так читал верх;
+ * иначе перечитывание выдернуло бы его из середины истории.
+ */
+async function scrollToTop(force = false) {
   await nextTick()
-  if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
+
+  const list = listEl.value
+  if (!list) return
+  if (force || list.scrollTop <= 24) list.scrollTop = 0
 }
 
 async function load() {
@@ -202,7 +222,7 @@ async function load() {
   try {
     const page = await listTripMessages(props.tripId, props.kind)
     messages.value = page.messages
-    await scrollToBottom()
+    await scrollToTop(true)
   } catch (problem) {
     error.value =
       problem instanceof ApiError ? problem.message : 'Не удалось загрузить чат'
@@ -222,7 +242,7 @@ async function send() {
     const message = await sendTripMessage(props.tripId, props.kind, body)
     messages.value.push(message)
     draft.value = ''
-    await scrollToBottom()
+    await scrollToTop(true)
   } catch (problem) {
     error.value =
       problem instanceof ApiError ? problem.message : 'Не удалось отправить сообщение'
@@ -289,7 +309,9 @@ async function reloadMessages(): Promise<void> {
   try {
     const page = await listTripMessages(props.tripId, props.kind)
     messages.value = page.messages
-    await scrollToBottom()
+    // Чужое сообщение могло прийти, пока чат был свёрнут: показываем его,
+    // только если человек читал верх, — иначе не выдёргиваем из истории.
+    await scrollToTop()
   } catch {
     // Следующий кадр, фокус окна или F5 догонят: переписка уже на сервере.
   }
@@ -412,7 +434,7 @@ async function toggleMuted(): Promise<void> {
       class="flex max-h-80 flex-col gap-2 overflow-y-auto"
       data-test="chat-messages"
     >
-      <li v-for="message in messages" :key="message.id" :data-test="`chat-message-${message.id}`">
+      <li v-for="message in displayMessages" :key="message.id" :data-test="`chat-message-${message.id}`">
         <div v-if="message.isSystem" class="text-center text-xs text-muted">
           {{ message.body }}
         </div>

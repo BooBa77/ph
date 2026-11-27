@@ -294,7 +294,11 @@ describe('TripView и мобильное меню', () => {
   it('шапка слушает поток похода и перечитывает свойства', async () => {
     const { wrapper } = await mountTrip()
 
-    expect(mocks.subscribeTripEvents).toHaveBeenCalledWith('1', expect.any(Function))
+    expect(mocks.subscribeTripEvents).toHaveBeenCalledWith(
+      '1',
+      expect.any(Function),
+      'trip',
+    )
     expect(wrapper.text()).not.toContain('Залог участия')
 
     // Сколько раз поход уже просили при открытии (копия для офлайна

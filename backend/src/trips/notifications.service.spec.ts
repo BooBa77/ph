@@ -23,6 +23,7 @@ import {
   mealsPurchaseText,
   participantJoinedText,
   participantLeftText,
+  participantRequestText,
   paymentRequestText,
   roleAssignedText,
   roleRemovedText,
@@ -210,6 +211,12 @@ describe('уведомления: чистые правила', () => {
       title: 'Отказ от участия',
       announce: 'Анна',
       body: 'Анна не может принять участие в походе',
+    });
+    // Запрос на участие — слова заказчика дословно (28.11.2026).
+    expect(participantRequestText('Анна')).toEqual({
+      title: 'Запрос на участие',
+      announce: 'Анна',
+      body: 'Анна желает принять участие',
     });
     expect(
       roleAssignedText('Борис', 'm', { code: 'doctor', name: 'Медик' }),
@@ -488,7 +495,7 @@ describe('уведомления: закрытие, архив и «прочит
     );
   });
 
-  it('«прочитать все» удаляет всё, кроме переводов и запросов платежа', async () => {
+  it('«прочитать все» удаляет всё, кроме переводов, запросов платежа и заявок', async () => {
     const query = vi.fn(async () => [{ id: '1' }, { id: '2' }]);
     const manager = {
       query,
@@ -506,6 +513,7 @@ describe('уведомления: закрытие, архив и «прочит
       '810',
       'money_transfer',
       'payment_request',
+      'participant_request',
     ]);
     expect(events.emitNotifications).toHaveBeenCalledWith([BORIS]);
   });
@@ -1003,6 +1011,40 @@ describe('уведомления: генераторы новых типов', (
       'Вера не может принять участие в походе и покинула группу.',
     );
     expect(rows[1][5]).toBe(`participant_left:193:${VERA}`);
+  });
+
+  it('запрос на участие: карточка организаторам, ключ с кандидатом, subject', async () => {
+    const { manager, query } = eventManager();
+    const service = new NotificationsService(asDataSource({}), eventBus());
+
+    const recipients = await service.notifyParticipantRequest(manager, {
+      tripId: '193',
+      subjectUserId: BORIS,
+      recipientIds: [ANNA, ANNA],
+    });
+
+    expect(recipients).toEqual([ANNA]);
+    expect(insets(query)[0]).toEqual([
+      ANNA,
+      'participant_request',
+      'Запрос на участие',
+      'Борис',
+      'Борис желает принять участие',
+      `participant_request:193:${BORIS}`,
+      null,
+      '193',
+      null,
+    ]);
+
+    // Ссылка на кандидата — отдельным UPDATE после вставки.
+    const subjectUpdate = query.mock.calls.find((call) =>
+      String(call[0]).includes('UPDATE "notifications"'),
+    );
+    expect(subjectUpdate?.[1]).toEqual([
+      ANNA,
+      `participant_request:193:${BORIS}`,
+      BORIS,
+    ]);
   });
 
   it('роли: назначение и снятие — ключ на человека и роль', async () => {

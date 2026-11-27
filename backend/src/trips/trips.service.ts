@@ -1072,6 +1072,9 @@ export class TripsService {
       this.notifications.emitChanged(result.notificationRecipients);
     }
 
+    // Роли видны в «Гостевой» и шапке — им нужен свежий состав (28.11.2026).
+    this.events.emitTrip(String(id), userId);
+
     return result.participant;
   }
 
@@ -2371,6 +2374,18 @@ export class TripsService {
   }
 
   /**
+   * Пропустить к событиям похода всех, кому он виден (28.11.2026).
+   *
+   * До этого поток открывали только вкладки «Снаряжения», «Бухгалтерии»,
+   * «Питания» и «Дневника», а их у гостя нет: гость публичного похода не
+   * подписывался ни на что, и смена дат, цели или состава доезжала до него
+   * только перезагрузкой. Проверка та же, что у самой страницы похода.
+   */
+  async assertCanWatchTrip(userId: string, id: number): Promise<void> {
+    await this.findVisibleTrip(this.dataSource.manager, userId, id);
+  }
+
+  /**
    * Поход, который этому пользователю вообще видно.
    *
    * Приватный поход постороннему не существует — 404, а не 403: 403
@@ -2712,6 +2727,10 @@ export class TripsService {
       this.notifications.emitChanged(result.notificationRecipients);
     }
 
+    // Состав изменился у всех, кто смотрит поход: «Гостевая» и шапка
+    // перечитывают данные по `scope = trip` (28.11.2026).
+    this.events.emitTrip(String(id), userId);
+
     return result.participant;
   }
 
@@ -2821,6 +2840,9 @@ export class TripsService {
       this.notifications.emitChanged(result.notificationRecipients);
     }
 
+    // Перевод в «иду» виден и гостям: состав и присутствие.
+    this.events.emitTrip(String(id), userId);
+
     return result.participant;
   }
 
@@ -2857,7 +2879,7 @@ export class TripsService {
     targetUserId: string,
     action: PresenceAction,
   ): Promise<TripParticipantDto> {
-    return this.dataSource.transaction(async (manager) => {
+    const participant = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
       const actor = await manager.findOne(TripParticipant, {
@@ -2932,6 +2954,12 @@ export class TripsService {
         trip.organizerUserId,
       );
     });
+
+    // Отметки присутствия показывает и «Гостевая» — живой перекличке
+    // нужен тот же сигнал, что составу (28.11.2026).
+    this.events.emitTrip(String(id), userId);
+
+    return participant;
   }
 
   /**
@@ -3087,6 +3115,9 @@ export class TripsService {
     if (droppedNotifications > 0) {
       this.notifications.emitChanged([targetUserId]);
     }
+
+    // Человека больше нет в составе — гости и шапка перечитывают данные.
+    this.events.emitTrip(String(id), targetUserId);
   }
 
   /**
@@ -3171,6 +3202,9 @@ export class TripsService {
     if (result.notificationRecipients.length > 0) {
       this.notifications.emitChanged(result.notificationRecipients);
     }
+
+    // Появился человек без аккаунта — гости видят состав сразу.
+    this.events.emitTrip(String(id), userId);
 
     return result.participant;
   }
@@ -3257,6 +3291,9 @@ export class TripsService {
     if (result.notificationRecipients.length > 0) {
       this.notifications.emitChanged(result.notificationRecipients);
     }
+
+    // Состав пополнился — «Гостевая» и шапка перечитывают данные.
+    this.events.emitTrip(String(id), userId);
 
     return result.participant;
   }
@@ -3531,7 +3568,7 @@ export class TripsService {
     id: number,
     dto: CreateRequestDto,
   ): Promise<TripRequestDto> {
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
       const isOrganizer = trip.organizerUserId === userId;
 
@@ -3587,7 +3624,10 @@ export class TripsService {
         });
 
         request.user = invited;
-        return TripRequestDto.from(request);
+        return {
+          request: TripRequestDto.from(request),
+          notificationRecipients: [] as string[],
+        };
       }
 
       // Заявка. `userId` в ней лишний: её подают от своего имени, и чужой
@@ -3639,8 +3679,41 @@ export class TripsService {
         `Заявка на участие от ${displayNameOf(applicant)}`,
       );
 
-      return TripRequestDto.from(request);
+      /**
+       * Заявка адресована организаторам (28.11.2026, §3.8а): без карточки
+       * они узнавали о ней только перезагрузкой «Участников». Карточка
+       * пишется в той же транзакции, что и тикет, — сигнал уходит после
+       * COMMIT, чтобы панель прочитала уже сохранённое.
+       */
+      const recipientIds = await this.notifications.organizerRecipientIds(
+        manager,
+        String(trip.id),
+      );
+      const notificationRecipients =
+        await this.notifications.notifyParticipantRequest(manager, {
+          tripId: String(trip.id),
+          subjectUserId: userId,
+          recipientIds,
+        });
+
+      return {
+        request: TripRequestDto.from(request),
+        notificationRecipients,
+      };
     });
+
+    /**
+     * Состав и тикеты изменились — вкладке «Участники» и гостевой незачем
+     * ждать перезагрузки. Событие `trip` уже слушают шапка и «Гостевая»
+     * (28.11.2026), поэтому сигнал общий, а не отдельный вид.
+     */
+    this.events.emitTrip(String(id), userId);
+
+    if (result.notificationRecipients.length > 0) {
+      this.notifications.emitChanged(result.notificationRecipients);
+    }
+
+    return result.request;
   }
 
   /**
@@ -3737,6 +3810,18 @@ export class TripsService {
         userId: targetUserId,
       });
 
+      /**
+       * Заявка разобрана — карточка «Запрос на участие» больше не нужна
+       * (28.11.2026). Удаляем её в той же транзакции, что и принятие:
+       * карточка, оставшаяся после решения, звала бы нажать «Принять»
+       * второй раз.
+       */
+      const droppedRequestCards = await this.notifications.dropParticipantRequest(
+        manager,
+        String(trip.id),
+        targetUserId,
+      );
+
       await this.postSystemMessage(
         manager,
         trip.id,
@@ -3778,12 +3863,20 @@ export class TripsService {
           trip.organizerUserId,
         ),
         notificationRecipients,
+        droppedRequestCards,
       };
     });
 
     if (result.notificationRecipients.length > 0) {
       this.notifications.emitChanged(result.notificationRecipients);
     }
+
+    if (result.droppedRequestCards.length > 0) {
+      this.notifications.emitChanged(result.droppedRequestCards);
+    }
+
+    // Состав и тикеты изменились для всех, кто смотрит поход, включая гостей.
+    this.events.emitTrip(String(id), userId);
 
     return result.participant;
   }
@@ -3810,7 +3903,7 @@ export class TripsService {
     id: number,
     targetUserId: string,
   ): Promise<void> {
-    await this.dataSource.transaction(async (manager) => {
+    const droppedRequestCards = await this.dataSource.transaction(async (manager) => {
       const trip = await manager.findOne(Trip, { where: { id: String(id) } });
       if (!trip) {
         throw new NotFoundException('Поход не найден');
@@ -3870,7 +3963,7 @@ export class TripsService {
             ? `Приглашение для ${name} отозвано`
             : `${name} не идёт в поход`,
         );
-        return;
+        return [] as string[];
       }
 
       await manager.delete(TripMembershipRequest, {
@@ -3878,13 +3971,34 @@ export class TripsService {
         userId: targetUserId,
       });
 
+      /**
+       * Тикета больше нет — карточка «Запрос на участие» теряет предмет
+       * (28.11.2026). Отозвал ли заявитель сам или это сделал организатор,
+       * уведомление не должно оставаться в панели.
+       */
+      const dropped = await this.notifications.dropParticipantRequest(
+        manager,
+        String(trip.id),
+        targetUserId,
+      );
+
       await this.postSystemMessage(
         manager,
         trip.id,
         'trip_guest',
         isManager ? `Заявка от ${name} отклонена` : `${name} отозвал заявку`,
       );
+
+      return dropped;
     });
+
+    if (droppedRequestCards.length > 0) {
+      this.notifications.emitChanged(droppedRequestCards);
+    }
+
+    // Тикеты изменились у всех, кто смотрит поход: «Участники» и «Гостевая»
+    // перечитывают данные по событию `trip` (28.11.2026).
+    this.events.emitTrip(String(id), userId);
   }
 
   /**

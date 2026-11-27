@@ -18,7 +18,7 @@ import { Trip } from './trip.entity';
 /**
  * Виды уведомлений (26.11.2026, §2.2 `topics/notifications.md`).
  *
- * Двадцать видов походов плюс `direct_chat` — личная переписка, которая
+ * Двадцать один вид походов плюс `direct_chat` — личная переписка, которая
  * в секции похода не попадает. `kind` без CHECK в базе? Нет — здесь CHECK
  * есть: вид уведомления определяет и секцию, и набор кнопок, и клиент
  * не должен получать незнакомый вид молча. Новый вид — строка в этом
@@ -28,7 +28,9 @@ import { Trip } from './trip.entity';
  * `trip_finance` о залоге — `trip_deposit`, старые групповые
  * `trip_finance` о расходах удалены. `payment_request` остался тем же
  * кодом, но с 26.11.2026 он снова **адресный**: получатели — должники,
- * которым организатор напоминает об оплате.
+ * которым организатор напоминает об оплате. `participant_request`
+ * (28.11.2026) — заявка на участие: получатели — организаторы, кнопки
+ * «Принять», «Чат», «Отклонить».
  */
 export const NOTIFICATION_KINDS = [
   'money_transfer',
@@ -40,6 +42,7 @@ export const NOTIFICATION_KINDS = [
   'trip_deposit',
   'participant_joined',
   'participant_left',
+  'participant_request',
   'transfer_seat',
   'transfer_lost',
   'tent_lost',
@@ -109,10 +112,10 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
   'chk_notifications_kind',
   `"kind" IN ('money_transfer', 'trip_dates', 'trip_cancelled', 'trip_goal',
     'trip_route', 'payment_request', 'trip_deposit', 'participant_joined',
-    'participant_left', 'transfer_seat', 'transfer_lost', 'tent_lost',
-    'meals_layout', 'meals_purchase', 'role_assigned', 'role_removed',
-    'trip_expense', 'almanac_created', 'almanac_changed', 'trip_chat',
-    'direct_chat')`,
+    'participant_left', 'participant_request', 'transfer_seat', 'transfer_lost',
+    'tent_lost', 'meals_layout', 'meals_purchase', 'role_assigned',
+    'role_removed', 'trip_expense', 'almanac_created', 'almanac_changed',
+    'trip_chat', 'direct_chat')`,
 )
 @Check(
   'chk_notifications_archive',
@@ -159,6 +162,23 @@ export class Notification {
   /** Ключ дедупликации, см. описание класса. */
   @Column({ name: 'dedup_key', type: 'varchar', length: 120 })
   dedupKey: string;
+
+  /**
+   * Кандидат, подавший заявку (`participant_request`, 28.11.2026).
+   *
+   * Кнопки карточки — `POST`/`DELETE /trips/:id/requests/:userId`, а имя
+   * и аватарка для содержимого берутся из связанного профиля. У остальных
+   * видов `null`.
+   */
+  @Column({ name: 'subject_user_id', type: 'uuid', nullable: true })
+  subjectUserId: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'CASCADE', nullable: true })
+  @JoinColumn({
+    name: 'subject_user_id',
+    foreignKeyConstraintName: 'FK_notifications_subject',
+  })
+  subjectUser: User | null;
 
   @Column({ name: 'conversation_id', type: 'bigint', nullable: true })
   conversationId: string | null;
