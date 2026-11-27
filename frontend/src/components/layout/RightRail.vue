@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref } from 'vue'
+import { onUnmounted, reactive, ref } from 'vue'
 
 import NotificationSection from '@/components/notifications/NotificationSection.vue'
 import { useNotificationsStore } from '@/stores/notifications'
@@ -75,10 +75,6 @@ function readAll(tripId: string): void {
   void notifications.readAll(tripId)
 }
 
-const isEmpty = computed(
-  () => notifications.tripCards === 0 && notifications.personalCount === 0,
-)
-
 /**
  * Выбор карточки.
  *
@@ -126,14 +122,6 @@ onUnmounted(() => {
         data-test="rail-error"
       >
         {{ notifications.error }}
-      </p>
-
-      <p
-        v-else-if="isEmpty"
-        class="rounded-xl border border-border bg-surface p-3 text-sm text-muted"
-        data-test="rail-empty"
-      >
-        Пока тихо.
       </p>
 
       <template v-else>

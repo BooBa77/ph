@@ -683,6 +683,34 @@ const apply = () => act(auth.user?.id ?? null, () => createRequest(props.trip.id
 
 const remove = (userId: string) => act(userId, () => removeParticipant(props.trip.id, userId))
 
+/**
+ * «Убрать» стала «Исключить» и спрашивает подтверждение (28.11.2026).
+ *
+ * Заказчик: кнопка выглядела как уборка строки из списка, а на деле
+ * выкидывала человека из похода. Подтверждение — на месте, а не
+ * `window.confirm`: нативный диалог блокирует вкладку и живую проверку.
+ */
+const removeConfirmId = ref<string | null>(null)
+
+const removeConfirmPerson = computed(
+  () => participants.value.find((person) => person.userId === removeConfirmId.value) ?? null,
+)
+
+function askRemove(userId: string): void {
+  if (pendingUserId.value !== null) return
+
+  removeConfirmId.value = userId
+  actionError.value = null
+}
+
+async function confirmRemove(): Promise<void> {
+  const userId = removeConfirmId.value
+  if (!userId) return
+
+  await remove(userId)
+  removeConfirmId.value = null
+}
+
 // ─── Люди без аккаунта (31.10.2026) ───
 
 /**
@@ -922,7 +950,7 @@ function invite(person: UserSearchResult) {
             :data-test="`my-status-${value}`"
             @click="changeMyStatus(value)"
           >
-            {{ value === 'declined' ? 'Не иду' : PARTICIPANT_STATUS_LABELS[value] }}
+            {{ value === 'declined' ? 'Не иду' : value === 'going' ? 'Иду' : PARTICIPANT_STATUS_LABELS[value] }}
           </button>
         </div>
         <p
@@ -1397,9 +1425,9 @@ function invite(person: UserSearchResult) {
                 class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
                 :disabled="pendingUserId !== null"
                 :data-test="`remove-${person.userId}`"
-                @click="remove(person.userId)"
+                @click="askRemove(person.userId)"
               >
-                Убрать
+                Исключить
               </button>
             </div>
           </li>
@@ -1592,6 +1620,46 @@ function invite(person: UserSearchResult) {
               {{ isSavingVirtual ? 'Сохраняем…' : 'Сохранить' }}
             </button>
           </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Подтверждение исключения (28.11.2026). -->
+    <div
+      v-if="removeConfirmPerson"
+      class="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4"
+      data-test="remove-dialog"
+    >
+      <div class="flex w-full max-w-sm flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+        <h3 class="text-base font-medium text-text">
+          Исключить из состава?
+        </h3>
+        <p class="text-sm font-medium text-text" data-test="remove-name">
+          {{ removeConfirmPerson.displayName }}
+        </p>
+        <p class="text-sm text-muted">
+          Человек больше не будет в походе: его вещи освободятся, а место
+          в палатке и трансфере снимется.
+        </p>
+
+        <div class="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+            data-test="remove-cancel"
+            @click="removeConfirmId = null"
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-red-600 bg-red-600 px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            :disabled="pendingUserId !== null"
+            data-test="remove-confirm"
+            @click="confirmRemove"
+          >
+            Исключить
+          </button>
         </div>
       </div>
     </div>

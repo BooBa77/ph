@@ -519,7 +519,30 @@ async function refreshTrip(): Promise<void> {
 
   try {
     const fresh = await getTrip(current.id)
-    if (trip.value?.id === fresh.id) trip.value = fresh
+    if (trip.value?.id !== fresh.id) return
+
+    trip.value = fresh
+
+    /**
+     * Вкладки и своя строка состава — тем же перечитыванием (28.11.2026).
+     *
+     * Заказчик: «Анну приняли в поход, закладки похода у неё не появились».
+     * Список вкладок приходит с сервера по правам, и без перезапроса гость
+     * оставался с одной «Гостевой»: сам поход уже обновился, а права — нет.
+     */
+    const tabs = await fetchTripTabs(current.id)
+    if (trip.value?.id !== current.id) return
+
+    permissions.value = tabs
+    if (!tabs.some((permission) => permission.code === activeTab.value)) {
+      activeTab.value = 'guest'
+    }
+
+    if (auth.user) {
+      const people = await listParticipants(current.id)
+      myParticipant.value =
+        people.find((person) => person.userId === auth.user?.id) ?? null
+    }
   } catch {
     // Тихо: живые подписи — удобство, а не данные, и красить шапку
     // в красное из-за них незачем.
@@ -769,11 +792,12 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
               {{ trip.announcement }}
             </p>
 
-            <!-- Кто ведёт: имя ведёт в публичный профиль. У себя — просто
-                 подпись, ссылка на самого себя в шапке не нужна -->
+            <!-- Автор похода: имя ведёт в публичный профиль. «Автор», а не
+                 «Ведёт»: Сергей может не идти сам (замечание 28.11.2026).
+                 У себя — просто подпись, ссылка на самого себя не нужна. -->
             <p class="text-sm text-muted" data-test="trip-organizer">
               <template v-if="organizer">
-                Ведёт:
+                Автор:
                 <RouterLink
                   :to="{ name: 'person', params: { id: organizer.id } }"
                   class="text-text underline transition-colors hover:text-primary"
@@ -782,7 +806,7 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
                   {{ organizer.displayName }}
                 </RouterLink>
               </template>
-              <template v-else-if="isOrganizer">Ты ведёшь этот поход</template>
+              <template v-else-if="isOrganizer">Ты автор этого похода</template>
             </p>
           </div>
 

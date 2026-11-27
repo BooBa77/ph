@@ -192,7 +192,7 @@ async function hasTransferLegs(id: string): Promise<boolean> {
           class="text-sm text-muted underline transition-colors hover:text-text"
           data-test="edit-cancel"
         >
-          Отменить и вернуться
+          Отменить правки
         </RouterLink>
       </header>
 

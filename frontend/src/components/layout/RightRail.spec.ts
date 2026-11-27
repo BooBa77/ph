@@ -146,12 +146,14 @@ describe('RightRail — секции по походам', () => {
     expect(rail.find('[data-test="rail-section-personal"]').exists()).toBe(false)
   })
 
-  it('без уведомлений пишет «Пока тихо» и не рисует секций', async () => {
+  it('без уведомлений не рисует ни секций, ни заглушки', async () => {
     answer([], [])
 
     const rail = await mountRail()
 
-    expect(rail.get('[data-test="rail-empty"]').text()).toBe('Пока тихо.')
+    // «Пока тихо» убрано по замечанию заказчика 28.11.2026: пустая
+    // колонка — не сообщение, а место, которое ничего не сообщает.
+    expect(rail.find('[data-test="rail-empty"]').exists()).toBe(false)
     expect(rail.findAll('[data-test^="rail-section-"]')).toHaveLength(0)
   })
 

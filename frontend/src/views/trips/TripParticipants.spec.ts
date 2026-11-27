@@ -421,7 +421,13 @@ describe('TripParticipants', () => {
 
     expect(wrapper.find(`[data-test="remove-${ORGANIZER}"]`).exists()).toBe(false)
 
+    // «Убрать» стала «Исключить» и спрашивает подтверждение (28.11.2026).
     await wrapper.find('[data-test="remove-u-2"]').trigger('click')
+    await flushPromises()
+    expect(mocks.removeParticipant).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="remove-dialog"]').text()).toContain('Второй')
+
+    await wrapper.find('[data-test="remove-confirm"]').trigger('click')
     await flushPromises()
     expect(mocks.removeParticipant).toHaveBeenCalledWith('7', 'u-2')
   })
@@ -456,7 +462,13 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="remove-u-3"]').exists()).toBe(false)
     expect(wrapper.find(`[data-test="remove-${ORGANIZER}"]`).exists()).toBe(false)
 
+    // «Убрать» стала «Исключить» и спрашивает подтверждение (28.11.2026).
     await wrapper.find('[data-test="remove-u-2"]').trigger('click')
+    await flushPromises()
+    expect(mocks.removeParticipant).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="remove-dialog"]').text()).toContain('Второй')
+
+    await wrapper.find('[data-test="remove-confirm"]').trigger('click')
     await flushPromises()
     expect(mocks.removeParticipant).toHaveBeenCalledWith('7', 'u-2')
   })

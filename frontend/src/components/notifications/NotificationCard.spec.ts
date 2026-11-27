@@ -161,7 +161,11 @@ describe('NotificationCard', () => {
     )
     const link = wrapper.getComponent('[data-test="rail-request-name"]')
     expect(link.text()).toBe('Анна')
-    expect(link.props('to')).toEqual({ name: 'person', params: { id: 'u-anna' } })
+    // `getComponent` отдаёт обёртку без `props()` в типах @vue/test-utils,
+    // поэтому свойство `to` читаем приведением, а не через `attributes`:
+    // у заглушки RouterLink атрибута `href` нет.
+    const to = (link as unknown as { props: (key: string) => unknown }).props('to')
+    expect(to).toEqual({ name: 'person', params: { id: 'u-anna' } })
 
     expect(wrapper.find('[data-test="rail-request-accept"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="rail-request-decline"]').exists()).toBe(true)
