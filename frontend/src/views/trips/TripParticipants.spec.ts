@@ -864,11 +864,13 @@ describe('TripParticipants', () => {
   })
 
   /**
-   * «Удалить» у виртуального в составе убирает его из похода, а не из
-   * «Контактов»: запись остаётся и возвращается кнопкой «В поход», поэтому
-   * подтверждения нет. Живого участника по-прежнему исключают с диалогом.
+   * Исключение убирает виртуального из похода, а не из «Контактов»: запись
+   * остаётся и возвращается кнопкой «В поход», поэтому подтверждения нет.
+   * Живого участника по-прежнему исключают с диалогом. Слово — «Исключить»,
+   * как заказчик назвал его 27.11.2026 вечером; «Удалить» осталось
+   * в «Контактах», где оно и значит «удалить запись».
    */
-  it('виртуального убирает из похода текстовая кнопка «Удалить», без диалога', async () => {
+  it('виртуального убирает из похода текстовая кнопка «Исключить», без диалога', async () => {
     signIn(ORGANIZER)
     const wrapper = await open([
       person({ userId: ORGANIZER, isOrganizer: true }),
@@ -876,7 +878,7 @@ describe('TripParticipants', () => {
     ])
 
     const button = wrapper.get('[data-test="remove-u-virtual"]')
-    expect(button.text()).toBe('Удалить')
+    expect(button.text()).toBe('Исключить')
 
     await button.trigger('click')
     await flushPromises()
@@ -900,6 +902,59 @@ describe('TripParticipants', () => {
 
     expect(wrapper.find('[data-test="remove-dialog"]').exists()).toBe(true)
     expect(mocks.removeParticipant).not.toHaveBeenCalled()
+  })
+
+  /**
+   * Заказчик 27.11.2026, вечер: «кнопку „Исключить“ в „Люди без аккаунта“
+   * не вижу, только „Виктор уже в походе“». Действие нужно рядом со списком,
+   * а не только в строке состава: оно убирает человека из похода, запись
+   * в «Контактах» остаётся и возвращается кнопкой «В поход».
+   */
+  it('в списке «Мои люди» виртуального в походе можно исключить', async () => {
+    signIn(ORGANIZER)
+    mocks.listMyVirtual.mockResolvedValue([
+      {
+        id: 'u-virtual',
+        displayName: 'Дядя Витя',
+        gender: 'm',
+        createdAt: '2026-10-01T10:00:00.000Z',
+      },
+    ])
+
+    const wrapper = await open([
+      person({ userId: ORGANIZER, isOrganizer: true }),
+      person({ userId: 'u-virtual', displayName: 'Дядя Витя', isVirtual: true }),
+    ])
+
+    const button = wrapper.get('[data-test="virtual-remove-u-virtual"]')
+    expect(button.text()).toBe('Исключить')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(mocks.removeParticipant).toHaveBeenCalledWith('7', 'u-virtual')
+    expect(wrapper.find('[data-test="remove-dialog"]').exists()).toBe(false)
+  })
+
+  it('обычный участник «Исключить» у виртуального в списке не видит', async () => {
+    signIn(ME)
+    mocks.listMyVirtual.mockResolvedValue([
+      {
+        id: 'u-virtual',
+        displayName: 'Дядя Витя',
+        gender: 'm',
+        createdAt: '2026-10-01T10:00:00.000Z',
+      },
+    ])
+
+    const wrapper = await open([
+      person({ userId: ORGANIZER, isOrganizer: true }),
+      person(),
+      person({ userId: 'u-virtual', displayName: 'Дядя Витя', isVirtual: true }),
+    ])
+
+    expect(wrapper.find('[data-test="virtual-in-trip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="virtual-remove-u-virtual"]').exists()).toBe(false)
   })
 
   it('не организатор блока «Люди без аккаунта» не видит', async () => {

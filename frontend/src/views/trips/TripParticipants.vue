@@ -784,15 +784,35 @@ const addVirtual = (person: VirtualUser) =>
   act(person.id, () => addVirtualParticipant(props.trip.id, person.id))
 
 /**
- * «Удалить» человека без аккаунта из похода (27.11.2026).
+ * Исключение человека без аккаунта из похода (27.11.2026).
  *
  * Заказчик: модалка правки в «Участниках» не нужна, нужна текстовая кнопка
- * «Удалить» — и убирает она виртуального друга **из похода**, а не из
- * «Контактов». Запись `users` остаётся: человек возвращается в состав одним
- * нажатием («В поход»), поэтому подтверждения не спрашиваем. Правка имени,
- * пола и удаление из «Контактов» живут на `/people`.
+ * для удаления виртуального друга **из похода**, а не из «Контактов»; вечером
+ * того же дня он назвал её «Исключить» и не нашёл в списке «Мои люди».
+ * Поэтому кнопка есть в двух местах — у строки состава и прямо в списке, —
+ * и называется одинаково: «Исключить». Запись `users` остаётся: человек
+ * возвращается в состав одним нажатием («В поход»), поэтому подтверждения
+ * не спрашиваем. Слово «Удалить» живёт в «Контактах»: там оно и значит
+ * «удалить запись» (`/people`).
  */
 const removeVirtualFromTrip = (userId: string) => remove(userId)
+
+/**
+ * Можно ли исключить своего виртуального прямо из списка «Мои люди»
+ * (27.11.2026, вечер).
+ *
+ * Заказчик: «кнопку „Исключить“ в „Люди без аккаунта“ не вижу, только
+ * „Виктор уже в походе“» — действие нужно рядом со списком, а не только
+ * в строке состава. Право то же, что у «Исключить» в составе
+ * (`canRemovePerson`): организатор и соорганизатор. Любой участник может
+ * завести своего человека при открытом участии, но исключать участников —
+ * не его право, поэтому у обычного участника кнопки нет.
+ */
+function canRemoveVirtual(person: VirtualUser): boolean {
+  const participant = participants.value.find((row) => row.userId === person.id)
+
+  return participant !== undefined && canRemovePerson(participant)
+}
 
 // ─── Приглашение: поиск человека по имени ───
 
@@ -1188,9 +1208,28 @@ function invite(person: UserSearchResult) {
               >
                 В поход
               </button>
-              <span v-else class="text-xs text-muted" data-test="virtual-in-trip">
-                уже в походе
-              </span>
+              <template v-else>
+                <span class="text-xs text-muted" data-test="virtual-in-trip">
+                  уже в походе
+                </span>
+
+                <!--
+                  Исключить можно и отсюда, не листая до строки состава
+                  (27.11.2026, вечер). Подпись та же, что у участника:
+                  действие то же самое — человек уходит из похода, запись
+                  в «Контактах» остаётся.
+                -->
+                <button
+                  v-if="canRemoveVirtual(person)"
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline underline-offset-2 transition-colors hover:text-red-600 disabled:opacity-60"
+                  :disabled="pendingUserId !== null"
+                  :data-test="`virtual-remove-${person.id}`"
+                  @click="removeVirtualFromTrip(person.id)"
+                >
+                  Исключить
+                </button>
+              </template>
             </li>
           </ul>
         </div>
@@ -1377,7 +1416,7 @@ function invite(person: UserSearchResult) {
 
               <!--
                 Человека без аккаунта убираем из похода текстовой кнопкой
-                «Удалить» (27.11.2026). Заказчик: в «Участниках» модалка
+                «Исключить» (27.11.2026). Заказчик: в «Участниках» модалка
                 правки не нужна, нужна именно такая кнопка; запись остаётся
                 в «Контактах» и возвращается в состав кнопкой «В поход».
                 Живого участника по-прежнему «Исключить» с подтверждением.
@@ -1390,7 +1429,7 @@ function invite(person: UserSearchResult) {
                 :data-test="`remove-${person.userId}`"
                 @click="removeVirtualFromTrip(person.userId)"
               >
-                Удалить
+                Исключить
               </button>
 
               <button
