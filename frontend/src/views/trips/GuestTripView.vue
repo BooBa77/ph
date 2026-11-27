@@ -2,8 +2,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { listObjectsByIds } from '@/api/objects'
-import { fetchGuestTrip } from '@/api/trips'
+import { createRequest, deleteRequest, fetchGuestTrip, listRequests } from '@/api/trips'
 import { ApiError } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
 import {
   extractObjectIds,
   markdownToHtml,
@@ -18,6 +19,7 @@ import {
   type GuestTrip,
   type PresenceStatus,
   type TripParticipant,
+  type TripRequest,
   type TripRole,
 } from '@/types/trips'
 import TripAlmanac from '@/views/trips/TripAlmanac.vue'
@@ -143,6 +145,7 @@ async function load() {
   try {
     trip.value = await fetchGuestTrip(props.tripId)
     await resolveObjects(`${trip.value.routeText}\n${trip.value.requirementsText ?? ''}`)
+    await loadMyRequest()
   } catch (problem) {
     error.value =
       problem instanceof ApiError && problem.status === 404
@@ -196,6 +199,101 @@ function presenceOf(person: TripParticipant): PresenceStatus {
 const hasStarted = computed(
   () => trip.value?.startsAt != null && new Date(trip.value.startsAt).getTime() <= Date.now(),
 )
+
+/**
+ * Заявка на участие с «Гостевой» (28.11.2026).
+ *
+ * Заказчик: «не вижу у Анны кнопки запроса на участие». Кнопка «Хочу
+ * с вами» жила только на вкладке «Участники», а гостю бэкенд отдаёт
+ * один раздел — «Гостевую». Для человека вне состава это единственный
+ * экран, где он видит поход, поэтому заявка подаётся отсюда. Ручка та же,
+ * что у вкладки состава: `POST /trips/:id/requests` с `direction: apply`.
+ *
+ * Кто я — по составу из того же ответа: отдельный запрос «участвую ли я»
+ * здесь не нужен, а список заявок приходит только своим (организатору —
+ * все, остальным — свои), и по нему видно «заявка отправлена».
+ */
+/**
+ * Я уже в походе в любом статусе: приглашён, иду, помогаю или отказался.
+ *
+ * Строка состава есть у всех четверых, а заявку подаёт только тот, кого
+ * в походе нет вовсе: `createRequest` отвечает `409` и «уже в составе»,
+ * и «приглашён», и «отказался». Поэтому кнопки заявки им не показываем —
+ * это была бы кнопка, которая заведомо не сработает.
+ */
+const auth = useAuthStore()
+
+const isInTrip = computed(
+  () =>
+    trip.value?.participants.some((person) => person.userId === auth.user?.id) ?? false,
+)
+
+const myRequest = ref<TripRequest | null>(null)
+const isApplying = ref(false)
+const applyError = ref<string | null>(null)
+
+const canApply = computed(
+  () =>
+    trip.value !== null &&
+    auth.user !== null &&
+    !isInTrip.value &&
+    myRequest.value === null &&
+    !trip.value.isRecruitmentClosed &&
+    !hasStarted.value,
+)
+
+async function loadMyRequest(): Promise<void> {
+  if (!auth.user || isInTrip.value) {
+    myRequest.value = null
+
+    return
+  }
+
+  try {
+    const tickets = await listRequests(props.tripId)
+    myRequest.value =
+      tickets.find(
+        (ticket) => ticket.direction === 'apply' && ticket.userId === auth.user?.id,
+      ) ?? null
+  } catch {
+    // Список не пришёл — не показываем ни «ждём ответа», ни ошибку:
+    // кнопка «Хочу с вами» остаётся, повторная заявка отобьётся сервером.
+    myRequest.value = null
+  }
+}
+
+async function apply(): Promise<void> {
+  if (!canApply.value || isApplying.value) return
+
+  isApplying.value = true
+  applyError.value = null
+
+  try {
+    myRequest.value = await createRequest(props.tripId, { direction: 'apply' })
+  } catch (problem) {
+    applyError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось отправить заявку'
+  } finally {
+    isApplying.value = false
+  }
+}
+
+async function withdrawApply(): Promise<void> {
+  if (!myRequest.value || isApplying.value) return
+
+  isApplying.value = true
+  applyError.value = null
+
+  try {
+    await deleteRequest(props.tripId, myRequest.value.userId)
+    myRequest.value = null
+  } catch (problem) {
+    applyError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось отозвать заявку'
+  } finally {
+    isApplying.value = false
+  }
+}
 
 function showPresence(person: TripParticipant): boolean {
   if (person.status === 'declined') return false
@@ -254,6 +352,64 @@ onMounted(load)
           <dd class="text-base font-semibold text-text">закрыт</dd>
         </div>
       </dl>
+
+      <!--
+        Заявка на участие (28.11.2026). Для гостя «Гостевая» — единственная
+        вкладка: кнопка «Хочу с вами» с вкладки «Участники» ему недоступна,
+        и заявку он подать не мог.
+      -->
+      <div
+        v-if="canApply"
+        class="flex flex-col gap-2 rounded-2xl border border-primary bg-surface p-4"
+        data-test="guest-apply-panel"
+      >
+        <p class="text-sm font-medium text-text">Хочешь в этот поход?</p>
+        <p class="text-xs text-muted">
+          Заявка уйдёт организатору — он решит, брать ли тебя в состав.
+        </p>
+        <button
+          type="button"
+          class="cursor-pointer self-start rounded-xl border border-primary bg-primary px-4 py-2 text-sm text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          :disabled="isApplying"
+          data-test="guest-apply"
+          @click="apply"
+        >
+          Хочу с вами
+        </button>
+        <p v-if="applyError" class="text-xs text-red-600" data-test="guest-apply-error">
+          {{ applyError }}
+        </p>
+      </div>
+
+      <div
+        v-else-if="myRequest"
+        class="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface p-4 text-sm text-muted"
+        data-test="guest-my-request"
+      >
+        <span>Заявка отправлена, ждём ответа организатора.</span>
+        <button
+          type="button"
+          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-60"
+          :disabled="isApplying"
+          data-test="guest-withdraw-apply"
+          @click="withdrawApply"
+        >
+          Отозвать
+        </button>
+        <p v-if="applyError" class="text-xs text-red-600">{{ applyError }}</p>
+      </div>
+
+      <p
+        v-else-if="auth.user && !isInTrip && (trip.isRecruitmentClosed || hasStarted)"
+        class="text-sm text-muted"
+        data-test="guest-recruitment-closed"
+      >
+        {{
+          hasStarted
+            ? 'Поход уже начался — заявки не принимаются.'
+            : 'Набор закрыт — заявки не принимаются.'
+        }}
+      </p>
 
       <div v-if="trip.announcement" class="text-sm text-text" data-test="guest-announcement">
         {{ trip.announcement }}
@@ -319,7 +475,7 @@ onMounted(load)
         </summary>
 
         <div class="border-t border-border px-4 py-4">
-          <TripChat :trip-id="trip.id" kind="trip_guest" />
+          <TripChat :trip-id="trip.id" kind="trip_guest" :active="chatOpen" />
         </div>
       </details>
 

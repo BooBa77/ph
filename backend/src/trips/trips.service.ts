@@ -4128,6 +4128,27 @@ export class TripsService {
   }
 
   /**
+   * Отметить чат похода прочитанным (28.11.2026).
+   *
+   * Открытый на экране чат — уже прочитанный: человек видит сообщения,
+   * и карточка «новое сообщение в этом чате» в панели становится ложной
+   * тревогой. Право — то же, что на чтение (`findChatForUser`): гость
+   * публичного похода может отметить гостевой чат, хотя строки состава
+   * у него нет и `/conversations/:id/read` ответил бы 403.
+   */
+  async markChatRead(
+    userId: string,
+    id: number,
+    kind: ChatKind,
+  ): Promise<void> {
+    const manager = this.dataSource.manager;
+    const trip = await this.findVisibleTrip(manager, userId, id);
+    const chat = await this.findChatForUser(manager, trip, userId, kind);
+
+    await this.conversations.markChatRead(chat.id, userId);
+  }
+
+  /**
    * Отправить сообщение в чат.
    *
    * Текст обрезается по краям и пустым быть не может: сообщение из одних

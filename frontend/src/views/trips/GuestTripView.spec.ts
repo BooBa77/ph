@@ -14,10 +14,21 @@ import GuestTripView from '@/views/trips/GuestTripView.vue'
  * (e2e `access.e2e-spec.ts`), второе — тем, что экран рисует ровно
  * гостевые поля.
  */
+const auth = vi.hoisted(() => ({
+  user: null as { id: string; displayName: string } | null,
+}))
+
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+
 vi.mock('@/api/trips', () => ({
   fetchGuestTrip: vi.fn(),
   listTripMessages: vi.fn(),
   sendTripMessage: vi.fn(),
+  listTripChats: vi.fn(),
+  markTripChatRead: vi.fn(),
+  listRequests: vi.fn(),
+  createRequest: vi.fn(),
+  deleteRequest: vi.fn(),
 }))
 vi.mock('@/api/objects', () => ({ listObjectsByIds: vi.fn() }))
 vi.mock('@/api/diary', () => ({
@@ -78,8 +89,12 @@ describe('GuestTripView', () => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
     window.localStorage.clear()
+    auth.user = null
     mocked.fetchGuestTrip.mockResolvedValue(makeGuest())
     mocked.listTripMessages.mockResolvedValue({ messages: [], hasMore: false })
+    mocked.listTripChats.mockResolvedValue([])
+    mocked.markTripChatRead.mockResolvedValue(undefined)
+    mocked.listRequests.mockResolvedValue([])
     mockedObjects.listObjectsByIds.mockResolvedValue([])
     mockedDiary.getTripAlmanac.mockResolvedValue({
       tripId: '7',
@@ -320,5 +335,130 @@ describe('GuestTripView', () => {
 
     const cancelled = await mountView()
     expect(cancelled.find('[data-test="trip-almanac"]').exists()).toBe(true)
+  })
+
+  /**
+   * Заявка на участие с «Гостевой» (28.11.2026).
+   *
+   * Заказчик: «не вижу у Анны кнопки запроса на участие». Гость видит
+   * только «Гостевую», а кнопка «Хочу с вами» жила на «Участниках» — куда
+   * его не пускают. Теперь заявка подаётся прямо из обзора.
+   */
+  it('гость видит «Хочу с вами» и подаёт заявку', async () => {
+    auth.user = { id: 'u-anna', displayName: 'Анна' }
+    mocked.createRequest.mockResolvedValue({
+      userId: 'u-anna',
+      displayName: 'Анна',
+      avatarUrl: null,
+      direction: 'apply',
+      message: null,
+      createdByUserId: 'u-anna',
+      createdAt: '2026-11-27T03:00:00.000Z',
+    })
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="guest-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.createRequest).toHaveBeenCalledWith('7', { direction: 'apply' })
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guest-my-request"]').text()).toContain(
+      'Заявка отправлена',
+    )
+  })
+
+  it('висящая заявка показывается вместо кнопки, её можно отозвать', async () => {
+    auth.user = { id: 'u-anna', displayName: 'Анна' }
+    mocked.listRequests.mockResolvedValue([
+      {
+        userId: 'u-anna',
+        displayName: 'Анна',
+        avatarUrl: null,
+        direction: 'apply',
+        message: null,
+        createdByUserId: 'u-anna',
+        createdAt: '2026-11-27T03:00:00.000Z',
+      },
+    ])
+    mocked.deleteRequest.mockResolvedValue(undefined)
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guest-my-request"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="guest-withdraw-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.deleteRequest).toHaveBeenCalledWith('7', 'u-anna')
+  })
+
+  it('участнику кнопки заявки нет', async () => {
+    auth.user = { id: 'u-1', displayName: 'Сергей' }
+    mocked.fetchGuestTrip.mockResolvedValue(
+      makeGuest({
+        participants: [
+          {
+            userId: 'u-1',
+            displayName: 'Сергей',
+            avatarUrl: null,
+            status: 'going',
+            roles: [],
+            isOrganizer: true,
+            isVirtual: false,
+            createdAt: '2026-10-14T10:00:00.000Z',
+            updatedAt: '2026-10-14T10:00:00.000Z',
+          },
+        ],
+      }),
+    )
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guest-my-request"]').exists()).toBe(false)
+    // Список заявок участнику не запрашивается: заявок у него не бывает.
+    expect(mocked.listRequests).not.toHaveBeenCalled()
+  })
+
+  it('отказавшемуся заявку не предлагает — сервер ответил бы «уже в составе»', async () => {
+    auth.user = { id: 'u-1', displayName: 'Сергей' }
+    mocked.fetchGuestTrip.mockResolvedValue(
+      makeGuest({
+        participants: [
+          {
+            userId: 'u-1',
+            displayName: 'Сергей',
+            avatarUrl: null,
+            status: 'declined',
+            roles: [],
+            isOrganizer: false,
+            isVirtual: false,
+            createdAt: '2026-10-14T10:00:00.000Z',
+            updatedAt: '2026-10-14T10:00:00.000Z',
+          },
+        ],
+      }),
+    )
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+    expect(mocked.listRequests).not.toHaveBeenCalled()
+  })
+
+  it('при закрытом наборе «Хочу с вами» нет — есть объяснение', async () => {
+    auth.user = { id: 'u-anna', displayName: 'Анна' }
+    mocked.fetchGuestTrip.mockResolvedValue(makeGuest({ isRecruitmentClosed: true }))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guest-recruitment-closed"]').text()).toContain(
+      'Набор закрыт',
+    )
   })
 })

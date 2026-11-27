@@ -2667,8 +2667,102 @@ describe('Походы (e2e)', () => {
       }
     });
 
-    it('пустое сообщение, неизвестный чат и мусор в параметрах — 400', async () => {
-      const created = await createTrip({ announcement: 'Отказы чата' });
+    /**
+     * Открытый чат — прочитанный (28.11.2026).
+     *
+     * Заказчик: сообщение видно в чате, а карточка «новое сообщение» в панели
+     * всё равно висит. Отметка идёт ручкой похода, потому что гость
+     * публичного похода не в составе диалога и `/conversations/:id/read`
+     * ответил бы ему 403.
+     */
+    it('прочтение чата закрывает уведомление, а новое сообщение заводит снова', async () => {
+      const created = await createTrip({ announcement: 'Прочтение чата' });
+      const tripId = created.body.id as string;
+
+      // Второй участник: организатору карточки о своём сообщении не бывает.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: applicantId })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+
+      await send(tripId, accessToken, 'trip_guest', 'привет').expect(201);
+
+      const guestChatId = (
+        await request(app.getHttpServer())
+          .get(`/api/trips/${tripId}/chats`)
+          .set('Authorization', `Bearer ${applicantToken}`)
+          .expect(200)
+      ).body.chats.find(
+        (chat: { kind: string }) => chat.kind === 'trip_guest',
+      ).id as string;
+
+      const chatCards = async (): Promise<number> => {
+        const list = await request(app.getHttpServer())
+          .get('/api/notifications')
+          .set('Authorization', `Bearer ${applicantToken}`)
+          .expect(200);
+
+        const items = (
+          list.body.sections as Array<{
+            items: Array<{ kind: string; conversationId: string | null }>;
+          }>
+        ).flatMap((section) => section.items);
+
+        return items.filter(
+          (item) =>
+            item.kind === 'trip_chat' &&
+            item.conversationId === guestChatId,
+        ).length;
+      };
+
+      expect(await chatCards()).toBe(1);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/messages/read`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ kind: 'trip_guest' })
+        .expect(204);
+
+      expect(await chatCards()).toBe(0);
+
+      const member = await dataSource.query(
+        'SELECT last_read_at FROM conversation_members WHERE conversation_id = $1 AND user_id = $2',
+        [guestChatId, applicantId],
+      );
+      expect(member[0]?.last_read_at).toBeTruthy();
+
+      // Следующее сообщение снова заводит карточку — отметка не глушит чат.
+      await send(tripId, accessToken, 'trip_guest', 'ещё').expect(201);
+      expect(await chatCards()).toBe(1);
+
+      // Гость публичного похода отмечает гостевой чат, хотя он не в составе;
+      // членский чат ему закрыт, неизвестный вид — 400.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/messages/read`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .send({ kind: 'trip_guest' })
+        .expect(204);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/messages/read`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .send({ kind: 'trip_members' })
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/messages/read`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ kind: 'trip_secret' })
+        .expect(400);
+    });
+
+    it('пустое сообщение, неизвестный чат и мусор в параметрах — 400', async () => {      const created = await createTrip({ announcement: 'Отказы чата' });
       const tripId = created.body.id as string;
 
       await send(tripId, accessToken, 'trip_guest', '').expect(400);

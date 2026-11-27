@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import { setConversationMuted } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
@@ -8,9 +9,11 @@ import {
   editTripMessage,
   listTripChats,
   listTripMessages,
+  markTripChatRead,
   sendTripMessage,
 } from '@/api/trips'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
 import { markdownToHtml } from '@/utils/markdown'
@@ -36,7 +39,10 @@ import { CHAT_KIND_LABELS, type ChatKind, type TripChat as ChatInfo, type TripMe
  * текущее состояние. Гостю публичного похода галочка не показывается:
  * глушить ему нечего, а ручка ответила бы 403.
  */
-const props = defineProps<{ tripId: string; kind: ChatKind }>()
+const props = withDefaults(
+  defineProps<{ tripId: string; kind: ChatKind; active?: boolean }>(),
+  { active: true },
+)
 
 const messages = ref<TripMessage[]>([])
 const chat = ref<ChatInfo | null>(null)
@@ -246,6 +252,32 @@ async function loadChatState(): Promise<void> {
 onMounted(loadChatState)
 
 /**
+ * Отметить чат прочитанным, пока он открыт на экране (28.11.2026).
+ *
+ * Заказчик: сообщение видно в чате, а карточка «новое сообщение» в панели
+ * всё равно висит — «логический баг». Отметка закрывает её на сервере
+ * (`POST /trips/:id/messages/read`) и заодно двигает `last_read_at`.
+ *
+ * `active` — открыта ли сама секция: у «Гостевой» чат можно свернуть,
+ * и тогда карточка о новом сообщении полезна. В остальных вкладках чат
+ * всегда раскрыт, поэтому по умолчанию `true`.
+ */
+async function markSeen(): Promise<void> {
+  if (!props.active || chat.value === null) return
+
+  try {
+    await markTripChatRead(props.tripId, props.kind)
+  } catch {
+    // Не смогли отметить — не беда: карточка закроется следующим открытием,
+    // а переписка на экране уже прочитана.
+  }
+}
+
+watch([() => props.active, () => chat.value?.id], () => {
+  if (props.active && chat.value !== null) void markSeen()
+})
+
+/**
  * Перечитать переписку по чужому сообщению (27.11.2026).
  *
  * Событие `message` — сигнал без DTO: текст и автор у каждого свои по
@@ -298,6 +330,8 @@ const stopEvents = feed.onEvent((event) => {
 
   if (event.kind === 'message') {
     void reloadMessages()
+    // Чужое сообщение уже видно на экране: карточка в панели лишняя.
+    void markSeen()
     return
   }
 
@@ -382,99 +416,134 @@ async function toggleMuted(): Promise<void> {
         <div v-if="message.isSystem" class="text-center text-xs text-muted">
           {{ message.body }}
         </div>
-        <div v-else class="rounded-xl bg-field px-3 py-2">
-          <div class="flex items-baseline justify-between gap-2">
-            <span class="text-xs font-medium text-text">
-              {{ message.senderName ?? 'Кто-то' }}
-            </span>
-            <span class="text-xs text-muted">{{ time(message.createdAt) }}</span>
-          </div>
-
-          <div
-            v-if="editingId === message.id"
-            class="mt-1 flex flex-col gap-2"
-            data-test="chat-edit-form"
+        <div
+          v-else
+          class="flex items-start gap-3 rounded-xl px-3 py-2"
+          :class="isOwn(message) ? 'bg-chat-own' : 'bg-field'"
+          :data-test="`chat-bubble-${message.id}`"
+        >
+          <!--
+            Автор кликабельный, с аватаркой (28.11.2026). В гостевой чат
+            публичного похода пишут незнакомые люди, и «кто это» — первое,
+            что нужно узнать по имени. Ссылка ведёт в публичный профиль,
+            как имя организатора в шапке похода.
+          -->
+          <RouterLink
+            v-if="message.senderId"
+            :to="{ name: 'person', params: { id: message.senderId } }"
+            class="shrink-0"
+            :aria-label="`Профиль: ${message.senderName ?? 'участник'}`"
+            data-test="chat-author-avatar"
           >
-            <textarea
-              v-model="editDraft"
-              rows="2"
-              class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
-              aria-label="Новый текст сообщения"
-              data-test="chat-edit-input"
-              @keydown.enter.exact.prevent="saveEdit"
+            <UserAvatar
+              :src="message.senderAvatarUrl"
+              :alt="message.senderName ?? 'Участник'"
+              :size="40"
             />
-            <div class="flex justify-end gap-3 text-xs">
+          </RouterLink>
+
+          <div class="min-w-0 flex-1">
+            <div class="flex items-baseline justify-between gap-2">
+              <RouterLink
+                v-if="message.senderId"
+                :to="{ name: 'person', params: { id: message.senderId } }"
+                class="text-xs font-medium text-text underline-offset-2 transition-colors hover:text-primary hover:underline"
+                data-test="chat-author"
+              >
+                {{ message.senderName ?? 'Кто-то' }}
+              </RouterLink>
+              <span v-else class="text-xs font-medium text-text">
+                {{ message.senderName ?? 'Кто-то' }}
+              </span>
+              <span class="text-xs text-muted">{{ time(message.createdAt) }}</span>
+            </div>
+
+            <div
+              v-if="editingId === message.id"
+              class="mt-1 flex flex-col gap-2"
+              data-test="chat-edit-form"
+            >
+              <textarea
+                v-model="editDraft"
+                rows="2"
+                class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+                aria-label="Новый текст сообщения"
+                data-test="chat-edit-input"
+                @keydown.enter.exact.prevent="saveEdit"
+              />
+              <div class="flex justify-end gap-3 text-xs">
+                <button
+                  type="button"
+                  class="cursor-pointer text-muted"
+                  data-test="chat-edit-cancel"
+                  @click="cancelEdit"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                  :disabled="!editDraft.trim() || isSavingEdit"
+                  data-test="chat-edit-save"
+                  @click="saveEdit"
+                >
+                  Сохранить
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-else
+              class="chat-message text-sm leading-relaxed text-text"
+              v-html="bodyHtml(message)"
+            />
+
+            <div
+              v-if="deletingId === message.id"
+              class="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs"
+              data-test="chat-delete-row"
+            >
+              <span class="text-muted">Удалить сообщение?</span>
               <button
                 type="button"
                 class="cursor-pointer text-muted"
-                data-test="chat-edit-cancel"
-                @click="cancelEdit"
+                data-test="chat-delete-cancel"
+                @click="cancelDelete"
               >
                 Отмена
               </button>
               <button
                 type="button"
                 class="cursor-pointer text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                :disabled="!editDraft.trim() || isSavingEdit"
-                data-test="chat-edit-save"
-                @click="saveEdit"
+                :disabled="isDeleting"
+                data-test="chat-delete-confirm"
+                @click="confirmDelete"
               >
-                Сохранить
+                Удалить
               </button>
             </div>
-          </div>
 
-          <div
-            v-else
-            class="chat-message text-sm leading-relaxed text-text"
-            v-html="bodyHtml(message)"
-          />
-
-          <div
-            v-if="deletingId === message.id"
-            class="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs"
-            data-test="chat-delete-row"
-          >
-            <span class="text-muted">Удалить сообщение?</span>
-            <button
-              type="button"
-              class="cursor-pointer text-muted"
-              data-test="chat-delete-cancel"
-              @click="cancelDelete"
+            <div
+              v-else-if="canModify(message) && editingId !== message.id"
+              class="mt-1 flex items-center justify-end gap-3 text-xs text-muted"
             >
-              Отмена
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer text-primary disabled:cursor-not-allowed disabled:opacity-50"
-              :disabled="isDeleting"
-              data-test="chat-delete-confirm"
-              @click="confirmDelete"
-            >
-              Удалить
-            </button>
-          </div>
-
-          <div
-            v-else-if="canModify(message) && editingId !== message.id"
-            class="mt-1 flex items-center justify-end gap-3 text-xs text-muted"
-          >
-            <button
-              type="button"
-              class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
-              data-test="chat-edit"
-              @click="startEdit(message)"
-            >
-              Изменить
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
-              data-test="chat-delete"
-              @click="askDelete(message)"
-            >
-              Удалить
-            </button>
+              <button
+                type="button"
+                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                data-test="chat-edit"
+                @click="startEdit(message)"
+              >
+                Изменить
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                data-test="chat-delete"
+                @click="askDelete(message)"
+              >
+                Удалить
+              </button>
+            </div>
           </div>
         </div>
       </li>

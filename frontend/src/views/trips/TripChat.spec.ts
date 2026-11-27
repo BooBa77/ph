@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   listTripMessages: vi.fn(),
   sendTripMessage: vi.fn(),
   listTripChats: vi.fn(),
+  markTripChatRead: vi.fn(),
   setConversationMuted: vi.fn(),
   editTripMessage: vi.fn(),
   deleteTripMessage: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('@/api/trips', () => ({
   listTripMessages: mocks.listTripMessages,
   sendTripMessage: mocks.sendTripMessage,
   listTripChats: mocks.listTripChats,
+  markTripChatRead: mocks.markTripChatRead,
   editTripMessage: mocks.editTripMessage,
   deleteTripMessage: mocks.deleteTripMessage,
 }))
@@ -70,15 +72,15 @@ function chat(overrides: Partial<ChatInfo> = {}): ChatInfo {
   }
 }
 
-async function mountChat() {
+async function mountChat(props: { active?: boolean } = {}) {
   // С 24.11.2026 чат слушает события переписки через стор ленты: ему нужна
   // Pinia, даже если поток открыт колонкой, а не здесь.
   const pinia = createPinia()
   setActivePinia(pinia)
 
   const wrapper = mount(TripChat, {
-    props: { tripId: '7', kind: 'trip_guest' },
-    global: { plugins: [pinia] },
+    props: { tripId: '7', kind: 'trip_guest', ...props },
+    global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
   })
   await flushPromises()
 
@@ -90,6 +92,7 @@ describe('TripChat', () => {
     vi.clearAllMocks()
     mocks.listTripMessages.mockResolvedValue({ messages: [], hasMore: false })
     mocks.listTripChats.mockResolvedValue([])
+    mocks.markTripChatRead.mockResolvedValue(undefined)
     mocks.setConversationMuted.mockResolvedValue(undefined)
     mocks.editTripMessage.mockResolvedValue(message({ body: 'Исправлено' }))
     mocks.deleteTripMessage.mockResolvedValue(undefined)
@@ -334,5 +337,90 @@ describe('TripChat', () => {
 
     expect(wrapper.find('[data-test="chat-message-1"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="chat-empty"]').exists()).toBe(true)
+  })
+
+  /**
+   * Открытый чат — уже прочитанный (28.11.2026).
+   *
+   * Заказчик: «Сергей и Анна пишут в гостевой чат, сообщения отображаются
+   * онлайн и параллельно приходят уведомления о новых сообщениях —
+   * логический баг». Отметка идёт ручкой похода: гость публичного похода
+   * в составе диалога не состоит, и `/conversations/:id/read` ему нельзя.
+   */
+  it('открытие чата отмечает его прочитанным', async () => {
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    await mountChat()
+
+    expect(mocks.markTripChatRead).toHaveBeenCalledWith('7', 'trip_guest')
+  })
+
+  it('свёрнутая секция чат прочитанным не отмечает, раскрытая — отмечает', async () => {
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    const wrapper = await mountChat({ active: false })
+    expect(mocks.markTripChatRead).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ active: true })
+    await flushPromises()
+
+    expect(mocks.markTripChatRead).toHaveBeenCalledWith('7', 'trip_guest')
+  })
+
+  it('пришедшее чужое сообщение тоже отмечает чат прочитанным', async () => {
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    await mountChat()
+    mocks.markTripChatRead.mockClear()
+
+    const feed = useConversationsStore()
+    await feed.applyEvent({
+      conversationId: '44',
+      kind: 'message',
+      actorId: 'u-2',
+      at: '2026-11-27T02:30:00.000Z',
+      tripId: '7',
+    })
+    await flushPromises()
+
+    expect(mocks.markTripChatRead).toHaveBeenCalledWith('7', 'trip_guest')
+  })
+
+  /**
+   * Оформление сообщения (28.11.2026): у автора аватарка и ссылка на
+   * профиль, своя реплика — на голубой заливке. Заказчик: чаты делались
+   * для тесной группы, а в гостевой пишут все, и «кто это» — первый вопрос.
+   */
+  it('у автора есть ссылка в профиль и аватарка, своё сообщение выделено', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [
+        message({ id: '1', senderId: 'u-1', senderName: 'Я', body: 'Моё' }),
+        message({
+          id: '2',
+          senderId: 'u-2',
+          senderName: 'Анна',
+          senderAvatarUrl: '/uploads/avatar.webp',
+          body: 'Чужое',
+        }),
+      ],
+      hasMore: false,
+    })
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    const wrapper = await mountChat()
+
+    expect(wrapper.find('[data-test="chat-bubble-1"]').classes()).toContain('bg-chat-own')
+    expect(wrapper.find('[data-test="chat-bubble-2"]').classes()).not.toContain('bg-chat-own')
+
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links.length).toBeGreaterThanOrEqual(4)
+    expect(links.map((link) => link.props('to'))).toContainEqual({
+      name: 'person',
+      params: { id: 'u-2' },
+    })
+
+    const avatars = wrapper.findAll('[data-test="chat-author-avatar"] img')
+    expect(avatars).toHaveLength(2)
+    expect(avatars.map((item) => item.attributes('alt'))).toContain('Анна')
   })
 })

@@ -284,6 +284,46 @@ export class ConversationsService {
   }
 
   /**
+   * Отметить чат похода прочитанным (28.11.2026).
+   *
+   * `markRead` сюда не подходит: он проверяет доступ через `accessible`,
+   * а гость публичного похода не в составе диалога — в гостевой чат он
+   * читает и пишет ручками похода. Право уже проверено вызывающим
+   * (`TripsService.findChatForUser`), здесь — только отметка и закрытие
+   * карточки уведомления: пока сообщение видно на экране, карточка
+   * «новое сообщение в этом чате» — ложная тревога.
+   *
+   * Строки состава у гостя может не быть: `conversation_members` для
+   * чатов похода ленивая. Поэтому сначала `orIgnore`-вставка, затем
+   * обновление — вместо «прочитай и вставь», которое на двух вкладках
+   * ловило бы конфликт уникального ключа.
+   *
+   * Событие `read` намеренно не шлём: у чатов похода нет подписи
+   * «Прочитано», а лишний кадр всему составу на каждое открытие вкладки
+   * стоит дороже, чем даёт.
+   */
+  async markChatRead(conversationId: string, userId: string): Promise<void> {
+    const manager = this.dataSource.manager;
+    const at = new Date();
+
+    await manager
+      .createQueryBuilder()
+      .insert()
+      .into(ConversationMember)
+      .values({ conversationId, userId, lastReadAt: at })
+      .orIgnore()
+      .execute();
+
+    await manager.update(
+      ConversationMember,
+      { conversationId, userId },
+      { lastReadAt: at },
+    );
+
+    await this.notifications.closeForConversation(conversationId, userId);
+  }
+
+  /**
    * Сообщения диалога страницей — от старых к новым.
    *
    * Тот же курсор и то же правило, что у чатов похода: листаем по `id`,

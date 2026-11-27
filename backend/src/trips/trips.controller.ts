@@ -27,6 +27,7 @@ import { CreateTripDto } from './dto/create-trip.dto';
 import { TripCacheStateDto } from './dto/trip-cache-state.dto';
 import {
   EditTripMessageDto,
+  MarkTripChatReadDto,
   SendTripMessageDto,
   TripChatListDto,
   TripMessageDto,
@@ -537,6 +538,25 @@ export class TripsController {
     @Body() dto: SendTripMessageDto,
   ): Promise<TripMessageDto> {
     return this.tripsService.sendMessage(authUser.id, id, dto);
+  }
+
+  /**
+   * Отметить чат похода прочитанным (28.11.2026).
+   *
+   * Отдельная ручка, а не `/conversations/:id/read`: гость публичного
+   * похода читает гостевой чат, но в составе диалога его нет, и ручка
+   * диалогов ответила бы 403. Право — то же, что на чтение чата.
+   */
+  @Post(':id/messages/read')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiNoContentResponse({ description: 'Чат отмечен прочитанным' })
+  @ApiOperation({ summary: 'Отметить чат похода прочитанным' })
+  async markChatRead(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MarkTripChatReadDto,
+  ): Promise<void> {
+    return this.tripsService.markChatRead(authUser.id, id, dto.kind);
   }
 
   /**

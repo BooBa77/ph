@@ -445,6 +445,25 @@ export async function sendTripMessage(
 }
 
 /**
+ * POST /api/trips/:id/messages/read — отметить чат похода прочитанным
+ * (28.11.2026).
+ *
+ * Отдельная ручка, а не `/conversations/:id/read`: гость публичного похода
+ * читает гостевой чат, но в составе диалога его нет. Отметка закрывает
+ * карточку «новое сообщение в этом чате» — пока переписка открыта на экране,
+ * уведомление о ней лишнее.
+ */
+export async function markTripChatRead(
+  tripId: string,
+  kind: ChatKind,
+): Promise<void> {
+  await apiFetch<void>(`/trips/${tripId}/messages/read`, {
+    method: 'POST',
+    body: JSON.stringify({ kind }),
+  })
+}
+
+/**
  * PATCH /api/trips/:id/messages/:messageId — изменить своё сообщение
  * (25.11.2026).
  *

@@ -265,6 +265,23 @@ export class TripMessageQueryDto {
   before?: string;
 }
 
+/**
+ * Тело `POST /api/trips/:id/messages/read` (28.11.2026).
+ *
+ * Вид чата, а не id диалога: экран чата похода открывает его парой
+ * «поход + вид». У гостя публичного похода id диалога есть, а строки
+ * состава нет, поэтому `/conversations/:id/read` ответил бы ему 403.
+ */
+export class MarkTripChatReadDto {
+  @ApiProperty({
+    description: 'Какой чат прочитан',
+    enum: CHAT_KINDS,
+    example: 'trip_guest',
+  })
+  @IsIn(CHAT_KINDS, { message: 'Недопустимый вид чата' })
+  kind: ChatKind;
+}
+
 /** Тело `POST /api/trips/:id/messages`. */
 export class SendTripMessageDto {
   @ApiProperty({
