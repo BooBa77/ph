@@ -49,10 +49,16 @@ const props = defineProps<{ tripId: string }>()
  * Ключ у чата и альманаха общий (`ph.tripGuestView.open`), значения —
  * разные (`chat`, `almanac`): секции пишут только свой ключ, объединяя
  * с прочитанным, иначе вторая секция затирала бы состояние первой.
+ *
+ * **Чат у похода без записи открыт** (27.11.2026). Раньше значение по
+ * умолчанию было «свёрнут», и в новом походе человек видел закрытую секцию
+ * и думал, что чужая свёрнутость переехала из другого похода. Свёрнутость
+ * по-прежнему своя у каждого похода; «свернул» — единственное, что
+ * запоминается, а отсутствие записи значит «открыт».
  */
 const OPEN_STATE_PREFIX = 'ph.tripGuestView.open'
 
-const chatOpen = ref(false)
+const chatOpen = ref(true)
 
 function openStateKey(tripId: string): string {
   return `${OPEN_STATE_PREFIX}.${tripId}`
@@ -96,7 +102,9 @@ function onChatToggle(event: Event): void {
 watch(
   () => props.tripId,
   (tripId) => {
-    chatOpen.value = readOpenState(tripId).chat === true
+    // Нет записи — открыт: поход ещё не сворачивали. Записано `false` —
+    // человек свернул сам, и это решение сильнее умолчания.
+    chatOpen.value = readOpenState(tripId).chat !== false
   },
   { immediate: true },
 )

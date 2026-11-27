@@ -57,7 +57,7 @@ function makeGuest(overrides: Partial<GuestTrip> = {}): GuestTrip {
   }
 }
 
-async function mountView(): Promise<ReturnType<typeof mount>> {
+async function mountView(tripId = '7'): Promise<ReturnType<typeof mount>> {
   /**
    * Чат похода (`TripChat`) берёт `useAuthStore` в setup, поэтому «Гостевой»
    * без Pinia не монтируется: Vue ловит ошибку стора, и секции чата в дереве
@@ -65,7 +65,7 @@ async function mountView(): Promise<ReturnType<typeof mount>> {
    * что даёт `App.vue`.
    */
   const wrapper = mount(GuestTripView, {
-    props: { tripId: '7' },
+    props: { tripId },
     global: { plugins: [createPinia()] },
   })
   await flushPromises()
@@ -273,23 +273,31 @@ describe('GuestTripView', () => {
    * Решение заказчика 22.11.2026: «обе секции „гостевой чат“ и „Альманах“
    * сделать сворачиваемыми, как Снаряжение и Питание. Гостевая должна
    * помнить состояние при переходах между закладками».
+   *
+   * Замечание 27.11.2026: «в новом походе свёрнут гостевой чат… должно быть
+   * у каждого похода своё значение». Ключ и раньше был на поход, но у похода
+   * без записи секция была закрыта — человек принимал это за чужое значение
+   * из другого похода. Теперь «открыт» — умолчание, «свернул» — запись.
    */
-  it('гостевой чат — свёрнутая секция, состояние помнится между заходами', async () => {
+  it('гостевой чат открыт у похода без записи, своё «свернул» помнится на поход', async () => {
     const first = await mountView()
     const section = first.get('[data-test="guest-chat-section"]')
 
-    expect(section.element.hasAttribute('open')).toBe(false)
+    expect(section.element.hasAttribute('open')).toBe(true)
 
-    await section.get('summary').trigger('click')
-    // Клик по summary — нативное поведение браузера; в jsdom ставим open сами.
-    ;(section.element as HTMLDetailsElement).open = true
+    // Свернул сам: закрываем секцию и сообщаем об этом, как браузер.
+    ;(section.element as HTMLDetailsElement).open = false
     await section.trigger('toggle')
     expect(JSON.parse(window.localStorage.getItem('ph.tripGuestView.open.7') ?? '{}')).toMatchObject({
-      chat: true,
+      chat: false,
     })
 
     const second = await mountView()
-    expect(second.get('[data-test="guest-chat-section"]').element.hasAttribute('open')).toBe(true)
+    expect(second.get('[data-test="guest-chat-section"]').element.hasAttribute('open')).toBe(false)
+
+    // Соседний поход не наследует ни открытость, ни свёрнутость.
+    const other = await mountView('9')
+    expect(other.get('[data-test="guest-chat-section"]').element.hasAttribute('open')).toBe(true)
   })
 
   it('альманах — секция «Гостевой» у завершённого и отменённого похода', async () => {
