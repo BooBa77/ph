@@ -113,6 +113,67 @@ describe('TripChat', () => {
   })
 
   /**
+   * Системная строка — с временем и кликабельным именем (28.11.2026).
+   *
+   * Заказчик: «Анна — ссылка на страницу Анны», «все имена в системных
+   * сообщениях в чатах будут кликабельными со всплывающей аватаркой
+   * при наведении». Проверяем и ссылку, и подсказку.
+   */
+  it('системное сообщение: имя ссылкой, время и аватарка при наведении', async () => {
+    const anna = {
+      id: 'u-anna',
+      name: 'Анна',
+      avatarUrl: '/uploads/avatars/anna.webp',
+      gender: 'f' as const,
+      isVirtual: false,
+    }
+
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [
+        message({
+          id: '9',
+          senderId: null,
+          senderName: null,
+          isSystem: true,
+          body: 'Анна принята в состав группы',
+          system: {
+            kind: 'participant_accepted',
+            segments: [
+              { text: 'Анна', userId: 'u-anna' },
+              { text: ' принята в состав группы' },
+            ],
+            users: [anna],
+          },
+        }),
+      ],
+      hasMore: false,
+    })
+
+    const wrapper = await mountChat()
+    const person = wrapper.get('[data-test="chat-system-person"]')
+
+    expect(person.text()).toBe('Анна')
+    const link = wrapper.getComponent('[data-test="chat-system-person"]')
+    const to = (link as unknown as { props: (key: string) => unknown }).props('to')
+    expect(to).toEqual({ name: 'person', params: { id: 'u-anna' } })
+    expect(wrapper.find('[data-test="chat-system-time"]').exists()).toBe(true)
+
+    await person.trigger('mouseenter')
+
+    const card = document.body.querySelector('[data-test="chat-person-card"]')
+    expect(card).not.toBeNull()
+    expect(card?.textContent).toContain('Анна')
+    expect(card?.querySelector('img')?.getAttribute('src')).toBe(
+      '/uploads/avatars/anna.webp',
+    )
+
+    await person.trigger('mouseleave')
+    expect(document.body.querySelector('[data-test="chat-person-card"]')).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  /**
    * Порядок показа развёрнут (28.11.2026): заказчик просил «сперва новые».
    * Сервер по-прежнему отдаёт хронологию — переворачивает только показ.
    */

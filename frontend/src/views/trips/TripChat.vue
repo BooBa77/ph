@@ -17,7 +17,7 @@ import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
 import { markdownToHtml } from '@/utils/markdown'
-import { CHAT_KIND_LABELS, type ChatKind, type TripChat as ChatInfo, type TripMessage } from '@/types/trips'
+import { CHAT_KIND_LABELS, type ChatKind, type SystemChatUser, type TripChat as ChatInfo, type TripMessage } from '@/types/trips'
 
 /**
  * Чат похода: гостевой — на «Гостевой», членский — на «Участниках».
@@ -185,6 +185,47 @@ function time(iso: string): string {
  */
 function bodyHtml(message: TripMessage): string {
   return markdownToHtml(message.body, {}, {})
+}
+
+/**
+ * Аватарка при наведении на имя в системном сообщении (28.11.2026).
+ *
+ * Заказчик: «все имена в системных сообщениях в чатах будут кликабельными
+ * со всплывающей аватаркой при наведении». Карточку рисуем один раз на чат,
+ * а не у каждой ссылки: сообщений много, и подсказка нужна только той,
+ * на которую сейчас смотрят.
+ */
+const hoveredPerson = ref<{
+  user: SystemChatUser
+  left: number
+  top: number
+} | null>(null)
+
+function systemUserOf(
+  message: TripMessage,
+  userId: string,
+): SystemChatUser | null {
+  return message.system?.users.find((user) => user.id === userId) ?? null
+}
+
+function showPerson(
+  event: MouseEvent,
+  message: TripMessage,
+  userId: string,
+): void {
+  const user = systemUserOf(message, userId)
+  if (!user) return
+
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  hoveredPerson.value = {
+    user,
+    left: rect.left + rect.width / 2,
+    top: rect.top - 8,
+  }
+}
+
+function hidePerson(): void {
+  hoveredPerson.value = null
 }
 
 /**
@@ -435,8 +476,49 @@ async function toggleMuted(): Promise<void> {
       data-test="chat-messages"
     >
       <li v-for="message in displayMessages" :key="message.id" :data-test="`chat-message-${message.id}`">
-        <div v-if="message.isSystem" class="text-center text-xs text-muted">
-          {{ message.body }}
+        <!--
+          Системная строка — с временем и кликабельными именами (28.11.2026).
+          `system` приходит у новых сообщений; у старых его нет, и тогда
+          показывается прежний плоский текст.
+        -->
+        <div
+          v-if="message.isSystem"
+          class="flex flex-col items-center gap-0.5 text-center text-xs text-muted"
+          data-test="chat-system"
+        >
+          <p class="whitespace-pre-wrap" data-test="chat-system-text">
+            <template v-if="message.system && message.system.segments.length">
+              <template
+                v-for="(segment, index) in message.system.segments"
+                :key="`${message.id}-${index}`"
+              >
+                <RouterLink
+                  v-if="segment.userId && !systemUserOf(message, segment.userId)?.isVirtual"
+                  :to="{ name: 'person', params: { id: segment.userId } }"
+                  class="text-primary underline-offset-2 transition-colors hover:underline"
+                  data-test="chat-system-person"
+                  @mouseenter="showPerson($event, message, segment.userId)"
+                  @mouseleave="hidePerson"
+                >
+                  {{ segment.text }}
+                </RouterLink>
+                <span
+                  v-else-if="segment.userId"
+                  class="text-primary"
+                  data-test="chat-system-person"
+                  @mouseenter="showPerson($event, message, segment.userId)"
+                  @mouseleave="hidePerson"
+                >
+                  {{ segment.text }}
+                </span>
+                <span v-else>{{ segment.text }}</span>
+              </template>
+            </template>
+            <template v-else>{{ message.body }}</template>
+          </p>
+          <span class="text-[11px]" data-test="chat-system-time">
+            {{ time(message.createdAt) }}
+          </span>
         </div>
         <div
           v-else
@@ -606,5 +688,27 @@ async function toggleMuted(): Promise<void> {
         {{ muteError }}
       </p>
     </div>
+
+    <!-- Аватарка имени из системной строки: появляется при наведении. -->
+    <Teleport to="body">
+      <div
+        v-if="hoveredPerson"
+        class="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full rounded-xl border border-border bg-surface p-2 shadow-lg"
+        :style="{
+          left: `${hoveredPerson.left}px`,
+          top: `${hoveredPerson.top}px`,
+        }"
+        data-test="chat-person-card"
+      >
+        <div class="flex items-center gap-2">
+          <UserAvatar
+            :src="hoveredPerson.user.avatarUrl"
+            :alt="hoveredPerson.user.name"
+            :size="40"
+          />
+          <span class="text-sm text-text">{{ hoveredPerson.user.name }}</span>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

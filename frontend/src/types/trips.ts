@@ -553,6 +553,37 @@ export interface MessageAction {
   respondedAt: string | null
 }
 
+/** Кто упомянут в системном сообщении: имя, аватарка и ссылка. */
+export interface SystemChatUser {
+  id: string
+  name: string
+  avatarUrl: string | null
+  gender: 'm' | 'f' | null
+  /** Человек без аккаунта: у него нет страницы `/people/:id`. */
+  isVirtual: boolean
+}
+
+/** Кусок текста: обычный или имя человека, которое станет ссылкой. */
+export interface SystemChatSegment {
+  text: string
+  userId?: string
+}
+
+/**
+ * Структура системного сообщения чата (28.11.2026).
+ *
+ * Заказчик просил кликабельные имена с аватаркой при наведении; из плоского
+ * `body` этого не сделать — в походе бывают две Анны. `body` остаётся
+ * читаемым текстом для уведомлений и старых строк без структуры.
+ */
+export interface SystemChatData {
+  kind: string
+  actorId?: string
+  invitees?: string[]
+  users: SystemChatUser[]
+  segments: SystemChatSegment[]
+}
+
 /** Сообщение чата похода. `senderId === null` — системное. */
 export interface TripMessage {
   id: string
@@ -562,6 +593,8 @@ export interface TripMessage {
   body: string
   isSystem: boolean
   createdAt: string
+  /** Структура системного сообщения: имена-ссылки и люди. */
+  system?: SystemChatData | null
   /** Действие в сообщении. null — обычное сообщение. */
   action?: MessageAction | null
 }

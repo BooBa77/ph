@@ -8,6 +8,11 @@ import { TripParticipant } from './entities/trip-participant.entity';
 import { TripTransferLeg } from './entities/trip-transfer-leg.entity';
 import { TripTransferPassenger } from './entities/trip-transfer-passenger.entity';
 import type { ChatKind } from './trip.types';
+import {
+  postSystemChatMessage,
+  type SystemChatMessage,
+  type SystemNotice,
+} from './trip-system-messages';
 import { GearItem } from '../gear/entities/gear-item.entity';
 import { TripGear } from '../gear/entities/trip-gear.entity';
 
@@ -43,7 +48,8 @@ export async function detachTripParticipant(
   tripId: string,
   userId: string,
   displayName: string,
-): Promise<void> {
+  system?: SystemChatMessage,
+): Promise<SystemNotice | null> {
   // Запрос идёт **до** удаления участника: строки `trip_gear` исчезают
   // каскадом вместе с ним, и после удаления искать было бы нечего.
   const tripOnlyItems = await manager
@@ -66,19 +72,25 @@ export async function detachTripParticipant(
 
   await releaseTripTransfers(manager, tripId, userId);
 
+  if (system) {
+    return postSystemChatMessage(manager, tripId, 'trip_members', system);
+  }
+
   await postTripSystemMessage(
     manager,
     tripId,
     'trip_members',
     `${displayName} больше не в составе`,
   );
+
+  return null;
 }
 
 /**
  * Снять человека с рейсов похода.
  *
  * Заказчик 28.10.2026: «сменили готовность со 100% — выпиливаются
- * с трансфера, вместе с личным авто. Снимаем с рейсов, машина
+ * с трансфера, вместе с личной машиной. Снимаем с рейсов, машина
  * освобождается». Поэтому:
  *
  * - его строки-пассажиры уходят из всех рейсов — «принятый пассажир»,
@@ -101,11 +113,15 @@ export async function releaseTripTransfers(
 }
 
 /**
- * Системное сообщение в чат похода.
+ * Системное сообщение в чат похода плоским текстом.
  *
  * `sender_id = NULL` — так помечены системные сообщения, отдельного флага
  * для этого нет. Пишутся они здесь: история обработки тикетов и изменений
  * состава живёт в чатах.
+ *
+ * Структурные сообщения (имена ссылками, пол, списки приглашённых) пишет
+ * `postSystemChatMessage` из `trip-system-messages.ts`. Эта функция
+ * осталась для старых путей вроде чата питания, где имена не нужны.
  *
  * Отсутствие чата — не «молча пропустить», а поломка данных: чаты
  * создаются вместе с походом. Проглотить это значило бы потерять

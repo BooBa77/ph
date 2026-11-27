@@ -83,6 +83,26 @@ import {
   releaseTripTransfers,
 } from './trip-participant-detach';
 import {
+  applicationCreated,
+  applicationRejected,
+  applicationWithdrawn,
+  invitationDeclined,
+  invitationRevoked,
+  participantAccepted,
+  participantExcluded,
+  participantOnRoute,
+  participantReturned,
+  postSystemChatMessage,
+  removeInviteeFromInviteMessages,
+  roleAssigned,
+  roleRemoved,
+  statusChanged as participantStatusMessage,
+  syncInviteMessage,
+  virtualParticipantAdded,
+  virtualParticipantRemoved,
+  type SystemNotice,
+} from './trip-system-messages';
+import {
   CHAT_KINDS,
   DEFAULT_TRIP_TYPE_CODE,
   ORGANIZER_ROLE_CODE,
@@ -170,21 +190,6 @@ function sameDateVariants(
       (variant.durationDelta ?? 0) === (other.durationDelta ?? 0)
     );
   });
-}
-
-/** Как статус участия читается в системном сообщении чата. */
-function statusText(status: ParticipantStatus): string {  switch (status) {
-    case 'going':
-      return 'идёт';
-    case 'maybe':
-      return 'пока не решил';
-    case 'helping':
-      return 'помогает, но не идёт';
-    case 'declined':
-      return 'не идёт';
-    case 'invited':
-      return 'приглашён';
-  }
 }
 
 /** Имя для системного сообщения: чужой профиль может быть уже удалён. */
@@ -882,6 +887,8 @@ export class TripsService {
     targetUserId: string,
     dto: SetParticipantRolesDto,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
@@ -1029,6 +1036,35 @@ export class TripsService {
         participant.status !== 'declined' &&
         (added.length > 0 || removed.length > 0)
       ) {
+        /**
+         * Роли — в чат участников (28.11.2026): «Анна назначена медиком»,
+         * «Анна освобождена от роли медика». Это история состава, и она
+         * должна читаться рядом с «принята» и «идёт».
+         */
+        if (participant.user) {
+          for (const role of added) {
+            systemNotices.push(
+              await postSystemChatMessage(
+                manager,
+                trip.id,
+                'trip_members',
+                roleAssigned(participant.user, role),
+              ),
+            );
+          }
+
+          for (const role of removed) {
+            systemNotices.push(
+              await postSystemChatMessage(
+                manager,
+                trip.id,
+                'trip_members',
+                roleRemoved(participant.user, role),
+              ),
+            );
+          }
+        }
+
         const recipientIds = await this.notifications.tripAudience(
           manager,
           String(trip.id),
@@ -1074,6 +1110,8 @@ export class TripsService {
 
     // Роли видны в «Гостевой» и шапке — им нужен свежий состав (28.11.2026).
     this.events.emitTrip(String(id), userId);
+
+    await this.emitSystemNotices(systemNotices);
 
     return result.participant;
   }
@@ -2482,6 +2520,48 @@ export class TripsService {
   }
 
   /**
+   * Сигналы по системным сообщениям — уже после COMMIT (28.11.2026).
+   *
+   * Заказчик: системные строки в чатах «равны обычным сообщениям в плане
+   * SSE, уведомление». Поэтому новое сообщение шлёт тот же кадр `message`,
+   * что и реплика человека, и заводит ту же карточку чата; правка списка
+   * приглашённых — `message_updated`, исчезнувшая запись — `message_deleted`.
+   *
+   * Шлём только то, что записано в транзакции: иначе чат перечитал бы
+   * строку, которой ещё нет.
+   */
+  private async emitSystemNotices(notices: SystemNotice[]): Promise<void> {
+    for (const notice of notices) {
+      if (notice.action === 'deleted') {
+        await this.conversations.notifySystemMessageDeleted(
+          notice.chatId,
+          notice.messageId,
+        );
+        continue;
+      }
+
+      if (notice.action === 'updated') {
+        await this.conversations.notifySystemMessageUpdated(notice.chatId, {
+          id: notice.messageId,
+          body: notice.body,
+        });
+        continue;
+      }
+
+      await this.conversations.notifySystemMessage(notice.chatId);
+
+      // Карточка — только в членском чате: остальные системные строки
+      // (питание, аптечка) живут своей жизнью и своих уведомлений не просят.
+      if (notice.kind === 'trip_members') {
+        await this.notifications.notifySystemChatMessage(
+          notice.chatId,
+          notice.body,
+        );
+      }
+    }
+  }
+
+  /**
    * Поход, который этому человеку вообще видно, — для других доменов.
    *
    * Существует публично ровно для того, чтобы правило «приватный чужой —
@@ -2527,6 +2607,8 @@ export class TripsService {
     status: ParticipantStatus,
     eatsSeparately?: boolean,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
@@ -2604,12 +2686,18 @@ export class TripsService {
       }
 
       if (statusChanged) {
-        await this.postSystemMessage(
-          manager,
-          trip.id,
-          'trip_members',
-          `${displayNameOf(participant.user)}: ${statusText(status)}`,
-        );
+        // «Анна идёт», «Анна: проблемы с участием», «Анна не идёт»,
+        // «Анна покинула группу» — по-русски и с полом (28.11.2026).
+        if (participant.user) {
+          systemNotices.push(
+            await postSystemChatMessage(
+              manager,
+              trip.id,
+              'trip_members',
+              participantStatusMessage(participant.user, status, previousStatus),
+            ),
+          );
+        }
 
         // Больше не идёт — снимаем с рейсов, и машина освобождается.
         if (status !== 'going') {
@@ -2731,6 +2819,8 @@ export class TripsService {
     // перечитывают данные по `scope = trip` (28.11.2026).
     this.events.emitTrip(String(id), userId);
 
+    await this.emitSystemNotices(systemNotices);
+
     return result.participant;
   }
 
@@ -2758,6 +2848,8 @@ export class TripsService {
     targetUserId: string,
     status: ParticipantStatus,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
@@ -2790,18 +2882,23 @@ export class TripsService {
         );
       }
 
+      const previousStatus = participant.status;
       participant.status = 'going';
       if (hasStarted(trip)) {
         markOnRoute(participant, userId, new Date());
       }
       await manager.save(participant);
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_members',
-        `${displayNameOf(participant.user)}: ${statusText('going')}`,
-      );
+      if (participant.user) {
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            participantStatusMessage(participant.user, 'going', previousStatus),
+          ),
+        );
+      }
 
       /**
        * Перевод в «иду» — «Новый участник» остальным (§3.8).
@@ -2843,6 +2940,8 @@ export class TripsService {
     // Перевод в «иду» виден и гостям: состав и присутствие.
     this.events.emitTrip(String(id), userId);
 
+    await this.emitSystemNotices(systemNotices);
+
     return result.participant;
   }
 
@@ -2879,6 +2978,8 @@ export class TripsService {
     targetUserId: string,
     action: PresenceAction,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const participant = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
@@ -2948,6 +3049,24 @@ export class TripsService {
 
       await manager.save(target);
 
+      /**
+       * Перекличка — тоже история чата (28.11.2026): «Анна на маршруте»,
+       * «Анна вернулась с маршрута». Снятие отметки молчит: это не событие,
+       * а исправление ошибки.
+       */
+      if (target.user && (action === 'route' || action === 'returned')) {
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            action === 'route'
+              ? participantOnRoute(target.user)
+              : participantReturned(target.user),
+          ),
+        );
+      }
+
       return TripParticipantDto.from(
         target,
         await this.loadRoles(manager, trip.id, targetUserId),
@@ -2958,6 +3077,8 @@ export class TripsService {
     // Отметки присутствия показывает и «Гостевая» — живой перекличке
     // нужен тот же сигнал, что составу (28.11.2026).
     this.events.emitTrip(String(id), userId);
+
+    await this.emitSystemNotices(systemNotices);
 
     return participant;
   }
@@ -3063,6 +3184,7 @@ export class TripsService {
     targetUserId: string,
   ): Promise<void> {
     let droppedNotifications = 0;
+    const systemNotices: SystemNotice[] = [];
 
     await this.dataSource.transaction(async (manager) => {
       const trip = await this.findManagedTrip(manager, actorUserId, id);
@@ -3104,12 +3226,29 @@ export class TripsService {
         targetUserId,
       );
 
-      await detachTripParticipant(
+      /**
+       * Убрали из состава — в чат участников (28.11.2026).
+       *
+       * Живого человека «исключили из состава», человека без аккаунта —
+       * «Сергей исключил участника Виктор»: у виртуального нет своей
+       * истории, и кто это сделал, важнее факта.
+       */
+      const actor = await manager.findOne(User, { where: { id: actorUserId } });
+      let systemMessage = participant.user
+        ? participantExcluded(participant.user)
+        : undefined;
+      if (participant.user?.isVirtual && actor) {
+        systemMessage = virtualParticipantRemoved(actor, participant.user);
+      }
+
+      const notice = await detachTripParticipant(
         manager,
         trip.id,
         targetUserId,
         displayNameOf(participant.user),
+        systemMessage,
       );
+      if (notice) systemNotices.push(notice);
     });
 
     if (droppedNotifications > 0) {
@@ -3118,6 +3257,8 @@ export class TripsService {
 
     // Человека больше нет в составе — гости и шапка перечитывают данные.
     this.events.emitTrip(String(id), targetUserId);
+
+    await this.emitSystemNotices(systemNotices);
   }
 
   /**
@@ -3144,6 +3285,8 @@ export class TripsService {
     id: number,
     dto: CreateVirtualUserDto,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
       this.assertNotIdea(trip);
@@ -3163,13 +3306,21 @@ export class TripsService {
       const participant = await manager.save(created);
       participant.user = user;
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_members',
-        `${user.displayName} без аккаунта`,
-      );
-
+      /**
+       * «Виктор без аккаунта» больше не пишем (28.11.2026): заказчик просил
+       * «Сергей добавил участника Виктор» — с актором, именем и ссылками.
+       */
+      const actor = await manager.findOne(User, { where: { id: userId } });
+      if (actor) {
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            virtualParticipantAdded(actor, user),
+          ),
+        );
+      }
       /**
        * Человека без аккаунта добавили — «Новый участник» остальным (§3.8).
        *
@@ -3206,6 +3357,8 @@ export class TripsService {
     // Появился человек без аккаунта — гости видят состав сразу.
     this.events.emitTrip(String(id), userId);
 
+    await this.emitSystemNotices(systemNotices);
+
     return result.participant;
   }
 
@@ -3226,6 +3379,8 @@ export class TripsService {
     id: number,
     targetUserId: string,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
       this.assertNotIdea(trip);
@@ -3257,12 +3412,17 @@ export class TripsService {
       const participant = await manager.save(created);
       participant.user = user;
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_members',
-        `${user.displayName} без аккаунта`,
-      );
+      const actor = await manager.findOne(User, { where: { id: userId } });
+      if (actor) {
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            virtualParticipantAdded(actor, user),
+          ),
+        );
+      }
 
       // Тот же «Новый участник», что и при заведении человека без
       // аккаунта: для остальных состав пополнился одинаково.
@@ -3294,6 +3454,8 @@ export class TripsService {
 
     // Состав пополнился — «Гостевая» и шапка перечитывают данные.
     this.events.emitTrip(String(id), userId);
+
+    await this.emitSystemNotices(systemNotices);
 
     return result.participant;
   }
@@ -3568,6 +3730,8 @@ export class TripsService {
     id: number,
     dto: CreateRequestDto,
   ): Promise<TripRequestDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
       const isOrganizer = trip.organizerUserId === userId;
@@ -3623,6 +3787,14 @@ export class TripsService {
           status: 'invited',
         });
 
+        // Приглашения собираются в одну строку на приглашающего (28.11.2026).
+        const actor = await manager.findOne(User, { where: { id: userId } });
+        if (actor) {
+          systemNotices.push(
+            await syncInviteMessage(manager, trip.id, actor, invited),
+          );
+        }
+
         request.user = invited;
         return {
           request: TripRequestDto.from(request),
@@ -3672,13 +3844,21 @@ export class TripsService {
       }
       request.user = applicant;
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_guest',
-        `Заявка на участие от ${displayNameOf(applicant)}`,
+      /**
+       * Заявка — в чат участников (28.11.2026).
+       *
+       * Заказчик: «В гостевом чате не публикуем запись „Заявка на участие
+       * от Борис“, она должна быть в Участниках и вида „Борис подал заявку
+       * на участие“». Гостевой чат — разговор, а состав — общее дело.
+       */
+      systemNotices.push(
+        await postSystemChatMessage(
+          manager,
+          trip.id,
+          'trip_members',
+          applicationCreated(applicant),
+        ),
       );
-
       /**
        * Заявка адресована организаторам (28.11.2026, §3.8а): без карточки
        * они узнавали о ней только перезагрузкой «Участников». Карточка
@@ -3708,6 +3888,8 @@ export class TripsService {
      * (28.11.2026), поэтому сигнал общий, а не отдельный вид.
      */
     this.events.emitTrip(String(id), userId);
+
+    await this.emitSystemNotices(systemNotices);
 
     if (result.notificationRecipients.length > 0) {
       this.notifications.emitChanged(result.notificationRecipients);
@@ -3741,6 +3923,8 @@ export class TripsService {
     targetUserId: string,
     status: ParticipantDecision,
   ): Promise<TripParticipantDto> {
+    const systemNotices: SystemNotice[] = [];
+
     const result = await this.dataSource.transaction(async (manager) => {
       const trip = await manager.findOne(Trip, { where: { id: String(id) } });
       if (!trip) {
@@ -3822,12 +4006,35 @@ export class TripsService {
         targetUserId,
       );
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_members',
-        `${displayNameOf(request.user)}: ${statusText(status)}`,
-      );
+      /**
+       * Состав изменился — в чат участников (28.11.2026).
+       *
+       * Заказчик: вместо «Анна: идёт» писать «Анна принята в состав
+       * группы». Приглашённый, ответивший на приглашение, из списка
+       * приглашённых вычёркивается: ожидание закончилось.
+       */
+      if (request.user) {
+        if (request.direction === 'invite') {
+          systemNotices.push(
+            ...(await removeInviteeFromInviteMessages(
+              manager,
+              trip.id,
+              targetUserId,
+            )),
+          );
+        }
+
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            status === 'going'
+              ? participantAccepted(request.user)
+              : participantStatusMessage(request.user, status, null),
+          ),
+        );
+      }
 
       const saved = await manager.findOne(TripParticipant, {
         where: { tripId: trip.id, userId: targetUserId },
@@ -3878,6 +4085,8 @@ export class TripsService {
     // Состав и тикеты изменились для всех, кто смотрит поход, включая гостей.
     this.events.emitTrip(String(id), userId);
 
+    await this.emitSystemNotices(systemNotices);
+
     return result.participant;
   }
 
@@ -3903,6 +4112,8 @@ export class TripsService {
     id: number,
     targetUserId: string,
   ): Promise<void> {
+    const systemNotices: SystemNotice[] = [];
+
     const droppedRequestCards = await this.dataSource.transaction(async (manager) => {
       const trip = await manager.findOne(Trip, { where: { id: String(id) } });
       if (!trip) {
@@ -3943,8 +4154,6 @@ export class TripsService {
       // отказаться от него уже нельзя, заявки остались историей.
       assertTripOpen(trip);
 
-      const name = displayNameOf(request.user);
-
       if (request.direction === 'invite') {
         await manager.delete(TripParticipant, {
           tripId: trip.id,
@@ -3955,14 +4164,43 @@ export class TripsService {
           userId: targetUserId,
         });
 
-        await this.postSystemMessage(
-          manager,
-          trip.id,
-          'trip_members',
-          isManager || isCreator
-            ? `Приглашение для ${name} отозвано`
-            : `${name} не идёт в поход`,
+        /**
+         * Приглашение закрыто — из списка приглашённых его имя уходит
+         * (28.11.2026). Отказ самого приглашённого читается как «не смогла
+         * принять участие», отзыв организатором — как отзыв приглашения.
+         */
+        systemNotices.push(
+          ...(await removeInviteeFromInviteMessages(
+            manager,
+            trip.id,
+            targetUserId,
+          )),
         );
+
+        if (request.user) {
+          if (isTarget) {
+            systemNotices.push(
+              await postSystemChatMessage(
+                manager,
+                trip.id,
+                'trip_members',
+                invitationDeclined(request.user),
+              ),
+            );
+          } else {
+            const actor = await manager.findOne(User, { where: { id: userId } });
+            if (actor) {
+              systemNotices.push(
+                await postSystemChatMessage(
+                  manager,
+                  trip.id,
+                  'trip_members',
+                  invitationRevoked(actor, request.user),
+                ),
+              );
+            }
+          }
+        }
         return [] as string[];
       }
 
@@ -3982,12 +4220,25 @@ export class TripsService {
         targetUserId,
       );
 
-      await this.postSystemMessage(
-        manager,
-        trip.id,
-        'trip_guest',
-        isManager ? `Заявка от ${name} отклонена` : `${name} отозвал заявку`,
-      );
+      /**
+       * Заявка закрыта — тоже в чат участников (28.11.2026).
+       *
+       * Отклонил организатор — «не принята в состав группы»; отозвал сам
+       * заявитель — «отозвала заявку на участие». В гостевой чат это
+       * больше не пишется: там разговор, а состав — общее дело.
+       */
+      if (request.user) {
+        systemNotices.push(
+          await postSystemChatMessage(
+            manager,
+            trip.id,
+            'trip_members',
+            isManager
+              ? applicationRejected(request.user)
+              : applicationWithdrawn(request.user),
+          ),
+        );
+      }
 
       return dropped;
     });
@@ -3999,6 +4250,8 @@ export class TripsService {
     // Тикеты изменились у всех, кто смотрит поход: «Участники» и «Гостевая»
     // перечитывают данные по событию `trip` (28.11.2026).
     this.events.emitTrip(String(id), userId);
+
+    await this.emitSystemNotices(systemNotices);
   }
 
   /**

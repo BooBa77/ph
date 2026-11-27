@@ -14,7 +14,11 @@ import {
 
 import type { Message } from '../entities/message.entity';
 import { MessageActionDto } from './message-action.dto';
-import { CHAT_KINDS, type ChatKind } from '../trip.types';
+import {
+  CHAT_KINDS,
+  type ChatKind,
+  type SystemChatData,
+} from '../trip.types';
 
 /**
  * Подписи чатов для человека.
@@ -78,6 +82,21 @@ export class TripMessageDto {
   createdAt: string;
 
   /**
+   * Структура системного сообщения (28.11.2026).
+   *
+   * `null` — обычное сообщение или старая системная строка без структуры:
+   * её показывают плоским `body`. У новых системных строк здесь лежат
+   * куски текста с `userId`, чтобы имя стало ссылкой на профиль, и снимок
+   * людей для аватарки при наведении.
+   */
+  @ApiProperty({
+    description:
+      'Системное сообщение: вид, куски текста со ссылками и люди. null — плоский текст',
+    nullable: true,
+  })
+  system: SystemChatData | null;
+
+  /**
    * Когда автор отредактировал это сообщение (25.11.2026).
    *
    * `null` — не правили, в том числе сразу после отправки. Время ставит
@@ -119,6 +138,7 @@ export class TripMessageDto {
       body: message.body,
       isSystem: message.senderId === null,
       createdAt: message.createdAt.toISOString(),
+      system: message.systemData ?? null,
       editedAt: message.editedAt ? message.editedAt.toISOString() : null,
       action: message.action
         ? MessageActionDto.from(

@@ -11,6 +11,7 @@ import {
 import { User } from '../../users/entities/user.entity';
 import { Conversation } from './conversation.entity';
 import { MessageAction } from './message-action.entity';
+import type { SystemChatData } from '../trip.types';
 
 /**
  * Сообщение диалога — походного чата или личного, без разницы.
@@ -73,6 +74,26 @@ export class Message {
 
   @Column({ type: 'text' })
   body: string;
+
+  /**
+   * Вид системного события (28.11.2026).
+   *
+   * `NULL` у обычных сообщений и у старых системных строк, написанных до
+   * появления структуры. По нему чат понимает, что имя в тексте — ссылка,
+   * а `invite` ищется, чтобы дописать список приглашённых в ту же запись.
+   */
+  @Column({ name: 'system_kind', type: 'text', nullable: true })
+  systemKind: string | null;
+
+  /**
+   * Снимок системного сообщения: люди, actor и куски текста.
+   *
+   * `body` остаётся читаемым текстом, а здесь лежит то, из чего чат рисует
+   * кликабельные имена с аватарками. Снимок, а не ссылка на профиль:
+   * история должна читаться и после смены имени.
+   */
+  @Column({ name: 'system_data', type: 'jsonb', nullable: true })
+  systemData: SystemChatData | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

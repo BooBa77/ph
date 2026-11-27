@@ -1155,8 +1155,7 @@ describe('Походы (e2e)', () => {
       return rows.map((row: { body: string }) => row.body);
     };
 
-    const participants = async (tripId: string, token = accessToken) => {
-      const response = await request(app.getHttpServer())
+    const participants = async (tripId: string, token = accessToken) => {      const response = await request(app.getHttpServer())
         .get(`/api/trips/${tripId}/participants`)
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
@@ -1341,7 +1340,7 @@ describe('Походы (e2e)', () => {
       // почты — привязываться к нему в тесте незачем, проверяем суть.
       expect(
         (await systemMessages(tripId, 'trip_members')).some((body) =>
-          body.endsWith(': пока не решил'),
+          body.endsWith(': проблемы с участием'),
         ),
       ).toBe(true);
     });
@@ -1389,11 +1388,18 @@ describe('Походы (e2e)', () => {
         .expect(200);
       expect(approved.body.status).toBe('going');
 
+      // Заявка — в чат участников (28.11.2026), не в гостевой: «Борис подал
+      // заявку на участие» — история состава, а не разговор гостей.
       expect(
-        (await systemMessages(tripId, 'trip_guest')).some((body) =>
-          body.startsWith('Заявка на участие от '),
+        (await systemMessages(tripId, 'trip_members')).some((body) =>
+          body.endsWith('заявку на участие'),
         ),
       ).toBe(true);
+      expect(
+        (await systemMessages(tripId, 'trip_guest')).some((body) =>
+          body.includes('заявку на участие'),
+        ),
+      ).toBe(false);
     });
 
     /**
@@ -1553,7 +1559,7 @@ describe('Походы (e2e)', () => {
       expect(list.some((item) => item.userId === applicantId)).toBe(false);
       expect(
         (await systemMessages(tripId, 'trip_members')).some((body) =>
-          body.includes('не идёт в поход'),
+          body.includes('принять участие'),
         ),
       ).toBe(true);
     });
@@ -2469,12 +2475,70 @@ describe('Походы (e2e)', () => {
         .set('Authorization', `Bearer ${token}`)
         .send({ kind, body });
 
+    /** Пригласить и сразу принять — участник становится идущим. */
+    const inviteGoing = async (
+      tripId: string,
+      targetId: string,
+      token: string,
+    ): Promise<void> => {
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: targetId })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${targetId}/accept`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ status: 'going' })
+        .expect(200);
+    };
+
+    /** Системные строки целиком: тело и структура (28.11.2026). */
+    const systemRows = async (
+      tripId: string,
+      kind: string,
+    ): Promise<
+      Array<{
+        id: string;
+        body: string;
+        systemKind: string | null;
+        systemData: {
+          kind: string;
+          actorId?: string;
+          invitees?: string[];
+          segments: Array<{ text: string; userId?: string }>;
+          users: Array<{ id: string; name: string }>;
+        } | null;
+      }>
+    > => {
+      const rows = await dataSource.query(
+        `SELECT m.id, m.body, m.system_kind AS "systemKind",
+                m.system_data AS "systemData"
+           FROM messages m
+           JOIN conversations c ON c.id = m.conversation_id
+          WHERE c.trip_id = $1 AND c.kind = $2 AND m.sender_id IS NULL
+          ORDER BY m.id`,
+        [tripId, kind],
+      );
+      return rows;
+    };
+
     const read = async (
       tripId: string,
       token: string,
       query: string,
     ): Promise<{
-      messages: Array<{ body: string; isSystem: boolean }>;
+      messages: Array<{
+        body: string;
+        isSystem: boolean;
+        createdAt: string;
+        system: {
+          kind: string;
+          segments: Array<{ text: string; userId?: string }>;
+          users: Array<{ id: string; name: string }>;
+        } | null;
+      }>;
       hasMore: boolean;
     }> => {
       const response = await request(app.getHttpServer())
@@ -2616,9 +2680,190 @@ describe('Походы (e2e)', () => {
         .send({ direction: 'apply' })
         .expect(201);
 
+      const members = await read(tripId, accessToken, 'kind=trip_members');
+      const system = members.messages.find((message) => message.isSystem);
+      expect(system?.body).toContain('заявку на участие');
+
+      // В гостевом чате системной записи о заявке нет (28.11.2026): там
+      // разговор, а состав — общее дело «Участников».
       const guest = await read(tripId, accessToken, 'kind=trip_guest');
-      const system = guest.messages.find((message) => message.isSystem);
-      expect(system?.body).toContain('Заявка на участие от');
+      expect(guest.messages.some((message) => message.isSystem)).toBe(false);
+    });
+
+    /**
+     * Структура системной строки (28.11.2026): имя — ссылкой, пол — в тексте.
+     *
+     * Заказчик: «Борис — ссылка на страницу Бориса», «все имена в системных
+     * сообщениях в чатах будут кликабельными со всплывающей аватаркой».
+     * Плоского `body` для этого мало: имя должно быть отдельным куском
+     * с `userId`, а не совпадением букв (в походе бывают две Анны).
+     */
+    it('системная строка приходит со структурой: имя отдельным куском', async () => {
+      const created = await createTrip({ announcement: 'Структура строки' });
+      const tripId = created.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ direction: 'apply' })
+        .expect(201);
+
+      const members = await read(tripId, accessToken, 'kind=trip_members');
+      const system = members.messages.find((message) => message.isSystem);
+
+      expect(system?.createdAt).toBeTruthy();
+      expect(system?.system?.kind).toBe('application_created');
+      expect(system?.system?.segments[0]).toMatchObject({ userId: applicantId });
+      expect(system?.system?.users[0].id).toBe(applicantId);
+      expect(
+        system?.system?.segments.map((segment) => segment.text).join(''),
+      ).toContain('подал заявку на участие');
+    });
+
+    /**
+     * Приглашения — одной записью на приглашающего (28.11.2026).
+     *
+     * Заказчик: «Давай их объединять в одну запись на приглашающего… Если
+     * Сергей пригласит ещё кого-то, список дополняется, если кто-то принял —
+     * сокращается». Проверяем обе стороны и исчезновение пустой записи.
+     */
+    it('приглашения собираются в одну запись и сокращаются при ответе', async () => {
+      const created = await createTrip({ announcement: 'Приглашения' });
+      const tripId = created.body.id as string;
+
+      for (const inviteeId of [applicantId, coorgId]) {
+        await request(app.getHttpServer())
+          .post(`/api/trips/${tripId}/requests`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ direction: 'invite', userId: inviteeId })
+          .expect(201);
+      }
+
+      const invites = (await systemRows(tripId, 'trip_members')).filter(
+        (row) => row.systemKind === 'invite',
+      );
+      expect(invites).toHaveLength(1);
+      expect(invites[0].systemData?.actorId).toBe(userId);
+      expect(invites[0].systemData?.invitees).toEqual([applicantId, coorgId]);
+      expect(
+        invites[0].systemData?.segments.filter((segment) => segment.userId),
+      ).toHaveLength(3);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+
+      const afterAccept = await systemRows(tripId, 'trip_members');
+      const invitationsAfter = afterAccept.filter(
+        (row) => row.systemKind === 'invite',
+      );
+      expect(invitationsAfter).toHaveLength(1);
+      expect(invitationsAfter[0].systemData?.invitees).toEqual([coorgId]);
+      expect(
+        afterAccept.some((row) => row.systemKind === 'participant_accepted'),
+      ).toBe(true);
+
+      // Второй приглашённый отказался — запись без имён исчезает совсем.
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${tripId}/requests/${coorgId}`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .expect(204);
+
+      const afterDecline = await systemRows(tripId, 'trip_members');
+      expect(
+        afterDecline.filter((row) => row.systemKind === 'invite'),
+      ).toHaveLength(0);
+      expect(
+        afterDecline.some((row) => row.systemKind === 'invitation_declined'),
+      ).toBe(true);
+    });
+
+    /**
+     * Открытое участие — не право решать заявки (28.11.2026).
+     *
+     * Заказчик: «Если автор разрешил приглашать всем участникам, это не
+     * значит, что любой может согласовать кандидатов из Гостевой». Заявку
+     * принимает организатор или соорганизатор, а не любой идущий.
+     */
+    it('идущий участник не принимает чужую заявку, даже при открытом участии', async () => {
+      const created = await createTrip({ announcement: 'Право заявки' });
+      const tripId = created.body.id as string;
+
+      await inviteGoing(tripId, coorgId, coorgToken);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ direction: 'apply' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .send({ status: 'going' })
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+    });
+
+    /**
+     * Роли, перекличка и исключение — история чата (28.11.2026).
+     *
+     * Заказчик перечислил эти события вместе: «Анна назначена медиком»,
+     * «Анна на маршруте», «Анна вернулась с маршрута», «Анна исключена
+     * из состава». Проверяем, что каждое попадает в «Участники».
+     */
+    it('роль, перекличка и исключение пишутся в чат участников', async () => {
+      const created = await createTrip({ announcement: 'История состава' });
+      const tripId = created.body.id as string;
+
+      await inviteGoing(tripId, coorgId, coorgToken);
+
+      await request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/participants/${coorgId}/roles`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ roleCodes: ['doctor'] })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/presence/${coorgId}`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .send({ status: 'route' })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/presence/${coorgId}`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .send({ status: 'returned' })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${tripId}/participants/${coorgId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(204);
+
+      const rows = await systemRows(tripId, 'trip_members');
+      const kinds = rows.map((row) => row.systemKind);
+      expect(kinds).toContain('role_assigned');
+      expect(kinds).toContain('participant_on_route');
+      expect(kinds).toContain('participant_returned');
+      expect(kinds).toContain('participant_excluded');
+
+      expect(
+        rows.find((row) => row.systemKind === 'role_assigned')?.body,
+      ).toContain('назначен медиком');
+      expect(
+        rows.find((row) => row.systemKind === 'participant_returned')?.body,
+      ).toContain('с маршрута');
+      expect(
+        rows.find((row) => row.systemKind === 'participant_excluded')?.body,
+      ).toContain('из состава');
     });
 
     it('страницы листаются курсором от новых к старым', async () => {

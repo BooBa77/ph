@@ -501,6 +501,30 @@ export class NotificationsService {
     senderId: string,
     body: string,
   ): Promise<void> {
+    await this.notifyChatMessageCore(conversationId, senderId, body);
+  }
+
+  /**
+   * Системное сообщение в чате — такая же карточка, как у обычного
+   * (28.11.2026).
+   *
+   * Заказчик: «такие системные сообщения в чатах равны обычным сообщениям…
+   * уведомление». Автора у строки нет, поэтому карточку получает весь
+   * активный состав, включая того, кто действие вызвал: «своё» здесь
+   * не различается. Заголовок — название чата, анонс — текст события.
+   */
+  async notifySystemChatMessage(
+    conversationId: string | number,
+    body: string,
+  ): Promise<void> {
+    await this.notifyChatMessageCore(conversationId, null, body);
+  }
+
+  private async notifyChatMessageCore(
+    conversationId: string | number,
+    senderId: string | null,
+    body: string,
+  ): Promise<void> {
     const manager = this.dataSource.manager;
     const conversation = await manager.findOne(Conversation, {
       where: { id: String(conversationId) },
@@ -508,11 +532,17 @@ export class NotificationsService {
 
     if (!conversation) return;
 
-    const recipients = await this.chatRecipients(manager, conversation, senderId);
+    const recipients = await this.chatRecipients(
+      manager,
+      conversation,
+      senderId ?? '',
+    );
     if (recipients.length === 0) return;
 
     const isDirect = conversation.kind === 'direct';
-    const sender = await manager.findOne(User, { where: { id: senderId } });
+    const sender = senderId
+      ? await manager.findOne(User, { where: { id: senderId } })
+      : null;
     let title: string;
 
     if (isDirect) {

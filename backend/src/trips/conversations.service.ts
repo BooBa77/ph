@@ -473,6 +473,84 @@ export class ConversationsService {
   }
 
   /**
+   * Системное сообщение в чате похода — тот же сигнал, что у обычного
+   * (28.11.2026).
+   *
+   * Заказчик: «такие системные сообщения в чатах равны обычным сообщениям
+   * в плане SSE». Автора у строки нет, поэтому `actorId` пуст: «своё
+   * действие» тут не различается, перечитать должны все, включая того,
+   * кто это событие вызвал.
+   */
+  async notifySystemMessage(conversationId: string): Promise<void> {
+    const manager = this.dataSource.manager;
+    const conversation = await manager.findOne(Conversation, {
+      where: { id: conversationId },
+    });
+
+    if (!conversation) return;
+
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessage(conversation.id, audience.tripId, '');
+    } else {
+      this.events.emitMessage(audience.recipientIds, conversation.id, '');
+    }
+  }
+
+  /** Системную строку переписали (список приглашённых) — всем участникам. */
+  async notifySystemMessageUpdated(
+    conversationId: string,
+    message: { id: string; body: string },
+  ): Promise<void> {
+    const manager = this.dataSource.manager;
+    const conversation = await manager.findOne(Conversation, {
+      where: { id: conversationId },
+    });
+
+    if (!conversation) return;
+
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessageUpdated(conversation.id, audience.tripId, message);
+    } else {
+      this.events.emitMessageUpdated(audience.recipientIds, conversation.id, message);
+    }
+  }
+
+  /** Системная строка исчезла (приглашение закрыли все) — убрать из чата. */
+  async notifySystemMessageDeleted(
+    conversationId: string,
+    messageId: string,
+  ): Promise<void> {
+    const manager = this.dataSource.manager;
+    const conversation = await manager.findOne(Conversation, {
+      where: { id: conversationId },
+    });
+
+    if (!conversation) return;
+
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessageDeleted(
+        conversation.id,
+        audience.tripId,
+        messageId,
+        '',
+      );
+    } else {
+      this.events.emitMessageDeleted(
+        audience.recipientIds,
+        conversation.id,
+        messageId,
+        '',
+      );
+    }
+  }
+
+  /**
    * Отредактировать своё сообщение в личном диалоге или чате похода (25.11.2026).
    *
    * Права проверяются здесь, а не в контроллере: `accessible()` — тот же
