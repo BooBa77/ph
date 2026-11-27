@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import { subscribeTripEvents } from '@/api/events'
@@ -22,9 +23,7 @@ import {
 } from '@/api/trips'
 import {
   listMyVirtual,
-  removeVirtual,
   searchUsers,
-  updateVirtual,
   type UserSearchResult,
   type VirtualUser,
 } from '@/api/users'
@@ -73,12 +72,14 @@ import type { Gender } from '@/api/types'
  * «по факту это только для информации, все действия совершает организатор».
  *
  * Заведённые им люди остаются в его личном списке (`GET /api/users/me/virtual`)
- * и добавляются в следующий поход одним нажатием: строка одна на человека,
- * поэтому переименование видно во всех походах сразу. Здесь же — правка
- * имени и пола. **Удаление живёт в «Контактах»** (`/people`, 10.11.2026):
- * до начала похода оно уносит человека и из состава, после — бэкенд
- * отвечает 409, потому что участник прошедшего похода нужен истории.
- * В самом походе «убрать из состава» остаётся отдельным действием.
+ * и добавляются в следующий поход одним нажатием: строка одна на человека.
+ * **Правки и удаление самой записи живут в «Контактах»** (`/people`,
+ * 10.11.2026 и 27.11.2026): переименование видно во всех походах сразу, а
+ * удаление до начала похода уносит человека и из состава (после — бэкенд
+ * отвечает 409, потому что участник прошедшего похода нужен истории).
+ * В «Участниках» записи не правят: здесь только «Удалить» из состава —
+ * текстовая кнопка, без модалки. Такое удаление обратимо одним нажатием
+ * («В поход»), поэтому подтверждения не спрашиваем.
  *
  * Все действия перезагружают список целиком: состав и тикеты связаны
  * (приглашение сразу добавляет человека в состав), и собирать новое
@@ -268,6 +269,19 @@ const hasEnded = computed(
  * кнопка просто не обещает лишнего.
  */
 const canSetGoing = computed(() => !hasStarted.value || canManagePeople.value)
+
+/**
+ * Кнопки «Иду ли я». У автора нет «Не иду» (27.11.2026).
+ *
+ * Заказчик: «у автора не может быть кнопки „Не иду“». Автор не выходит из
+ * состава — он его собирает; остальные варианты участия («Иду», «Пока не
+ * решил», «Помогаю, но не иду») ему по-прежнему доступны. Правило живёт
+ * здесь, а не в разметке: кнопки рисуются одним циклом, и вычёркивать одну
+ * условием внутри цикла — верный способ забыть про неё в следующей правке.
+ */
+const myStatuses = computed(() =>
+  MY_STATUSES.filter((value) => !(value === 'declined' && me.value?.isOrganizer)),
+)
 
 /** Показывать ли присутствие в строке: до старта «не отметился» — шум. */
 function showPresence(person: TripParticipant): boolean {
@@ -724,13 +738,6 @@ const virtualGender = ref<Gender>('m')
 const virtualError = ref<string | null>(null)
 const isCreatingVirtual = ref(false)
 
-/** Правка своего человека без аккаунта: имя и пол, больше у него ничего нет. */
-const editingVirtual = ref<VirtualUser | null>(null)
-const editVirtualName = ref('')
-const editVirtualGender = ref<Gender>('m')
-const editVirtualError = ref<string | null>(null)
-const isSavingVirtual = ref(false)
-
 /** Пол словами: «m» в интерфейсе читалось бы как системный код. */
 const GENDER_OPTIONS: { value: Gender; label: string }[] = [
   { value: 'm', label: 'мужской' },
@@ -776,63 +783,16 @@ async function createVirtual(): Promise<void> {
 const addVirtual = (person: VirtualUser) =>
   act(person.id, () => addVirtualParticipant(props.trip.id, person.id))
 
-function openVirtualEdit(person: VirtualUser): void {
-  editingVirtual.value = person
-  editVirtualName.value = person.displayName
-  editVirtualGender.value = person.gender
-  editVirtualError.value = null
-}
-
-/** Переименование и пол: строка одна на человека, правка видна везде. */
-async function saveVirtual(): Promise<void> {
-  const person = editingVirtual.value
-  const name = editVirtualName.value.trim()
-
-  if (person === null || name.length < 2 || isSavingVirtual.value) return
-
-  isSavingVirtual.value = true
-  editVirtualError.value = null
-
-  try {
-    await updateVirtual(person.id, { displayName: name, gender: editVirtualGender.value })
-    editingVirtual.value = null
-    await load()
-    emit('changed')
-  } catch (problem) {
-    editVirtualError.value =
-      problem instanceof ApiError ? problem.message : 'Не удалось сохранить'
-  } finally {
-    isSavingVirtual.value = false
-  }
-}
-
 /**
- * Удалить человека без аккаунта до начала похода.
+ * «Удалить» человека без аккаунта из похода (27.11.2026).
  *
- * С 10.11.2026 удаление живёт в «Контактах» и на подготовке снимает
- * человека со всех походов подготовки — в том числе с этого. После начала
- * похода бэкенд отвечает 409 и объясняет словами: участник нужен истории.
+ * Заказчик: модалка правки в «Участниках» не нужна, нужна текстовая кнопка
+ * «Удалить» — и убирает она виртуального друга **из похода**, а не из
+ * «Контактов». Запись `users` остаётся: человек возвращается в состав одним
+ * нажатием («В поход»), поэтому подтверждения не спрашиваем. Правка имени,
+ * пола и удаление из «Контактов» живут на `/people`.
  */
-async function deleteVirtual(): Promise<void> {
-  const person = editingVirtual.value
-
-  if (person === null || isSavingVirtual.value) return
-
-  isSavingVirtual.value = true
-  editVirtualError.value = null
-
-  try {
-    await removeVirtual(person.id)
-    editingVirtual.value = null
-    await load()
-    emit('changed')
-  } catch (problem) {
-    editVirtualError.value =
-      problem instanceof ApiError ? problem.message : 'Не удалось убрать человека'
-  } finally {
-    isSavingVirtual.value = false
-  }
-}
+const removeVirtualFromTrip = (userId: string) => remove(userId)
 
 // ─── Приглашение: поиск человека по имени ───
 
@@ -937,7 +897,7 @@ function invite(person: UserSearchResult) {
         <span class="text-sm text-muted">Иду ли я</span>
         <div class="flex flex-wrap gap-2">
           <button
-            v-for="value in MY_STATUSES"
+            v-for="value in myStatuses"
             :key="value"
             type="button"
             class="cursor-pointer rounded-xl border px-3 py-2 text-sm transition-colors disabled:opacity-60"
@@ -1137,7 +1097,9 @@ function invite(person: UserSearchResult) {
       <!--
         Люди без аккаунта (31.10.2026): организатор заводит человека, которого
         нет на сайте, и тот идёт в походе как обычный участник. Здесь же его
-        личный список — «в следующий поход одним нажатием» — и правка имени.
+        личный список — «в поход одним нажатием». Правка и удаление самой
+        записи — в «Контактах» (27.11.2026): модалки правки в этой вкладке
+        больше нет, а «Удалить» у строки состава убирает человека из похода.
       -->
       <div
         v-if="canBringPeople"
@@ -1146,10 +1108,10 @@ function invite(person: UserSearchResult) {
       >
         <div class="flex flex-col gap-1">
           <h3 class="text-sm text-muted">Люди без аккаунта</h3>
-          <p class="text-xs text-muted">
-            Человек, которого нет на сайте: идёт в походе как обычный участник, но войти
-            не может. Завести его может любой участник похода, снаряжение ему добавляет
-            организатор.
+          <p class="text-xs text-muted" data-test="virtual-panel-hint">
+            Управление участниками, не пользующимися ph. Они участвуют
+            в раскладке, расчёте расходов, снаряжения, палаточных мест,
+            трансфере, но это за них делаешь ты.
           </p>
         </div>
 
@@ -1198,9 +1160,13 @@ function invite(person: UserSearchResult) {
         </p>
 
         <div v-if="myVirtuals.length > 0" class="flex flex-col gap-2" data-test="virtual-list">
-          <span class="text-xs text-muted">
-            Мои люди без аккаунта — в этот поход одним нажатием. Заведённые
-            в «Контактах» тоже здесь.
+          <span class="text-xs text-muted" data-test="virtual-list-hint">
+            Твои виртуальные друзья, управлять ими можно в разделе
+            <RouterLink
+              :to="{ name: 'people' }"
+              class="text-primary underline-offset-2 transition-colors hover:underline"
+              data-test="virtual-contacts"
+            >Контакты</RouterLink>, а можно создать прямо здесь.
           </span>
 
           <ul class="flex flex-col gap-1">
@@ -1225,16 +1191,6 @@ function invite(person: UserSearchResult) {
               <span v-else class="text-xs text-muted" data-test="virtual-in-trip">
                 уже в походе
               </span>
-
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline transition-colors hover:text-text disabled:opacity-60"
-                :disabled="pendingUserId !== null"
-                data-test="virtual-edit"
-                @click="openVirtualEdit(person)"
-              >
-                Править
-              </button>
             </li>
           </ul>
         </div>
@@ -1419,8 +1375,26 @@ function invite(person: UserSearchResult) {
                 Роли
               </button>
 
+              <!--
+                Человека без аккаунта убираем из похода текстовой кнопкой
+                «Удалить» (27.11.2026). Заказчик: в «Участниках» модалка
+                правки не нужна, нужна именно такая кнопка; запись остаётся
+                в «Контактах» и возвращается в состав кнопкой «В поход».
+                Живого участника по-прежнему «Исключить» с подтверждением.
+              -->
               <button
-                v-if="canRemovePerson(person)"
+                v-if="canRemovePerson(person) && person.isVirtual"
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-sm text-muted underline underline-offset-2 transition-colors hover:text-red-600 disabled:opacity-60"
+                :disabled="pendingUserId !== null"
+                :data-test="`remove-${person.userId}`"
+                @click="removeVirtualFromTrip(person.userId)"
+              >
+                Удалить
+              </button>
+
+              <button
+                v-else-if="canRemovePerson(person)"
                 type="button"
                 class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
                 :disabled="pendingUserId !== null"
@@ -1544,85 +1518,10 @@ function invite(person: UserSearchResult) {
     </div>
 
     <!--
-      Правка человека без аккаунта: переименовать, поменять пол, убрать из
-      личного списка. Убрать из похода — это «Убрать» в составе, другое
-      действие: список людей живёт дольше одного похода.
+      Модалки правки человека без аккаунта здесь больше нет (27.11.2026):
+      заказчик просил текстовую кнопку «Удалить» у строки состава, а имя,
+      пол и удаление самой записи правятся в «Контактах».
     -->
-    <div
-      v-if="editingVirtual"
-      class="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4"
-      data-test="virtual-edit-dialog"
-    >
-      <div class="flex w-full max-w-sm flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-        <h3 class="text-base font-medium text-text">Человек без аккаунта</h3>
-
-        <label class="flex flex-col gap-1 text-xs text-muted">
-          Имя
-          <input
-            v-model="editVirtualName"
-            type="text"
-            maxlength="50"
-            class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
-            data-test="virtual-edit-name"
-          />
-        </label>
-
-        <label class="flex flex-col gap-1 text-xs text-muted">
-          Пол
-          <select
-            v-model="editVirtualGender"
-            class="w-full cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
-            data-test="virtual-edit-gender"
-          >
-            <option v-for="option in GENDER_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-
-        <p class="text-xs text-muted">
-          Переименование видно во всех походах: это одна и та же запись,
-          а не копия имени в каждом походе.
-        </p>
-
-        <p v-if="editVirtualError" class="text-sm text-red-600" data-test="virtual-edit-error">
-          {{ editVirtualError }}
-        </p>
-
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 text-sm text-red-600 underline transition-opacity hover:opacity-80 disabled:opacity-50"
-            :disabled="isSavingVirtual"
-            data-test="virtual-delete"
-            @click="deleteVirtual"
-          >
-            Убрать из списка
-          </button>
-
-          <span class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
-              :disabled="isSavingVirtual"
-              data-test="virtual-edit-cancel"
-              @click="editingVirtual = null"
-            >
-              Отмена
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-              :disabled="isSavingVirtual || editVirtualName.trim().length < 2"
-              data-test="virtual-edit-save"
-              @click="saveVirtual"
-            >
-              {{ isSavingVirtual ? 'Сохраняем…' : 'Сохранить' }}
-            </button>
-          </span>
-        </div>
-      </div>
-    </div>
 
     <!-- Подтверждение исключения (28.11.2026). -->
     <div

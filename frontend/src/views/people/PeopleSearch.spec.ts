@@ -35,6 +35,7 @@ vi.mock('@/api/users', () => ({
   leaveFamily: vi.fn(),
   createVirtual: vi.fn(),
   removeVirtual: vi.fn(),
+  updateVirtual: vi.fn(),
 }))
 
 import * as api from '@/api/users'
@@ -149,6 +150,7 @@ describe('PeopleSearch (Контакты)', () => {
     mocked.cancelFamilyUnion.mockResolvedValue(undefined)
     mocked.createVirtual.mockResolvedValue(makeVirtual())
     mocked.removeVirtual.mockResolvedValue(undefined)
+    mocked.updateVirtual.mockResolvedValue(makeVirtual())
   })
 
   afterEach(() => {
@@ -446,6 +448,31 @@ describe('PeopleSearch (Контакты)', () => {
     await wrapper.find('[data-test="virtual-form"]').trigger('submit')
 
     expect(mocked.createVirtual).not.toHaveBeenCalled()
+  })
+
+  /**
+   * Правка имени и пола переехала сюда из «Участников» (27.11.2026):
+   * заказчик убрал там модалку и сказал, что управлять людьми без аккаунта
+   * нужно в «Контактах». Форма раскрывается на месте строки, без модалки.
+   */
+  it('виртуального переименовывают в «Контактах», без модалки', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+
+    await wrapper.find('[data-test="virtual-edit"]').trigger('click')
+    expect(wrapper.find('[data-test="virtual-edit-form"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="virtual-edit-name"]').setValue('Дядя Петя')
+    await wrapper.find('[data-test="virtual-edit-gender"]').setValue('f')
+    await wrapper.find('[data-test="virtual-edit-save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.updateVirtual).toHaveBeenCalledWith('v-1', {
+      displayName: 'Дядя Петя',
+      gender: 'f',
+    })
+    expect(wrapper.find('[data-test="virtual-edit-form"]').exists()).toBe(false)
+    expect(mocked.listMyVirtual).toHaveBeenCalledTimes(2)
   })
 
   it('удаление виртуального — в два нажатия', async () => {

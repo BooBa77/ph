@@ -15,6 +15,7 @@ import {
   listMyVirtual,
   removeVirtual,
   searchUsers,
+  updateVirtual,
   type FamilyList,
   type FamilyMember,
   type FamilyUnion,
@@ -453,6 +454,58 @@ const virtualError = ref<string | null>(null)
 
 /** Подтверждение удаления: первый клик — «Точно?», второй — удаление. */
 const confirmingDeleteId = ref<string | null>(null)
+
+/**
+ * Правка имени и пола — прямо в строке списка (27.11.2026).
+ *
+ * Заказчик убрал модалку правки из «Участников» и сказал, что управлять
+ * людьми без аккаунта нужно в «Контактах». Переименование — часть этого
+ * управления, а строка одна на человека: правка видна во всех походах.
+ * Второй модалки не заводим — форма раскрывается на месте строки.
+ */
+const editingVirtualId = ref<string | null>(null)
+const editVirtualName = ref('')
+const editVirtualGender = ref<Gender>('m')
+const editVirtualError = ref<string | null>(null)
+const isSavingVirtual = ref(false)
+
+function startVirtualEdit(person: VirtualUser): void {
+  editingVirtualId.value = person.id
+  editVirtualName.value = person.displayName
+  editVirtualGender.value = person.gender
+  editVirtualError.value = null
+}
+
+function cancelVirtualEdit(): void {
+  editingVirtualId.value = null
+  editVirtualError.value = null
+}
+
+async function saveVirtual(): Promise<void> {
+  const id = editingVirtualId.value
+  const name = editVirtualName.value.trim()
+
+  if (id === null || name.length < 2 || isSavingVirtual.value) return
+
+  isSavingVirtual.value = true
+  editVirtualError.value = null
+  actionError.value = null
+  notice.value = null
+
+  try {
+    await updateVirtual(id, {
+      displayName: name,
+      gender: editVirtualGender.value,
+    })
+    editingVirtualId.value = null
+    await loadVirtuals()
+    notice.value = 'Изменения сохранены'
+  } catch (problem) {
+    editVirtualError.value = errorText(problem, 'Не удалось сохранить')
+  } finally {
+    isSavingVirtual.value = false
+  }
+}
 
 async function createPerson(): Promise<void> {
   const name = newVirtualName.value.trim()
@@ -975,41 +1028,111 @@ async function runAction(
             <li
               v-for="person in virtuals"
               :key="person.id"
-              class="flex items-center gap-2 rounded-xl border border-border bg-surface p-2"
+              class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-2"
               data-test="virtual-person"
             >
-              <UserAvatar :src="null" :alt="person.displayName" :size="40" />
-              <span class="min-w-0 flex-1 truncate text-sm text-text">{{ person.displayName }}</span>
+              <!-- Правка — на месте строки, без модалки (27.11.2026). -->
+              <div
+                v-if="editingVirtualId === person.id"
+                class="flex flex-wrap items-end gap-2"
+                data-test="virtual-edit-form"
+              >
+                <label class="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted">
+                  Имя
+                  <input
+                    v-model="editVirtualName"
+                    type="text"
+                    maxlength="50"
+                    class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none md:text-sm"
+                    data-test="virtual-edit-name"
+                  />
+                </label>
 
-              <span
-                v-if="person.tripsCount > 0 && person.canDelete"
-                class="shrink-0 text-xs text-muted"
-                data-test="virtual-trips"
-              >
-                в походах: {{ person.tripsCount }}
-              </span>
+                <label class="flex flex-col gap-1 text-xs text-muted">
+                  Пол
+                  <select
+                    v-model="editVirtualGender"
+                    class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none md:text-sm"
+                    data-test="virtual-edit-gender"
+                  >
+                    <option value="m">Мужской</option>
+                    <option value="f">Женский</option>
+                  </select>
+                </label>
 
-              <span
-                v-if="!person.canDelete"
-                class="text-xs text-muted"
-                data-test="virtual-delete-blocked"
-                :title="deleteBlockedReason(person)"
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-2 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                  :disabled="isSavingVirtual || editVirtualName.trim().length < 2"
+                  data-test="virtual-edit-save"
+                  @click="saveVirtual"
+                >
+                  {{ isSavingVirtual ? 'Сохраняем…' : 'Сохранить' }}
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xl border border-border px-3 py-2 text-sm text-muted transition-colors hover:text-text"
+                  :disabled="isSavingVirtual"
+                  data-test="virtual-edit-cancel"
+                  @click="cancelVirtualEdit"
+                >
+                  Отмена
+                </button>
+              </div>
+
+              <div v-else class="flex items-center gap-2">
+                <UserAvatar :src="null" :alt="person.displayName" :size="40" />
+                <span class="min-w-0 flex-1 truncate text-sm text-text">{{ person.displayName }}</span>
+
+                <span
+                  v-if="person.tripsCount > 0 && person.canDelete"
+                  class="shrink-0 text-xs text-muted"
+                  data-test="virtual-trips"
+                >
+                  в походах: {{ person.tripsCount }}
+                </span>
+
+                <span
+                  v-if="!person.canDelete"
+                  class="text-xs text-muted"
+                  data-test="virtual-delete-blocked"
+                  :title="deleteBlockedReason(person)"
+                >
+                  {{ deleteBlockedLabel() }}
+                </span>
+                <button
+                  v-else
+                  type="button"
+                  class="cursor-pointer rounded-lg border border-border bg-white px-2 py-1 text-xs transition-colors"
+                  :class="confirmingDeleteId === person.id
+                    ? 'border-red-600 bg-red-600 text-white'
+                    : 'text-muted hover:border-red-600 hover:text-red-600'"
+                  :aria-label="`Удалить «${person.displayName}»`"
+                  data-test="virtual-remove"
+                  @click="deletePerson(person)"
+                >
+                  {{ confirmingDeleteId === person.id ? 'Точно?' : 'Удалить' }}
+                </button>
+
+                <button
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline transition-colors hover:text-text disabled:opacity-60"
+                  :disabled="isSavingVirtual"
+                  :aria-label="`Изменить «${person.displayName}»`"
+                  data-test="virtual-edit"
+                  @click="startVirtualEdit(person)"
+                >
+                  Править
+                </button>
+              </div>
+
+              <p
+                v-if="editingVirtualId === person.id && editVirtualError"
+                class="text-sm text-red-600"
+                data-test="virtual-edit-error"
               >
-                {{ deleteBlockedLabel() }}
-              </span>
-              <button
-                v-else
-                type="button"
-                class="cursor-pointer rounded-lg border border-border bg-white px-2 py-1 text-xs transition-colors"
-                :class="confirmingDeleteId === person.id
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : 'text-muted hover:border-red-600 hover:text-red-600'"
-                :aria-label="`Удалить «${person.displayName}»`"
-                data-test="virtual-remove"
-                @click="deletePerson(person)"
-              >
-                {{ confirmingDeleteId === person.id ? 'Точно?' : 'Удалить' }}
-              </button>
+                {{ editVirtualError }}
+              </p>
             </li>
           </ul>
 

@@ -170,12 +170,31 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-/** Время сообщения: «14:05». Полную дату здесь не показываем — шум. */
+/** Время реплики: «14:05». У системной строки рядом ещё и дата. */
 function time(iso: string): string {
   return new Date(iso).toLocaleTimeString('ru-RU', {
     hour: '2-digit',
     minute: '2-digit',
   })
+}
+
+/**
+ * Дата и время системной строки: «27.11.2026 19:29» (27.11.2026).
+ *
+ * Заказчик: «даты в системных сообщениях в чатах похода нужно в одну строку
+ * {текст} + дата + время». Раньше время стояло отдельной строкой под текстом
+ * и без даты: по истории за несколько дней не понять, когда это было.
+ * У обычных реплик дата по-прежнему не нужна — они идут подряд, и время
+ * рядом с именем читается без шума.
+ */
+function dateTime(iso: string): string {
+  const date = new Date(iso).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  })
+
+  return `${date} ${time(iso)}`
 }
 
 /**
@@ -483,7 +502,7 @@ async function toggleMuted(): Promise<void> {
         -->
         <div
           v-if="message.isSystem"
-          class="flex flex-col items-center gap-0.5 text-center text-xs text-muted"
+          class="text-center text-xs text-muted"
           data-test="chat-system"
         >
           <p class="whitespace-pre-wrap" data-test="chat-system-text">
@@ -515,10 +534,9 @@ async function toggleMuted(): Promise<void> {
               </template>
             </template>
             <template v-else>{{ message.body }}</template>
+            <!-- Дата и время — в той же строке, что текст (27.11.2026). -->
+            <span class="whitespace-nowrap text-[11px]" data-test="chat-system-time">{{ ' · ' + dateTime(message.createdAt) }}</span>
           </p>
-          <span class="text-[11px]" data-test="chat-system-time">
-            {{ time(message.createdAt) }}
-          </span>
         </div>
         <div
           v-else

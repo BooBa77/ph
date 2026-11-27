@@ -1,10 +1,9 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { User } from '@/api/types'
-import { ApiError } from '@/api/errors'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
 import type { Trip, TripParticipant, TripRequest } from '@/types/trips'
@@ -37,8 +36,6 @@ const mocks = vi.hoisted(() => ({
   listMyVirtual: vi.fn(),
   createVirtualParticipant: vi.fn(),
   addVirtualParticipant: vi.fn(),
-  updateVirtual: vi.fn(),
-  removeVirtual: vi.fn(),
   getTripDeparture: vi.fn(),
   subscribeTripEvents: vi.fn(),
   subscribeConversationEvents: vi.fn(),
@@ -70,8 +67,6 @@ vi.mock('@/api/trips', () => ({
 vi.mock('@/api/users', () => ({
   searchUsers: mocks.searchUsers,
   listMyVirtual: mocks.listMyVirtual,
-  updateVirtual: mocks.updateVirtual,
-  removeVirtual: mocks.removeVirtual,
 }))
 
 vi.mock('@/api/finance', () => ({
@@ -163,7 +158,10 @@ async function open(
   mocks.listParticipants.mockResolvedValue(people)
   mocks.listRequests.mockResolvedValue(tickets)
 
-  const wrapper = mount(TripParticipants, { props: { trip, canManageRoles } })
+  const wrapper = mount(TripParticipants, {
+    props: { trip, canManageRoles },
+    global: { stubs: { RouterLink: RouterLinkStub } },
+  })
   await flushPromises()
   return wrapper
 }
@@ -191,13 +189,6 @@ describe('TripParticipants', () => {
     mocks.addVirtualParticipant.mockResolvedValue(
       person({ userId: 'u-virtual', displayName: 'Дядя Витя', isVirtual: true }),
     )
-    mocks.updateVirtual.mockResolvedValue({
-      id: 'u-virtual',
-      displayName: 'Дядя Витя',
-      gender: 'm',
-      createdAt: '2026-10-14T10:00:00.000Z',
-    })
-    mocks.removeVirtual.mockResolvedValue(undefined)
     // Выход из похода спрашивает сервер о снаряжении и деньгах (20.11.2026).
     mocks.getTripDeparture.mockResolvedValue({
       gearTypes: [],
@@ -269,6 +260,28 @@ describe('TripParticipants', () => {
     // После действия состав перечитывается: состояние тикетов и состава
     // связано, и собирать его из ответов вручную — верный способ соврать.
     expect(mocks.listParticipants).toHaveBeenCalledTimes(2)
+  })
+
+  /**
+   * Заказчик 27.11.2026: «у автора не может быть кнопки „Не иду“». Автор
+   * не выходит из состава — он его собирает; остальные варианты («Иду»,
+   * «Пока не решил», «Помогаю») у него остаются.
+   */
+  it('у автора похода нет кнопки «Не иду», а у участника есть', async () => {
+    signIn(ORGANIZER)
+    const asAuthor = await open([person({ userId: ORGANIZER, isOrganizer: true })])
+
+    expect(asAuthor.find('[data-test="my-status"]').exists()).toBe(true)
+    expect(asAuthor.find('[data-test="my-status-going"]').exists()).toBe(true)
+    expect(asAuthor.find('[data-test="my-status-declined"]').exists()).toBe(false)
+
+    signIn(ME)
+    const asMember = await open([
+      person({ userId: ORGANIZER, isOrganizer: true }),
+      person(),
+    ])
+
+    expect(asMember.find('[data-test="my-status-declined"]').exists()).toBe(true)
   })
 
   it('посторонний просится в поход, а при закрытом наборе — не может', async () => {
@@ -815,7 +828,14 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="virtual-in-trip"]').text()).toBe('уже в походе')
   })
 
-  it('правка виртуального: переименование уходит в свой список', async () => {
+  /**
+   * Заказчик 27.11.2026: «Главные вопросы у меня к модалке правки человека
+   * без аккаунта, в Участниках, там не нужна модалка, нужна текстовая кнопка
+   * „Удалить“ для удаления виртуального друга из похода». Правка записи
+   * (имя, пол, удаление из «Контактов») переехала на `/people`, поэтому здесь
+   * остались только пояснения со ссылкой и кнопка «Удалить» у строки состава.
+   */
+  it('в «Участниках» нет модалки правки виртуального — управление в «Контактах»', async () => {
     signIn(ORGANIZER)
     mocks.listMyVirtual.mockResolvedValue([
       {
@@ -828,48 +848,58 @@ describe('TripParticipants', () => {
 
     const wrapper = await open([person({ userId: ORGANIZER, isOrganizer: true })])
 
-    await wrapper.find('[data-test="virtual-edit"]').trigger('click')
-    await flushPromises()
+    expect(wrapper.find('[data-test="virtual-panel-hint"]').text()).toContain(
+      'не пользующимися ph',
+    )
+    expect(wrapper.find('[data-test="virtual-list-hint"]').text()).toContain(
+      'виртуальные друзья',
+    )
 
-    await wrapper.find('[data-test="virtual-edit-name"]').setValue('Дядя Пётр')
-    await wrapper.find('[data-test="virtual-edit-save"]').trigger('click')
-    await flushPromises()
+    const link = wrapper.getComponent('[data-test="virtual-contacts"]')
+    const to = (link as unknown as { props: (key: string) => unknown }).props('to')
+    expect(to).toEqual({ name: 'people' })
 
-    expect(mocks.updateVirtual).toHaveBeenCalledWith('u-virtual', {
-      displayName: 'Дядя Пётр',
-      gender: 'm',
-    })
+    expect(wrapper.find('[data-test="virtual-edit"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="virtual-edit-dialog"]').exists()).toBe(false)
   })
 
-  it('удаление из списка объясняет, почему нельзя: он уже был в походе', async () => {
+  /**
+   * «Удалить» у виртуального в составе убирает его из похода, а не из
+   * «Контактов»: запись остаётся и возвращается кнопкой «В поход», поэтому
+   * подтверждения нет. Живого участника по-прежнему исключают с диалогом.
+   */
+  it('виртуального убирает из похода текстовая кнопка «Удалить», без диалога', async () => {
     signIn(ORGANIZER)
-    mocks.listMyVirtual.mockResolvedValue([
-      {
-        id: 'u-virtual',
-        displayName: 'Дядя Витя',
-        gender: 'm',
-        createdAt: '2026-10-01T10:00:00.000Z',
-      },
+    const wrapper = await open([
+      person({ userId: ORGANIZER, isOrganizer: true }),
+      person({ userId: 'u-virtual', displayName: 'Дядя Витя', isVirtual: true }),
     ])
-    mocks.removeVirtual.mockRejectedValue(
-      new ApiError(
-        409,
-        'Нельзя удалить: «Дядя Витя» уже участвовал(а) в походе «Витязь». Удалить можно только до начала похода.',
-      ),
-    )
 
-    const wrapper = await open([person({ userId: ORGANIZER, isOrganizer: true })])
+    const button = wrapper.get('[data-test="remove-u-virtual"]')
+    expect(button.text()).toBe('Удалить')
 
-    await wrapper.find('[data-test="virtual-edit"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-test="virtual-delete"]').trigger('click')
+    await button.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[data-test="virtual-edit-dialog"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="virtual-edit-error"]').text()).toContain(
-      'только до начала похода',
-    )
+    expect(mocks.removeParticipant).toHaveBeenCalledWith('7', 'u-virtual')
+    expect(wrapper.find('[data-test="remove-dialog"]').exists()).toBe(false)
+  })
+
+  it('живого участника убирает «Исключить» с подтверждением, а не «Удалить»', async () => {
+    signIn(ORGANIZER)
+    const wrapper = await open([
+      person({ userId: ORGANIZER, isOrganizer: true }),
+      person({ userId: 'u-2', displayName: 'Анна' }),
+    ])
+
+    const button = wrapper.get('[data-test="remove-u-2"]')
+    expect(button.text()).toBe('Исключить')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="remove-dialog"]').exists()).toBe(true)
+    expect(mocks.removeParticipant).not.toHaveBeenCalled()
   })
 
   it('не организатор блока «Люди без аккаунта» не видит', async () => {

@@ -156,7 +156,14 @@ describe('TripChat', () => {
     const link = wrapper.getComponent('[data-test="chat-system-person"]')
     const to = (link as unknown as { props: (key: string) => unknown }).props('to')
     expect(to).toEqual({ name: 'person', params: { id: 'u-anna' } })
-    expect(wrapper.find('[data-test="chat-system-time"]').exists()).toBe(true)
+
+    // Дата и время — в той же строке, что текст (27.11.2026): заказчик
+    // просил «{текст} + дата + время» одной строкой, а не временем под ним.
+    const systemText = wrapper.get('[data-test="chat-system-text"]')
+    expect(systemText.text()).toContain('Анна принята в состав группы')
+    expect(systemText.get('[data-test="chat-system-time"]').text()).toMatch(
+      /·\s*\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}/,
+    )
 
     await person.trigger('mouseenter')
 
