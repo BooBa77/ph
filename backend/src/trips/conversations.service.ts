@@ -376,14 +376,22 @@ export class ConversationsService {
      * Событие «новое сообщение» — уже после вставки (24.11.2026).
      *
      * Получатели — состав диалога: у личного это пара участников, у чата
-     * похода — состав похода без отказавшихся. Автору тоже уходит: у него
-     * может быть вторая вкладка, и «своё» там узнаётся по `actorId`.
+     * похода — состав похода без отказавшихся. Исключение — гостевой чат
+     * публичного похода: его видит любой, и событие идёт всем подключённым
+     * (`messageAudience`, 27.11.2026). Автору тоже уходит: у него может быть
+     * вторая вкладка, и «своё» там узнаётся по `actorId`.
      */
-    this.events.emitMessage(
-      await this.participantsOf(manager, conversation),
-      conversation.id,
-      userId,
-    );
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessage(
+        conversation.id,
+        audience.tripId,
+        userId,
+      );
+    } else {
+      this.events.emitMessage(audience.recipientIds, conversation.id, userId);
+    }
 
     /**
      * Карточка уведомления — после сообщения (24.11.2026, §14).
@@ -415,11 +423,13 @@ export class ConversationsService {
 
     if (!conversation) return;
 
-    this.events.emitMessage(
-      await this.participantsOf(manager, conversation),
-      conversation.id,
-      actorId,
-    );
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessage(conversation.id, audience.tripId, actorId);
+    } else {
+      this.events.emitMessage(audience.recipientIds, conversation.id, actorId);
+    }
   }
 
   /**
@@ -502,16 +512,31 @@ export class ConversationsService {
      * заменит тело строки без перезагрузки. Вместе с телом едет `editedAt`:
      * «изменено» — часть строки, и отдельный запрос за временем не нужен.
      */
-    this.events.emitMessageUpdated(
-      await this.participantsOf(manager, conversation),
-      conversation.id,
-      {
-        id: message.id,
-        body: message.body,
-        editedAt: message.editedAt.toISOString(),
-      },
-      userId,
-    );
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessageUpdated(
+        conversation.id,
+        audience.tripId,
+        {
+          id: message.id,
+          body: message.body,
+          editedAt: message.editedAt.toISOString(),
+        },
+        userId,
+      );
+    } else {
+      this.events.emitMessageUpdated(
+        audience.recipientIds,
+        conversation.id,
+        {
+          id: message.id,
+          body: message.body,
+          editedAt: message.editedAt.toISOString(),
+        },
+        userId,
+      );
+    }
 
     return TripMessageDto.from(message, userId);
   }
@@ -572,12 +597,23 @@ export class ConversationsService {
       throw new NotFoundException('Сообщение не найдено');
     }
 
-    this.events.emitMessageDeleted(
-      await this.participantsOf(manager, conversation),
-      conversation.id,
-      message.id,
-      userId,
-    );
+    const audience = await this.messageAudience(manager, conversation);
+
+    if (audience.tripId !== null) {
+      this.events.emitPublicMessageDeleted(
+        conversation.id,
+        audience.tripId,
+        message.id,
+        userId,
+      );
+    } else {
+      this.events.emitMessageDeleted(
+        audience.recipientIds,
+        conversation.id,
+        message.id,
+        userId,
+      );
+    }
   }
 
   /**
@@ -917,6 +953,44 @@ export class ConversationsService {
     });
 
     return rows.map((row) => row.userId);
+  }
+
+  /**
+   * Аудитория кадра о сообщении (27.11.2026).
+   *
+   * Гостевой чат **публичного** похода читает и пишет любой авторизованный,
+   * а не только состав: Анна не участник 1674, но переписывается в гостевом
+   * чате. Событие «составу» до неё не доходило, и сообщение Сергея
+   * появлялось только после F5 (замечание заказчика 27.11.2026).
+   *
+   * Поэтому для такого чата возвращается `tripId` — сигнал рассылается всем
+   * подключённым (`emitPublicMessage*`), а не адресно. У закрытого похода
+   * и у членского чата правила прежние: состав диалога.
+   */
+  private async messageAudience(
+    manager: EntityManager,
+    conversation: Conversation,
+  ): Promise<{ tripId: string | null; recipientIds: string[] }> {
+    if (conversation.kind !== 'trip_guest' || !conversation.tripId) {
+      return {
+        tripId: null,
+        recipientIds: await this.participantsOf(manager, conversation),
+      };
+    }
+
+    const trip = await manager.findOne(Trip, {
+      where: { id: conversation.tripId },
+      select: { id: true, visibility: true },
+    });
+
+    if (trip?.visibility === 'public') {
+      return { tripId: String(conversation.tripId), recipientIds: [] };
+    }
+
+    return {
+      tripId: null,
+      recipientIds: await this.participantsOf(manager, conversation),
+    };
   }
 
   /** Проверить, что диалог этому человеку доступен. */

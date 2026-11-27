@@ -92,6 +92,39 @@ describe('ConversationEventsService', () => {
     subscription.unsubscribe();
   });
 
+  /**
+   * Гостевой чат публичного похода (27.11.2026).
+   *
+   * Анна не участник 1674, но читает и пишет в гостевом чате. Событие
+   * «составу» до неё не доходило, и сообщение Сергея появлялось только
+   * после F5. Теперь кадр этого чата уходит всем подключённым, а `tripId`
+   * в нём говорит клиенту, что строки диалога в ленте может не быть.
+   */
+  it('гостевой чат публичного похода шлёт кадр всем с tripId', () => {
+    const service = new ConversationEventsService();
+    const first: ConversationEvent[] = [];
+    const second: ConversationEvent[] = [];
+
+    const a = service.stream('user-1').subscribe((event) => first.push(event));
+    const b = service.stream('user-2').subscribe((event) => second.push(event));
+
+    service.emitPublicMessage('12592', '1674', 'user-3');
+
+    expect(first).toEqual([
+      {
+        conversationId: '12592',
+        kind: 'message',
+        tripId: '1674',
+        actorId: 'user-3',
+        at: expect.any(String),
+      },
+    ]);
+    expect(second).toHaveLength(1);
+
+    a.unsubscribe();
+    b.unsubscribe();
+  });
+
   it('различает «сообщение» и «прочитано»', () => {
     const service = new ConversationEventsService();
     const received: ConversationEvent[] = [];

@@ -131,6 +131,21 @@ export const useConversationsStore = defineStore('conversations', () => {
     const id = String(event.conversationId)
     const row = rows.value.find((item) => item.id === id) ?? null
 
+    /**
+     * Гостевой чат публичного похода (27.11.2026).
+     *
+     * Такой кадр теперь приходит всем подключённым, а не только составу
+     * похода: гостевой чат публичного похода читает и пишет любой
+     * авторизованный. У человека, который не в составе, строки этого
+     * диалога в ленте нет и не будет — перечитывать `GET /conversations`
+     * на каждое сообщение чужого похода незачем. Отдаём кадр наблюдателям
+     * (открытый `TripChat` перечитает переписку сам) и выходим.
+     */
+    if (event.tripId !== undefined && row === null) {
+      notify(event, null)
+      return
+    }
+
     if (event.kind === 'read') {
       // Метка прочтения собеседника: по ней экран рисует «Прочитано».
       if (!row) return

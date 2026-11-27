@@ -62,6 +62,18 @@ export interface ConversationEvent {
   actorId: string;
   at: string;
   /**
+   * Только у гостевого чата публичного похода (27.11.2026): сигнал идёт
+   * всем подключённым, а не составу похода, и по этому полю клиент
+   * понимает, что строки диалога у него в ленте может не быть.
+   *
+   * Почему так: гостевой чат публичного похода читает и пишет любой
+   * авторизованный, а не только состав (Анна не участник 1674, но
+   * переписывается там). Событие «составу» до неё не доходило, и сообщение
+   * появлялось только после F5. Личные и членские чаты поле не несут:
+   * их аудитория — по-прежнему состав диалога.
+   */
+  tripId?: string;
+  /**
    * Только у `message_updated` и `message_deleted`: какое сообщение
    * изменилось или исчезло.
    *
@@ -138,6 +150,61 @@ export class ConversationEventsService {
    */
   emitMessage(recipientIds: string[], conversationId: string, actorId: string): void {
     this.send(recipientIds, { kind: 'message', conversationId, actorId });
+  }
+
+  /**
+   * Новое сообщение в гостевом чате публичного похода — **всем подписчикам**
+   * (27.11.2026).
+   *
+   * Состав похода здесь не годится: гостевой чат публичного похода читает
+   * и пишет любой авторизованный. На живой проверке 27.11.2026 Анна
+   * (не участник 1674) видела сообщение Сергея только после F5 — события
+   * «составу» до неё не доходили. Кадр по-прежнему сигнал без DTO: текст
+   * и автор дотягиваются запросом, который у каждого свой.
+   *
+   * `tripId` в кадре — чтобы клиент не перечитывал свою ленту, если этого
+   * диалога в ней нет: гость держит поток только ради открытого чата.
+   */
+  emitPublicMessage(
+    conversationId: string,
+    tripId: string,
+    actorId: string,
+  ): void {
+    this.broadcast({ kind: 'message', conversationId, tripId, actorId });
+  }
+
+  /** Правка сообщения в гостевом чате публичного похода — всем. */
+  emitPublicMessageUpdated(
+    conversationId: string,
+    tripId: string,
+    message: { id: string; body: string; editedAt?: string | null },
+    actorId = '',
+  ): void {
+    this.broadcast({
+      kind: 'message_updated',
+      conversationId,
+      tripId,
+      actorId,
+      messageId: message.id,
+      body: message.body,
+      editedAt: message.editedAt ?? null,
+    });
+  }
+
+  /** Удаление сообщения в гостевом чате публичного похода — всем. */
+  emitPublicMessageDeleted(
+    conversationId: string,
+    tripId: string,
+    messageId: string,
+    actorId: string,
+  ): void {
+    this.broadcast({
+      kind: 'message_deleted',
+      conversationId,
+      tripId,
+      actorId,
+      messageId,
+    });
   }
 
   /**
@@ -240,6 +307,22 @@ export class ConversationEventsService {
     for (const userId of new Set(recipientIds)) {
       // Нет подписчиков — событие некому отдавать: канал не создаём.
       this.streams.get(userId)?.next({ ...payload, at });
+    }
+  }
+
+  /**
+   * Рассылка всем, у кого открыт поток переписки (27.11.2026).
+   *
+   * Только гостевой чат публичного похода: его содержимое и так доступно
+   * любому авторизованному, а персонального в кадре нет — вид, id диалога
+   * и похода, автор и время. Подписчиков в памяти единицы; канал одного
+   * человека — `Subject`, ошибка в одном не рвёт остальные.
+   */
+  private broadcast(payload: Omit<ConversationEvent, 'at'>): void {
+    const at = new Date().toISOString();
+
+    for (const subject of this.streams.values()) {
+      subject.next({ ...payload, at });
     }
   }
 

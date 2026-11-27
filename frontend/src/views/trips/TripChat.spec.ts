@@ -168,6 +168,43 @@ describe('TripChat', () => {
   })
 
   /**
+   * Новое сообщение в гостевом чате публичного похода (27.11.2026).
+   *
+   * Замечание заказчика: сообщение Сергея у Анны появлялось только после F5.
+   * Гость не в составе похода, поэтому кадр теперь общий (`tripId`), а текст
+   * чат дотягивает сам: в событии его нет.
+   */
+  it('дописывает чужое сообщение из события гостевого чата', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [message({ id: '1', body: 'Привет' })],
+      hasMore: false,
+    })
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    const wrapper = await mountChat()
+
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [
+        message({ id: '1', body: 'Привет' }),
+        message({ id: '2', senderName: 'Сергей', body: 'Буду к восьми' }),
+      ],
+      hasMore: false,
+    })
+
+    const feed = useConversationsStore()
+    await feed.applyEvent({
+      conversationId: '44',
+      kind: 'message',
+      actorId: 'сергей',
+      at: '2026-11-27T02:30:00.000Z',
+      tripId: '7',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="chat-messages"]').text()).toContain('Буду к восьми')
+  })
+
+  /**
    * Переписанный текст (24.11.2026): событие `message_updated` меняет тело
    * уже показанного сообщения, а не дописывает второе. Диалог узнаётся по
    * id из `GET /trips/:id/chats` — в адресе экрана его нет.

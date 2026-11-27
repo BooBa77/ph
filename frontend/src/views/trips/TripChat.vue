@@ -246,13 +246,33 @@ async function loadChatState(): Promise<void> {
 onMounted(loadChatState)
 
 /**
+ * Перечитать переписку по чужому сообщению (27.11.2026).
+ *
+ * Событие `message` — сигнал без DTO: текст и автор у каждого свои по
+ * правам, поэтому дотягиваем страницу. Отдельно от `load()`: тот сбрасывает
+ * правку и показывает «Загружаем…», а пришедшее сообщение не должно
+ * закрывать форму, которую человек уже открыл.
+ */
+async function reloadMessages(): Promise<void> {
+  try {
+    const page = await listTripMessages(props.tripId, props.kind)
+    messages.value = page.messages
+    await scrollToBottom()
+  } catch {
+    // Следующий кадр, фокус окна или F5 догонят: переписка уже на сервере.
+  }
+}
+
+/**
  * Переписанный текст в открытом чате (24.11.2026).
  *
  * Поток событий переписки держит стор ленты (`stores/conversations.ts`) —
  * здесь только наблюдатель, своего соединения чат не открывает. Событие
  * `message_updated` значит «сообщение изменилось»: заменяем тело уже
- * показанной строки, а не дописываем вторую. Новые сообщения и «прочитано»
- * этот слушатель не трогает: живость самого чата похода — отдельный шаг.
+ * показанной строки, а не дописываем вторую. Новое сообщение (27.11.2026)
+ * приходит тем же потоком: гость публичного похода не в составе, и раньше
+ * до него не доходило даже событие — теперь кадр общий, а текст чат
+ * дотягивает сам.
  *
  * Диалог узнаётся по id из `GET /trips/:id/chats`: у чата похода нет
  * своего id в адресе экрана.
@@ -272,14 +292,18 @@ const releaseFeed = feed.hold()
 const stopEvents = feed.onEvent((event) => {
   const conversationId = chat.value?.id
 
-  if (
-    !conversationId ||
-    (event.kind !== 'message_updated' && event.kind !== 'message_deleted')
-  ) {
+  if (!conversationId || String(event.conversationId) !== conversationId) {
     return
   }
 
-  if (String(event.conversationId) !== conversationId) return
+  if (event.kind === 'message') {
+    void reloadMessages()
+    return
+  }
+
+  if (event.kind !== 'message_updated' && event.kind !== 'message_deleted') {
+    return
+  }
 
   const { messageId } = event
 
