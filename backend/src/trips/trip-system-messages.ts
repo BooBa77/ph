@@ -184,6 +184,32 @@ export function statusChanged(
   }
 }
 
+/**
+ * Тематический чат, в котором отзывается назначение роли (28.11.2026).
+ *
+ * Заказчик: «Есть две тематичные закладки Питание и Аптечка, в них нужно
+ * транслировать соответствующие системные сообщения о назначении завхоза
+ * или медика». Пара названа **явно**, а не выведена из матрицы
+ * `role_tab_permissions`: по матрице завхоз ведёт ещё и «Снаряжение»
+ * (`seed-role-tabs.mjs`), но заказчик просил две закладки, и строку
+ * «Анна назначена завхозом» в чате снаряжения он не увидит.
+ *
+ * Роль — не право: если матрицу однажды перепишут, тематический чат события
+ * роли не переедет. Это осознанно: строка говорит «кто ведёт питание»,
+ * а не «кому открыта вкладка».
+ */
+const ROLE_CHAT_KINDS: Record<string, ChatKind> = {
+  quartermaster: 'trip_meals',
+  doctor: 'trip_first_aid',
+};
+
+/** Чаты, где, кроме «Участников», видно это событие роли. */
+export function roleChatKinds(role: { code: string }): ChatKind[] {
+  const kind = ROLE_CHAT_KINDS[role.code];
+
+  return kind ? [kind] : [];
+}
+
 /** «Анна назначена медиком». */
 export function roleAssigned(
   participant: User,
@@ -333,6 +359,32 @@ export async function postSystemChatMessage(
     body: message.body,
     action: 'created',
   };
+}
+
+/**
+ * Событие роли — в «Участники» и в тематический чат этой роли (28.11.2026).
+ *
+ * Возвращает все сигналы: после COMMIT каждый уходит в свой чат кадром
+ * `message`, как обычное сообщение, и открытая вкладка «Питание» или
+ * «Аптечка» показывает строку без F5. Карточки уведомления у тематических
+ * чатов нет (`emitSystemNotices` заводит её только для «Участников»):
+ * назначение уже пришло карточкой «роль назначена».
+ */
+export async function postRoleSystemMessage(
+  manager: EntityManager,
+  tripId: string,
+  role: { code: string; name: string },
+  message: SystemChatMessage,
+): Promise<SystemNotice[]> {
+  const notices = [
+    await postSystemChatMessage(manager, tripId, 'trip_members', message),
+  ];
+
+  for (const kind of roleChatKinds(role)) {
+    notices.push(await postSystemChatMessage(manager, tripId, kind, message));
+  }
+
+  return notices;
 }
 
 /**

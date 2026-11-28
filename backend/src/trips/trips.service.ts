@@ -92,6 +92,7 @@ import {
   participantExcluded,
   participantOnRoute,
   participantReturned,
+  postRoleSystemMessage,
   postSystemChatMessage,
   removeInviteeFromInviteMessages,
   roleAssigned,
@@ -1040,27 +1041,31 @@ export class TripsService {
          * Роли — в чат участников (28.11.2026): «Анна назначена медиком»,
          * «Анна освобождена от роли медика». Это история состава, и она
          * должна читаться рядом с «принята» и «идёт».
+         *
+         * Назначение завхоза и медика заказчик попросил **транслировать**
+         * и в тематические закладки (28.11.2026): завхоз — в «Питание»,
+         * медик — в «Аптечку». Кому именно — решает `roleChatKinds`.
          */
         if (participant.user) {
           for (const role of added) {
             systemNotices.push(
-              await postSystemChatMessage(
+              ...(await postRoleSystemMessage(
                 manager,
                 trip.id,
-                'trip_members',
+                role,
                 roleAssigned(participant.user, role),
-              ),
+              )),
             );
           }
 
           for (const role of removed) {
             systemNotices.push(
-              await postSystemChatMessage(
+              ...(await postRoleSystemMessage(
                 manager,
                 trip.id,
-                'trip_members',
+                role,
                 roleRemoved(participant.user, role),
-              ),
+              )),
             );
           }
         }

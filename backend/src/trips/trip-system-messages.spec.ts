@@ -12,6 +12,7 @@ import {
   participantOnRoute,
   participantReturned,
   roleAssigned,
+  roleChatKinds,
   roleRemoved,
   statusChanged,
   virtualParticipantAdded,
@@ -95,6 +96,16 @@ describe('системные сообщения чата', () => {
     expect(roleRemoved(boris, doctor).body).toBe(
       'Борис освобождён от роли медика',
     );
+  });
+
+  it('тематические чаты ролей: завхоз — питание, медик — аптечка', () => {
+    expect(roleChatKinds({ code: 'quartermaster' })).toEqual(['trip_meals']);
+    expect(roleChatKinds({ code: 'doctor' })).toEqual(['trip_first_aid']);
+
+    // Остальные роли живут только в «Участниках»: заказчик просил две
+    // закладки, и «Снаряжение» завхоза сюда не входит.
+    expect(roleChatKinds({ code: 'repairman' })).toEqual([]);
+    expect(roleChatKinds({ code: 'organizer' })).toEqual([]);
   });
 
   it('перекличка и исключение', () => {

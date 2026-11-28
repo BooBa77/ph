@@ -2866,6 +2866,63 @@ describe('Походы (e2e)', () => {
       ).toContain('из состава');
     });
 
+    /**
+     * Назначение завхоза и медика — ещё и в тематических чатах (28.11.2026).
+     *
+     * Заказчик: «Есть две тематичные закладки Питание и Аптечка, в них нужно
+     * транслировать соответствующие системные сообщения о назначении завхоза
+     * или медика». Строка та же, что в «Участниках»; снятие роли уходит туда
+     * же, иначе история закладки врала бы «завхоз — навсегда».
+     */
+    it('назначение завхоза и медика видно в чатах питания и аптечки', async () => {
+      const created = await createTrip({ announcement: 'Роли по закладкам' });
+      const tripId = created.body.id as string;
+
+      await inviteGoing(tripId, coorgId, coorgToken);
+
+      const putRoles = (codes: string[]) =>
+        request(app.getHttpServer())
+          .put(`/api/trips/${tripId}/participants/${coorgId}/roles`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ roleCodes: codes });
+
+      await putRoles(['quartermaster']).expect(200);
+
+      const mealsAssigned = await systemRows(tripId, 'trip_meals');
+      expect(mealsAssigned.map((row) => row.systemKind)).toEqual([
+        'role_assigned',
+      ]);
+      expect(mealsAssigned[0].body).toContain('назначен завхозом');
+      // Ссылка на человека живёт и в тематическом чате.
+      expect(mealsAssigned[0].systemData?.segments[0].userId).toBe(coorgId);
+
+      await putRoles(['doctor']).expect(200);
+
+      const firstAid = await systemRows(tripId, 'trip_first_aid');
+      expect(firstAid.map((row) => row.systemKind)).toEqual(['role_assigned']);
+      expect(firstAid[0].body).toContain('назначен медиком');
+
+      // Завхоза сняли — строка о снятии осталась в «Питании».
+      const mealsAll = await systemRows(tripId, 'trip_meals');
+      expect(mealsAll.map((row) => row.systemKind)).toEqual([
+        'role_assigned',
+        'role_removed',
+      ]);
+      expect(mealsAll[1].body).toContain('освобождён от роли завхоза');
+
+      // «Аптечка» снятия медика не получила: его ещё не снимали.
+      expect(await systemRows(tripId, 'trip_first_aid')).toHaveLength(1);
+
+      // В «Участниках» — всё три события ролей, как и раньше (плюс
+      // «принята в состав» от `inviteGoing`, её не считаем).
+      const members = await systemRows(tripId, 'trip_members');
+      expect(
+        members
+          .filter((row) => row.systemKind?.startsWith('role_'))
+          .map((row) => row.systemKind),
+      ).toEqual(['role_assigned', 'role_assigned', 'role_removed']);
+    });
+
     it('страницы листаются курсором от новых к старым', async () => {
       const created = await createTrip({ announcement: 'Страницы' });
       const tripId = created.body.id as string;
