@@ -56,8 +56,9 @@ export const TRIP_STATUS_LABELS: Record<TripStatus, string> = {
  */
 export const TRIP_WHEN_VALUES = [
   'weekend',
-  'upcoming',
+  'past_weekend',
   'ongoing',
+  'upcoming',
   'past',
   'undated',
 ] as const
@@ -65,8 +66,9 @@ export type TripWhen = (typeof TRIP_WHEN_VALUES)[number]
 
 export const TRIP_WHEN_LABELS: Record<TripWhen, string> = {
   weekend: 'Следующие выходные',
-  upcoming: 'Впереди',
+  past_weekend: 'Прошедшие выходные',
   ongoing: 'Идёт сейчас',
+  upcoming: 'Впереди',
   past: 'Прошёл',
   undated: 'Без дат',
 }
@@ -248,6 +250,13 @@ export interface UpdateTripRequest {
 export interface Trip {
   id: string
   organizerUserId: string
+  /**
+   * Имя организатора. Заполняет лента походов — из него собирается строка
+   * предпросмотра фильтра «даты · цель · организатор». В остальных ответах
+   * `null` (связь не подгружается), поэтому поле необязательное: в старой
+   * офлайн-копии его тоже нет.
+   */
+  organizerName?: string | null
   goalObjectId: string
   goalObject: {
     id: string
@@ -337,7 +346,11 @@ export interface TripListQuery {
   status?: TripStatus
   isCommercial?: boolean
   isOfficial?: boolean
-  when?: TripWhen
+  /**
+   * «Когда». Массив — для шаблона фильтра: значения складываются по «ИЛИ».
+   * Одиночное значение осталось ради старых ссылок.
+   */
+  when?: TripWhen | TripWhen[]
   mine?: boolean
   organizerUserId?: string
   /**
@@ -348,12 +361,94 @@ export interface TripListQuery {
   offline?: boolean
   limit?: number
   offset?: number
+
+  // ── многозначные свойства шаблона (28.11.2026) ──────────────────────────
+  /** Типы активности: «ИЛИ» внутри свойства. */
+  activityTypeIds?: number[]
+  /** Готовность: «ИЛИ» внутри свойства. */
+  statuses?: TripStatus[]
+  /** Цели: цель похода или упоминание в маршруте, «ИЛИ». */
+  goalObjectIds?: string[]
+  /** Произвольные диапазоны дат `ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`. */
+  range?: string[]
+  /** Люди, которые идут в походе («хотя бы один»). */
+  interestingUserIds?: string[]
+  /** Люди, походы с которыми скрываются; сильнее «интересных». */
+  excludedUserIds?: string[]
+  /** Открытое участие (чекбокс заказчика). */
+  openParticipation?: boolean
+  /** Есть ли в походе хоть одна ночёвка. */
+  hasOvernight?: boolean
 }
 
 /** Ответ `GET /api/trips`: страница ленты и сколько всего подходит. */
 export interface TripListResponse {
   trips: Trip[]
   total: number
+}
+
+// ───────────────────── шаблоны фильтра ленты (28.11.2026) ─────────────────────
+
+/**
+ * Даты фильтра: три пресета заказчика и произвольный диапазон.
+ *
+ * Значения одного свойства складываются по «ИЛИ»: «следующие выходные
+ * **или** первая неделя июля». Коды пресетов совпадают с `when` ленты,
+ * поэтому шаблон разворачивается в те же параметры без перевода.
+ */
+export const TRIP_FILTER_DATE_PRESETS = ['weekend', 'past_weekend', 'ongoing'] as const
+export type TripFilterDatePreset = (typeof TRIP_FILTER_DATE_PRESETS)[number]
+
+export interface TripFilterDatePresetValue {
+  kind: TripFilterDatePreset
+}
+
+export interface TripFilterDateRange {
+  kind: 'range'
+  /** Первый день, `ГГГГ-ММ-ДД`. */
+  from: string
+  /** Последний день, `ГГГГ-ММ-ДД`, включительно. */
+  to: string
+}
+
+export type TripFilterDate = TripFilterDatePresetValue | TripFilterDateRange
+
+/**
+ * Значения шаблона. `null` и пустой массив — «любое»: параметр в запрос
+ * не уходит (это не то же самое, что `false`).
+ */
+export interface TripFilterValues {
+  isCommercial: boolean | null
+  isOfficial: boolean | null
+  /** Чекбокс «открытое участие». */
+  openParticipation: boolean | null
+  /** Есть ли в походе хоть одна ночёвка. */
+  hasOvernight: boolean | null
+  activityTypeIds: number[]
+  goalObjectIds: string[]
+  statuses: TripStatus[]
+  dates: TripFilterDate[]
+  interestingUserIds: string[]
+  excludedUserIds: string[]
+}
+
+/** Человек в шаблоне: чипсу нужны имя и аватарка. */
+export interface TripFilterPerson {
+  id: string
+  displayName: string
+  avatarUrl: string | null
+}
+
+/** Шаблон фильтра в ответе API. */
+export interface TripFilter {
+  id: string
+  name: string
+  values: TripFilterValues
+  notify: boolean
+  interestingUsers: TripFilterPerson[]
+  excludedUsers: TripFilterPerson[]
+  createdAt: string
+  updatedAt: string
 }
 
 /** Курсор свежести одного чата: id последнего сообщения. */

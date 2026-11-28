@@ -114,7 +114,7 @@ import {
   type TripStatus,
   type TripWhen,
 } from './trip.types';
-import { nextWeekendRange } from './weekend';
+import { localDayRange, nextWeekendRange, previousWeekendRange } from './weekend';
 import { tripNameOf } from './trip-name';
 import { TripEventsService } from './trip-events.service';
 import { ConversationsService } from './conversations.service';
@@ -1650,6 +1650,10 @@ export class TripsService {
     const qb = this.tripsRepository
       .createQueryBuilder('trip')
       .leftJoinAndSelect('trip.goalObject', 'goal')
+      // Имя организатора нужно строке предпросмотра фильтра в «Анонсах»
+      // (28.11.2026): отдельным запросом за каждым автором лента стоила бы
+      // двадцать кругов до базы.
+      .leftJoinAndSelect('trip.organizer', 'organizer')
       .where(
         `(trip.visibility = 'public'
           OR trip.organizer_user_id = :userId
@@ -1724,6 +1728,130 @@ export class TripsService {
     }
 
     /**
+     * Массивы из шаблона фильтра (28.11.2026).
+     *
+     * Внутри свойства значения складываются по «ИЛИ» (пеший **или**
+     * альпинизм), между свойствами — по «И». Одиночные параметры выше
+     * остались ради старых ссылок: `?status=decided` и
+     * `?statuses=decided` — один и тот же фильтр.
+     */
+    if (query.activityTypeIds?.length) {
+      qb.andWhere(
+        `EXISTS (
+           SELECT 1 FROM trip_types tt
+            WHERE tt.trip_id = trip.id
+              AND tt.activity_type_id IN (:...activityTypeIds)
+         )`,
+        { activityTypeIds: query.activityTypeIds },
+      );
+    }
+
+    /**
+     * Цель — это цель **или** упоминание в маршруте, как и у одиночного
+     * `objectId`: человеку, который ищет походы про Витязь, не важно,
+     * был он целью или пунктом маршрута.
+     */
+    if (query.goalObjectIds?.length) {
+      qb.andWhere(
+        `(trip.goal_object_id IN (:...goalObjectIds) OR EXISTS (
+           SELECT 1 FROM trip_route_elements element
+            WHERE element.trip_id = trip.id
+              AND element.object_id IN (:...goalObjectIds)
+         ))`,
+        { goalObjectIds: query.goalObjectIds.map(Number) },
+      );
+    }
+
+    if (query.statuses?.length) {
+      qb.andWhere('trip.status IN (:...statuses)', {
+        statuses: query.statuses,
+      });
+    }
+
+    if (query.openParticipation !== undefined) {
+      qb.andWhere('trip.open_participation = :openParticipation', {
+        openParticipation: query.openParticipation,
+      });
+    }
+
+    /** «Есть ночёвка» — любая строка `trip_route_nights`, вид не важен. */
+    if (query.hasOvernight !== undefined) {
+      qb.andWhere(
+        `${query.hasOvernight ? '' : 'NOT '}EXISTS (
+           SELECT 1 FROM trip_route_nights night
+            WHERE night.trip_id = trip.id
+         )`,
+      );
+    }
+
+    /**
+     * Люди считаются только «идущими»: приглашённый, думающий и
+     * отказавшийся в составе есть, но похода с ним ещё нет.
+     */
+    if (query.interestingUserIds?.length) {
+      qb.andWhere(
+        `EXISTS (
+           SELECT 1 FROM trip_participants person
+            WHERE person.trip_id = trip.id
+              AND person.user_id IN (:...interestingUserIds)
+              AND person.status = 'going'
+         )`,
+        { interestingUserIds: query.interestingUserIds },
+      );
+    }
+
+    /**
+     * Исключения сильнее «интересных»: поход скрывается, даже если
+     * подходит по остальным свойствам. Организатор входит в исключения
+     * отдельной веткой: автор, который «помогает, но не идёт», в составе
+     * есть, а `status = 'going'` у него нет.
+     */
+    if (query.excludedUserIds?.length) {
+      const params = { excludedUserIds: query.excludedUserIds };
+
+      qb.andWhere('trip.organizer_user_id NOT IN (:...excludedUserIds)', params)
+        .andWhere(
+          `NOT EXISTS (
+             SELECT 1 FROM trip_participants person
+              WHERE person.trip_id = trip.id
+                AND person.user_id IN (:...excludedUserIds)
+                AND person.status = 'going'
+           )`,
+          params,
+        );
+    }
+
+    /**
+     * Даты из шаблона: пресеты и произвольные диапазоны складываются
+     * по «ИЛИ». Условие одно, поэтому поход, попадающий сразу в два
+     * значения (например, «сейчас» и диапазон), не задваивается.
+     */
+    const dateConditions: Array<{
+      sql: string;
+      params?: Record<string, Date>;
+    }> = [];
+
+    (query.when ?? []).forEach((value, index) => {
+      dateConditions.push(this.whenCondition(value, `when${index}`));
+    });
+
+    (query.range ?? []).forEach((value, index) => {
+      dateConditions.push(this.rangeCondition(value, `range${index}`));
+    });
+
+    if (dateConditions.length > 0) {
+      const params = Object.assign(
+        {},
+        ...dateConditions.map((condition) => condition.params ?? {}),
+      );
+
+      qb.andWhere(
+        `(${dateConditions.map((condition) => condition.sql).join(' OR ')})`,
+        params,
+      );
+    }
+
+    /**
      * `mine` — три состояния, а не два: без параметра лента показывает всё,
      * `true` — только мои походы, `false` — только чужие. Именно так раздел
      * и устроен: «Мои походы» и «Анонсы» — две разные страницы, и вторая
@@ -1743,11 +1871,6 @@ export class TripsService {
            )
          )`,
       );
-    }
-
-    if (query.when !== undefined) {
-      const condition = this.whenCondition(query.when);
-      qb.andWhere(condition.sql, condition.params ?? {});
     }
 
     /**
@@ -1797,7 +1920,16 @@ export class TripsService {
     // иначе лента из двадцати карточек стоила бы двадцать один круг до базы.
     await this.fillTypes(this.tripsRepository.manager, trips);
 
-    return { trips: trips.map((trip) => TripResponseDto.from(trip)), total };
+    return {
+      trips: trips.map((trip) =>
+        TripResponseDto.from(
+          trip,
+          [],
+          trip.organizer?.displayName ?? null,
+        ),
+      ),
+      total,
+    };
   }
 
   /**
@@ -1810,14 +1942,25 @@ export class TripsService {
    *
    * Условие возвращается вместе с параметрами: у «выходных» они свои
    * (границы окна считаются в поясе проекта, а не в SQL — см. `weekend.ts`).
+   *
+   * `key` — префикс имён параметров. Он нужен, потому что значений «когда»
+   * может быть несколько и складываются они по «ИЛИ»: два окна выходных
+   * с одинаковыми именами параметров перезаписали бы друг друга.
    */
-  private whenCondition(when: TripWhen): {
+  private whenCondition(
+    when: TripWhen,
+    key = 'when',
+  ): {
     sql: string;
     params?: Record<string, Date>;
   } {
     switch (when) {
-      case 'weekend': {
-        const { start, end } = nextWeekendRange();
+      case 'weekend':
+      case 'past_weekend': {
+        const { start, end } =
+          when === 'weekend' ? nextWeekendRange() : previousWeekendRange();
+        const startParam = `${key}Start`;
+        const endParam = `${key}End`;
 
         /**
          * Поход попадает в выходные, если его отрезок пересекает окно.
@@ -1832,9 +1975,9 @@ export class TripsService {
          * в окно).
          */
         return {
-          sql: `trip.starts_at < :weekendEnd
-            AND COALESCE(trip.ends_at, trip.starts_at) >= :weekendStart`,
-          params: { weekendStart: start, weekendEnd: end },
+          sql: `trip.starts_at < :${endParam}
+            AND COALESCE(trip.ends_at, trip.starts_at) >= :${startParam}`,
+          params: { [startParam]: start, [endParam]: end },
         };
       }
       case 'upcoming':
@@ -1857,6 +2000,33 @@ export class TripsService {
           sql: 'trip.starts_at IS NULL',
         };
     }
+  }
+
+  /**
+   * Произвольный диапазон дат `ГГГГ-ММ-ДД..ГГГГ-ММ-ДД` (28.11.2026).
+   *
+   * Границы — календарные дни в поясе проекта, включительно; поход
+   * подходит, если его отрезок пересекает диапазон. Перевёрнутые границы
+   * `localDayRange` меняет местами: пустая лента вместо подборки — плохой
+   * ответ на очевидную опечатку.
+   */
+  private rangeCondition(
+    range: string,
+    key = 'range',
+  ): {
+    sql: string;
+    params: Record<string, Date>;
+  } {
+    const [from, to] = range.split('..');
+    const { start, end } = localDayRange(from, to);
+    const startParam = `${key}Start`;
+    const endParam = `${key}End`;
+
+    return {
+      sql: `trip.starts_at < :${endParam}
+        AND COALESCE(trip.ends_at, trip.starts_at) >= :${startParam}`,
+      params: { [startParam]: start, [endParam]: end },
+    };
   }
 
   /**

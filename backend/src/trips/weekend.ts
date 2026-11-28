@@ -140,3 +140,82 @@ export function nextWeekendRange(
     ),
   };
 }
+
+/**
+ * Окно **прошедших** выходных — для фильтра «Прошедшие выходные»
+ * (28.11.2026).
+ *
+ * Правило: берутся выходные, которые уже **закончились**. В понедельник
+ * это только что прошедшие суббота и воскресенье, в пятницу — прошлой
+ * недели, а в субботу и воскресенье — тоже прошлой: текущие ещё идут,
+ * и называть их прошедшими неправильно.
+ *
+ * Отсюда и способ счёта: находим местный понедельник текущей недели
+ * (в воскресенье он завтрашний) и отсчитываем от него два дня назад.
+ */
+export function previousWeekendRange(
+  now: Date = new Date(),
+  timeZone: string = TRIP_TIME_ZONE,
+): WeekendRange {
+  const { weekday, year, month, day } = localDateParts(now, timeZone);
+
+  const cursor = Date.UTC(year, month - 1, day, 12);
+  // Понедельник = 0, воскресенье = 6.
+  const daysSinceMonday = (weekday + 6) % 7;
+  const monday = new Date(cursor - daysSinceMonday * DAY_MS);
+  const saturday = new Date(monday.getTime() - 2 * DAY_MS);
+
+  return {
+    start: zonedMidnight(
+      saturday.getUTCFullYear(),
+      saturday.getUTCMonth() + 1,
+      saturday.getUTCDate(),
+      timeZone,
+    ),
+    end: zonedMidnight(
+      monday.getUTCFullYear(),
+      monday.getUTCMonth() + 1,
+      monday.getUTCDate(),
+      timeZone,
+    ),
+  };
+}
+
+/**
+ * Диапазон календарных дней из фильтра (`YYYY-MM-DD`, границы включительно).
+ *
+ * `end` — начало дня, следующего за `to`: сравнивать с походом надо
+ * полуинтервалом, иначе поход, заканчивающийся ровно в полночь последнего
+ * дня, выпал бы из подборки.
+ *
+ * Перевёрнутый диапазон не ошибка: человек мог выбрать конец раньше
+ * начала, и молча показать пустую ленту — худший ответ, чем поправить
+ * границы. Ошибку формата проверяет DTO.
+ */
+export function localDayRange(
+  from: string,
+  to: string,
+  timeZone: string = TRIP_TIME_ZONE,
+): WeekendRange {
+  let startDay = from;
+  let endDay = to;
+
+  if (startDay > endDay) {
+    [startDay, endDay] = [endDay, startDay];
+  }
+
+  const [fromYear, fromMonth, fromDay] = startDay.split('-').map(Number);
+  const [toYear, toMonth, toDay] = endDay.split('-').map(Number);
+
+  const next = new Date(Date.UTC(toYear, toMonth - 1, toDay) + DAY_MS);
+
+  return {
+    start: zonedMidnight(fromYear, fromMonth, fromDay, timeZone),
+    end: zonedMidnight(
+      next.getUTCFullYear(),
+      next.getUTCMonth() + 1,
+      next.getUTCDate(),
+      timeZone,
+    ),
+  };
+}

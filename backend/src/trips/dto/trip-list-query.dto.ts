@@ -1,11 +1,14 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
   IsUUID,
+  Matches,
   Max,
   Min,
 } from 'class-validator';
@@ -30,6 +33,27 @@ const queryBoolean = () =>
     if (value === 'true') return true;
     if (value === 'false') return false;
     return value;
+  });
+
+/**
+ * Многозначный параметр: `?status=idea&status=decided`.
+ *
+ * Повторяющийся параметр приезжает массивом, одиночный — строкой.
+ * Приводим к массиву всегда, чтобы старые ссылки с одним значением
+ * продолжали работать без отдельной ветки.
+ */
+const queryArray = () =>
+  Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    return Array.isArray(value) ? value : [value];
+  });
+
+/** То же, но числами: `?activityTypeIds=1&activityTypeIds=4`. */
+const queryNumbers = () =>
+  Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    const list = Array.isArray(value) ? value : [value];
+    return list.map((item) => Number(item));
   });
 
 /**
@@ -95,13 +119,123 @@ export class TripListQueryDto {
 
   @ApiProperty({
     description:
-      'Когда: upcoming — впереди, ongoing — идёт, past — прошёл, undated — без дат',
+      'Когда: weekend — следующие выходные, past_weekend — прошедшие, ' +
+      'ongoing — идёт, upcoming — впереди, past — прошёл, undated — без дат. ' +
+      'Параметр повторяемый: значения складываются по «ИЛИ»',
     enum: TRIP_WHEN_VALUES,
+    isArray: true,
     required: false,
   })
   @IsOptional()
-  @IsIn(TRIP_WHEN_VALUES, { message: 'Недопустимое значение «когда»' })
-  when?: TripWhen;
+  @queryArray()
+  @IsArray({ message: '«Когда» должен быть списком значений' })
+  @ArrayMaxSize(20, { message: 'Слишком много значений «когда»' })
+  @IsIn(TRIP_WHEN_VALUES, { each: true, message: 'Недопустимое значение «когда»' })
+  when?: TripWhen[];
+
+  @ApiProperty({
+    description:
+      'Произвольные диапазоны дат, `ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`; границы включительно, ' +
+      'значения складываются по «ИЛИ»',
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryArray()
+  @IsArray({ message: 'Диапазоны дат должны быть списком' })
+  @ArrayMaxSize(20, { message: 'Слишком много диапазонов дат' })
+  @Matches(/^\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$/, {
+    each: true,
+    message: 'Диапазон дат задаётся как ГГГГ-ММ-ДД..ГГГГ-ММ-ДД',
+  })
+  range?: string[];
+
+  @ApiProperty({
+    description: 'Типы активности: повторяемый параметр, значения по «ИЛИ»',
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryNumbers()
+  @IsArray({ message: 'Типы активности должны быть списком' })
+  @ArrayMaxSize(50, { message: 'Слишком много типов активности' })
+  @IsInt({ each: true, message: 'Тип активности должен быть id из справочника' })
+  @Min(1, { each: true, message: 'Тип активности должен быть id из справочника' })
+  activityTypeIds?: number[];
+
+  @ApiProperty({
+    description: 'Готовность похода: повторяемый параметр, значения по «ИЛИ»',
+    enum: TRIP_STATUSES,
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryArray()
+  @IsArray({ message: 'Готовность должна быть списком' })
+  @ArrayMaxSize(20, { message: 'Слишком много значений готовности' })
+  @IsIn(TRIP_STATUSES, { each: true, message: 'Недопустимая готовность похода' })
+  statuses?: TripStatus[];
+
+  @ApiProperty({
+    description:
+      'Цели походов: повторяемый параметр. Поход подходит, если это его цель ' +
+      'или объект упомянут в маршруте',
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryArray()
+  @IsArray({ message: 'Цели должны быть списком' })
+  @ArrayMaxSize(50, { message: 'Слишком много целей' })
+  @Matches(/^\d+$/, { each: true, message: 'Цель должна быть id из справочника' })
+  goalObjectIds?: string[];
+
+  @ApiProperty({
+    description:
+      'Походы, где идёт хотя бы один из этих людей. Повторяемый параметр',
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryArray()
+  @IsArray({ message: 'Интересные участники должны быть списком' })
+  @ArrayMaxSize(100, { message: 'Слишком много людей в фильтре' })
+  @IsUUID('4', { each: true, message: 'Человек должен быть UUID пользователя' })
+  interestingUserIds?: string[];
+
+  @ApiProperty({
+    description:
+      'Походы с этими людьми скрываются (сильнее «интересных»). ' +
+      'Повторяемый параметр',
+    isArray: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryArray()
+  @IsArray({ message: 'Исключённые участники должны быть списком' })
+  @ArrayMaxSize(100, { message: 'Слишком много людей в фильтре' })
+  @IsUUID('4', { each: true, message: 'Человек должен быть UUID пользователя' })
+  excludedUserIds?: string[];
+
+  @ApiProperty({
+    description: 'Только походы с открытым участием или только без него',
+    example: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryBoolean()
+  @IsBoolean({ message: 'Открытое участие должно быть true или false' })
+  openParticipation?: boolean;
+
+  @ApiProperty({
+    description: 'true — есть хоть одна ночёвка, false — без ночёвок',
+    example: true,
+    required: false,
+  })
+  @IsOptional()
+  @queryBoolean()
+  @IsBoolean({ message: 'Признак ночёвки должен быть true или false' })
+  hasOvernight?: boolean;
 
   @ApiProperty({
     description:

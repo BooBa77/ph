@@ -3743,4 +3743,240 @@ describe('Походы (e2e)', () => {
       expect(denied.body.message).toContain('только человек с аккаунтом');
     });
   });
+
+  /**
+   * Фильтр ленты по шаблону (28.11.2026).
+   *
+   * Заказчик: «Значения — не одно, а несколько на каждое свойство».
+   * Проверяем то, чего не видит юнит-тест: массивы в SQL складываются
+   * по «ИЛИ» внутри свойства и по «И» между свойствами, «не
+   * рассматриваются» сильнее «интересных», а организатор в исключения
+   * попадает даже когда сам не идёт.
+   *
+   * Походы этого блока ищутся по своему объекту справочника: в ленте
+   * живут походы других тестов, и «всего 2» без сужения было бы ложью.
+   */
+  describe('фильтр ленты по шаблону', () => {
+    let filterObjectId: string;
+    let dayTripId: string;
+    let nightTripId: string;
+
+    /** Лента с параметрами; повторяющиеся ключи уходят повторами. */
+    async function filtered(
+      query: Record<string, string | string[]>,
+    ): Promise<{
+      total: number;
+      trips: Array<{ id: string; organizerName: string | null }>;
+    }> {
+      const params = new URLSearchParams();
+
+      for (const [key, value] of Object.entries(query)) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          params.append(key, item);
+        }
+      }
+
+      const response = await request(app.getHttpServer())
+        .get(`/api/trips?${params.toString()}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      return response.body as {
+        total: number;
+        trips: Array<{ id: string; organizerName: string | null }>;
+      };
+    }
+
+    beforeAll(async () => {
+      filterObjectId = (
+        await dataSource.query(
+          `INSERT INTO objects (name, type) VALUES ('Тестовый фильтр e2e', 'вершина') RETURNING id`,
+        )
+      )[0].id;
+
+      // Дневной: планирую, некоммерческий, открытое участие, тип, без ночёвок.
+      const day = await createTrip({
+        goalObjectId: Number(filterObjectId),
+        status: 'planning',
+        startsAt: '2099-06-05T01:00:00.000Z',
+        endsAt: '2099-06-05T12:00:00.000Z',
+        isCommercial: false,
+        openParticipation: true,
+        activityTypeIds: [activityTypeId],
+      });
+      expect(day.status).toBe(201);
+      dayTripId = day.body.id as string;
+
+      // Ночной: решено, коммерческий, участие закрыто, ночёвка в палатке.
+      const night = await createTrip({
+        goalObjectId: Number(filterObjectId),
+        status: 'decided',
+        startsAt: '2099-06-12T01:00:00.000Z',
+        endsAt: '2099-06-14T10:00:00.000Z',
+        isCommercial: true,
+        priceRub: 25000,
+        openParticipation: false,
+      });
+      expect(night.status).toBe(201);
+      nightTripId = night.body.id as string;
+
+      await dataSource.query(
+        `INSERT INTO trip_route_nights (trip_id, position, kind) VALUES ($1, 1, 'tent')`,
+        [nightTripId],
+      );
+
+      /**
+       * Анна идёт только в дневном походе: по ней проверяются «интересные»
+       * и исключения. Приглашение принимает она сама — как на экране.
+       */
+      await request(app.getHttpServer())
+        .post(`/api/trips/${dayTripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: applicantId })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${dayTripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+    });
+
+    afterAll(async () => {
+      if (!filterObjectId) return;
+
+      await dataSource.query(
+        'DELETE FROM trips WHERE goal_object_id = $1',
+        [filterObjectId],
+      );
+      await dataSource.query('DELETE FROM objects WHERE id = $1', [
+        filterObjectId,
+      ]);
+    });
+
+    it('цель находит оба похода, готовность складывается по «ИЛИ»', async () => {
+      const both = await filtered({ goalObjectIds: filterObjectId });
+      expect(both.total).toBe(2);
+      // Имя автора заполняется в ленте — из него собирается строка
+      // предпросмотра «даты · цель · организатор».
+      expect(both.trips[0]?.organizerName).toBeTruthy();
+
+      const planning = await filtered({
+        goalObjectIds: filterObjectId,
+        statuses: 'planning',
+      });
+      expect(planning.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+
+      const either = await filtered({
+        goalObjectIds: filterObjectId,
+        statuses: ['planning', 'decided'],
+      });
+      expect(either.total).toBe(2);
+    });
+
+    it('коммерция и открытое участие фильтруют в обе стороны', async () => {
+      const free = await filtered({
+        goalObjectIds: filterObjectId,
+        isCommercial: 'false',
+      });
+      expect(free.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+
+      const paid = await filtered({
+        goalObjectIds: filterObjectId,
+        isCommercial: 'true',
+      });
+      expect(paid.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+
+      const open = await filtered({
+        goalObjectIds: filterObjectId,
+        openParticipation: 'true',
+      });
+      expect(open.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+
+      const closed = await filtered({
+        goalObjectIds: filterObjectId,
+        openParticipation: 'false',
+      });
+      expect(closed.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+    });
+
+    it('ночёвка — любая её строка, а не вид', async () => {
+      const withNight = await filtered({
+        goalObjectIds: filterObjectId,
+        hasOvernight: 'true',
+      });
+      expect(withNight.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+
+      const without = await filtered({
+        goalObjectIds: filterObjectId,
+        hasOvernight: 'false',
+      });
+      expect(without.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+    });
+
+    it('тип активности — массивом, значения по «ИЛИ»', async () => {
+      const byType = await filtered({
+        goalObjectIds: filterObjectId,
+        activityTypeIds: String(activityTypeId),
+      });
+      expect(byType.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+
+      const twoTypes = await filtered({
+        goalObjectIds: filterObjectId,
+        activityTypeIds: [String(activityTypeId), '999999'],
+      });
+      expect(twoTypes.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+    });
+
+    it('интересные участники — только «иду», исключения сильнее', async () => {
+      const interesting = await filtered({
+        goalObjectIds: filterObjectId,
+        interestingUserIds: applicantId,
+      });
+      expect(interesting.trips.map((trip) => trip.id)).toEqual([dayTripId]);
+
+      // Исключение выкидывает поход из ленты целиком: остаётся только тот,
+      // где Анны нет.
+      const excluded = await filtered({
+        goalObjectIds: filterObjectId,
+        excludedUserIds: applicantId,
+      });
+      expect(excluded.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+
+      // А вместе они дают пусто: исключение сильнее «интересных».
+      const both = await filtered({
+        goalObjectIds: filterObjectId,
+        interestingUserIds: applicantId,
+        excludedUserIds: applicantId,
+      });
+      expect(both.total).toBe(0);
+    });
+
+    it('диапазон дат и прошедшие выходные', async () => {
+      const range = await filtered({
+        goalObjectIds: filterObjectId,
+        range: '2099-06-12..2099-06-13',
+      });
+      expect(range.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+
+      // В 2099 году прошедших выходных нет — и походов тоже.
+      const pastWeekend = await filtered({
+        goalObjectIds: filterObjectId,
+        when: 'past_weekend',
+      });
+      expect(pastWeekend.total).toBe(0);
+    });
+
+    it('мусор в диапазоне дат — 400, а не тихо пустая лента', async () => {
+      await request(app.getHttpServer())
+        .get('/api/trips?range=2099-06-12')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .get('/api/trips?statuses=когда-нибудь')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+    });
+  });
 });

@@ -57,6 +57,25 @@ describe('buildTripListQuery', () => {
     expect(query).toContain('isOfficial=true')
     expect(query).toContain('mine=false')
   })
+
+  /**
+   * Шаблон фильтра (28.11.2026): несколько значений свойства уходят
+   * повторением ключа. Через запятую бэкенд получил бы одну строку
+   * «weekend,ongoing» и ответил бы 400 — а ссылка должна работать.
+   */
+  it('массивы уходят повторением ключа, пустые — не уходят вовсе', () => {
+    const query = buildTripListQuery({
+      when: ['weekend', 'ongoing'],
+      activityTypeIds: [1, 4],
+      statuses: ['idea', 'decided'],
+      goalObjectIds: ['10'],
+      range: [],
+    })
+
+    expect(query).toBe(
+      '?when=weekend&when=ongoing&activityTypeIds=1&activityTypeIds=4&statuses=idea&statuses=decided&goalObjectIds=10',
+    )
+  })
 })
 
 /**

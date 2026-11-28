@@ -79,6 +79,10 @@ export async function updateTrip(id: string, data: UpdateTripRequest): Promise<T
  * походы, второе — любые. Поэтому `undefined` отбрасывается, а `false`
  * остаётся: `false` здесь такое же значение, как `true`.
  *
+ * **Массив — повторением ключа**, а не через запятую: `?when=weekend&when=
+ * ongoing`. Так бэкенд получает массив без разбора строки, и это же
+ * правило работает для ссылок, собранных руками.
+ *
  * Вынесено отдельной функцией и экспортировано, чтобы это правило
  * проверялось тестом, а не глазами в разметке компонента.
  */
@@ -87,7 +91,12 @@ export function buildTripListQuery(query: TripListQuery = {}): string {
 
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined || value === null || value === '') continue
-    params.set(key, String(value))
+
+    const items = Array.isArray(value) ? value : [value]
+    for (const item of items) {
+      if (item === undefined || item === null || item === '') continue
+      params.append(key, String(item))
+    }
   }
 
   const text = params.toString()

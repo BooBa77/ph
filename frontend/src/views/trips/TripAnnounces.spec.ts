@@ -1,37 +1,72 @@
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
+import { createPinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
-import type { Trip, TripListResponse } from '@/types/trips'
+import { useTripFilterStore } from '@/stores/tripFilter'
+import type { Trip, TripFilter, TripListResponse } from '@/types/trips'
 import TripAnnounces from '@/views/trips/TripAnnounces.vue'
 
 /**
- * Тесты страницы анонсов.
+ * Тесты страницы анонсов (28.11.2026).
  *
  * Проверяем то, ради чего страница сделана: **что именно уходит в запрос**.
- * «Любое значение» в интерфейсе обязано быть отсутствием параметра, а не
- * `false`, объект — id из справочника, а смена фильтра — новым запросом
- * с первой страницы: доклеенная к старым фильтрам страница показала бы
- * походы, которые под новые условия не подходят.
+ * «Любое значение» обязано быть отсутствием параметра, а не `false`;
+ * несколько значений свойства — повторением ключа; смена фильтра —
+ * новым запросом с первой страницы.
  *
- * Отдельно проверяется адрес: фильтры живут в query-параметрах, и оба
- * направления обязаны работать — из адреса в запрос и обратно.
+ * Шаблон по умолчанию применяется при входе без параметров: у нового
+ * человека это «Следующие выходные». Мусор в адресе не применяется,
+ * но и не ломает ленту.
  *
- * Таймеры поддельные: у поиска объекта задержка, и ждать её по-настоящему
- * значит делать тесты медленными.
+ * Таймеры поддельные: у поиска объекта и людей задержка, и ждать её
+ * по-настоящему значит делать тесты медленными.
  */
 const mocks = vi.hoisted(() => ({
   listTrips: vi.fn(),
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
+  listTripFilters: vi.fn(),
+  createTripFilter: vi.fn(),
+  updateTripFilter: vi.fn(),
+  removeTripFilter: vi.fn(),
 }))
 
 vi.mock('@/api/trips', () => ({ listTrips: mocks.listTrips }))
+vi.mock('@/api/tripFilters', () => ({
+  listTripFilters: mocks.listTripFilters,
+  createTripFilter: mocks.createTripFilter,
+  updateTripFilter: mocks.updateTripFilter,
+  removeTripFilter: mocks.removeTripFilter,
+}))
 vi.mock('@/api/objects', () => ({
   listObjects: mocks.listObjects,
   listObjectsByIds: mocks.listObjectsByIds,
 }))
+
+const TEMPLATE: TripFilter = {
+  id: 'f-1',
+  name: 'Следующие выходные',
+  values: {
+    isCommercial: null,
+    isOfficial: null,
+    openParticipation: null,
+    hasOvernight: null,
+    activityTypeIds: [],
+    goalObjectIds: [],
+    statuses: [],
+    dates: [{ kind: 'weekend' }],
+    interestingUserIds: [],
+    excludedUserIds: [],
+  },
+  notify: false,
+  interestingUsers: [],
+  excludedUsers: [],
+  createdAt: '2026-11-28T10:00:00.000Z',
+  updatedAt: '2026-11-28T10:00:00.000Z',
+}
 
 const VITYAZ = {
   id: '10',
@@ -45,6 +80,7 @@ const VITYAZ = {
 const BASE: Trip = {
   id: '1',
   organizerUserId: 'u-1',
+  organizerName: 'Сергей',
   goalObjectId: '10',
   goalObject: { id: '10', name: 'Витязь', type: 'скальник', url: null },
   announcement: 'Идём на майские',
@@ -74,8 +110,10 @@ const page = (trips: Trip[], total = trips.length): TripListResponse => ({ trips
 
 /** Дать промисам и планировщику Vue разрешиться. */
 async function settle() {
-  await vi.advanceTimersByTimeAsync(0)
-  await vi.advanceTimersByTimeAsync(0)
+  for (let index = 0; index < 4; index += 1) {
+    await vi.advanceTimersByTimeAsync(0)
+    await nextTick()
+  }
 }
 
 /** Запрос, который ушёл последним. */
@@ -87,6 +125,7 @@ function lastQuery(): Record<string, unknown> {
 interface Opened {
   wrapper: VueWrapper
   router: Router
+  pinia: Pinia
 }
 
 /**
@@ -106,170 +145,118 @@ async function open(query: Record<string, string> = {}): Promise<Opened> {
   await router.push({ path: '/trips/announces', query })
   await router.isReady()
 
-  const wrapper = mount(TripAnnounces, { global: { plugins: [router] } })
+  const pinia = createPinia()
+  const wrapper = mount(TripAnnounces, { global: { plugins: [router, pinia] } })
   await settle()
   await settle()
 
-  return { wrapper, router }
+  return { wrapper, router, pinia }
 }
 
 describe('TripAnnounces', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    localStorage.clear()
+
     mocks.listTrips.mockReset()
     mocks.listObjects.mockReset()
     mocks.listObjectsByIds.mockReset()
+    mocks.listTripFilters.mockReset()
+
     mocks.listTrips.mockResolvedValue(page([trip()]))
     mocks.listObjects.mockResolvedValue([VITYAZ])
     mocks.listObjectsByIds.mockResolvedValue([VITYAZ])
+    mocks.listTripFilters.mockResolvedValue([TEMPLATE])
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('первый запрос — чужие походы без фильтров', async () => {
+  it('первый запрос — чужие походы по шаблону «Следующие выходные»', async () => {
     await open()
 
     expect(mocks.listTrips).toHaveBeenCalledTimes(1)
     expect(lastQuery()).toMatchObject({ mine: false, limit: 20, offset: 0 })
-    expect(lastQuery().when).toBeUndefined()
+    expect(lastQuery().when).toEqual(['weekend'])
     expect(lastQuery().isCommercial).toBeUndefined()
     expect(lastQuery().isOfficial).toBeUndefined()
-    expect(lastQuery().objectId).toBeUndefined()
+    expect(lastQuery().goalObjectIds).toBeUndefined()
   })
 
-  it('показывает карточки и общее число найденных', async () => {
+  it('показывает карточки, общее число и имя шаблона', async () => {
     mocks.listTrips.mockResolvedValue(page([trip(), trip({ id: '2' })], 7))
     const { wrapper } = await open()
 
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(2)
     expect(wrapper.find('[data-test="announces-total"]').text()).toContain('7')
+    expect(wrapper.find('[data-test="announces-total"]').text()).toContain(
+      'Следующие выходные',
+    )
   })
 
-  it('«когда» и «готовность» уезжают в запрос как значения бэкенда', async () => {
-    const { wrapper } = await open()
+  it('фильтры из адреса применяются, шаблон их не перебивает', async () => {
+    const { wrapper } = await open({
+      when: 'ongoing',
+      statuses: 'decided',
+      activityTypeIds: '3',
+      isCommercial: 'true',
+      goalObjectIds: '10',
+    })
 
-    await wrapper.find('[data-test="filter-when"]').setValue('weekend')
-    await settle()
-    expect(lastQuery()).toMatchObject({ when: 'weekend', offset: 0 })
+    expect(lastQuery()).toMatchObject({
+      when: ['ongoing'],
+      statuses: ['decided'],
+      activityTypeIds: [3],
+      goalObjectIds: ['10'],
+      isCommercial: true,
+      offset: 0,
+    })
 
-    await wrapper.find('[data-test="filter-status"]').setValue('planning')
-    await settle()
-    expect(lastQuery()).toMatchObject({ when: 'weekend', status: 'planning', offset: 0 })
+    expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
   })
 
-  it('в списке «когда» первыми идут следующие выходные', async () => {
-    const { wrapper } = await open()
-    const options = wrapper
-      .findAll('[data-test="filter-when"] option')
-      .map((option) => option.text())
+  it('правка фильтра в сторе переписывает адрес и перезагружает ленту', async () => {
+    const { router, pinia } = await open()
+    const store = useTripFilterStore(pinia)
 
-    expect(options[0]).toBe('Любое')
-    expect(options[1]).toBe('Следующие выходные')
+    expect(lastQuery().statuses).toBeUndefined()
+
+    store.values.statuses = ['planning']
+    await settle()
+
+    expect(mocks.listTrips).toHaveBeenCalledTimes(2)
+    expect(lastQuery().statuses).toEqual(['planning'])
+    expect(router.currentRoute.value.query.statuses).toEqual(['planning'])
+    expect(router.currentRoute.value.query.when).toEqual(['weekend'])
   })
 
-  it('«некоммерческие» и «коммерческие» — это false и true, а не отсутствие фильтра', async () => {
-    const { wrapper } = await open()
+  it('мусор в адресе не уходит в запрос, а шаблон по умолчанию остаётся', async () => {
+    const { wrapper } = await open({
+      when: 'когда-нибудь',
+      statuses: 'готов',
+      activityTypeIds: 'abc',
+      objectId: 'не-число',
+    })
 
-    await wrapper.find('[data-test="filter-commercial"]').setValue('false')
-    await settle()
-    expect(lastQuery().isCommercial).toBe(false)
-
-    await wrapper.find('[data-test="filter-commercial"]').setValue('true')
-    await settle()
-    expect(lastQuery().isCommercial).toBe(true)
-
-    await wrapper.find('[data-test="filter-commercial"]').setValue('')
-    await settle()
-    expect(lastQuery().isCommercial).toBeUndefined()
+    expect(lastQuery().when).toEqual(['weekend'])
+    expect(lastQuery().statuses).toBeUndefined()
+    expect(lastQuery().activityTypeIds).toBeUndefined()
+    expect(lastQuery().goalObjectIds).toBeUndefined()
+    expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
   })
 
-  it('местный слэнг вместо казённого: «коммерческие», а не «платные»', async () => {
-    const { wrapper } = await open()
-    const text = wrapper.find('[data-test="filter-commercial"]').text()
-
-    expect(text).toContain('Коммерческие')
-    expect(text).toContain('Некоммерческие')
-    expect(text).not.toContain('Платные')
-  })
-
-  it('официальный флаг фильтрует в обе стороны', async () => {
-    const { wrapper } = await open()
-
-    await wrapper.find('[data-test="filter-official"]').setValue('true')
-    await settle()
-    expect(lastQuery().isOfficial).toBe(true)
-
-    await wrapper.find('[data-test="filter-official"]').setValue('false')
-    await settle()
-    expect(lastQuery().isOfficial).toBe(false)
-  })
-
-  it('объект выбирается из справочника и уходит своим id', async () => {
-    const { wrapper } = await open()
-
-    await wrapper.find('[data-test="object-search"]').setValue('Витязь')
-    await vi.advanceTimersByTimeAsync(400)
-    await wrapper.find('[data-test="object-option"]').trigger('click')
-    await settle()
-
-    expect(lastQuery().objectId).toBe(10)
-    expect(wrapper.find('[data-test="filter-goal"]').text()).toContain('Витязь')
-
-    await wrapper.find('[data-test="filter-goal-clear"]').trigger('click')
-    await settle()
-    expect(lastQuery().objectId).toBeUndefined()
-  })
-
-  /**
-   * Объект в фильтре — это цель **или** упоминание в маршруте: на бэкенде
-   * это один параметр `objectId`, и второй раз объяснять это интерфейсом
-   * не надо — но подпись обязана сказать, что фильтр шире, чем «цель».
-   */
-  it('подпись фильтра объясняет, что объект — это и маршрут тоже', async () => {
-    const { wrapper } = await open()
-
-    expect(wrapper.find('[data-test="filters"]').text()).toContain('упоминание в маршруте')
-  })
-
-  it('«любое» и «без дат» не остаются загадкой: под фильтрами есть пояснение', async () => {
-    const { wrapper } = await open()
-
-    const hint = wrapper.find('[data-test="filters-hint"]').text()
-    expect(hint).toContain('«Любое»')
-    expect(hint).toContain('«Без дат»')
-  })
-
-  it('сброс фильтров чистит всё сразу и кнопка исчезает', async () => {
-    const { wrapper, router } = await open()
-
-    await wrapper.find('[data-test="filter-when"]').setValue('past')
-    await wrapper.find('[data-test="filter-official"]').setValue('true')
-    await settle()
-
-    expect(wrapper.find('[data-test="filters-reset"]').exists()).toBe(true)
-
-    await wrapper.find('[data-test="filters-reset"]').trigger('click')
-    await settle()
-
-    expect(lastQuery()).toMatchObject({ mine: false, offset: 0 })
-    expect(lastQuery().when).toBeUndefined()
-    expect(lastQuery().isOfficial).toBeUndefined()
-    expect(wrapper.find('[data-test="filters-reset"]').exists()).toBe(false)
-    expect(router.currentRoute.value.query).toEqual({})
-  })
-
-  it('пустая лента без фильтров зовёт создать поход, с фильтрами — снять их', async () => {
+  it('пустая лента без фильтра зовёт создать поход, с фильтром — изменить', async () => {
     mocks.listTrips.mockResolvedValue(page([]))
-    const { wrapper } = await open()
+    mocks.listTripFilters.mockResolvedValue([])
 
+    const { wrapper } = await open()
     expect(wrapper.find('[data-test="announces-empty"]').text()).toContain('Анонсов пока нет')
 
-    await wrapper.find('[data-test="filter-when"]').setValue('past')
-    await settle()
-
-    expect(wrapper.find('[data-test="announces-empty"]').text()).toContain('ничего не нашлось')
+    const withFilter = await open({ when: 'weekend' })
+    expect(withFilter.wrapper.find('[data-test="announces-empty"]').text()).toContain(
+      'ничего не нашлось',
+    )
   })
 
   it('«показать ещё» догружает следующую страницу, а не первую', async () => {
@@ -300,56 +287,6 @@ describe('TripAnnounces', () => {
     await settle()
 
     expect(wrapper.find('[data-test="announces-error"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
-  })
-
-  /**
-   * Главное в хранении фильтров: возврат со страницы похода не должен
-   * обнулять подборку. Проверяется двумя направлениями — из адреса
-   * в запрос и из фильтра в адрес.
-   */
-  it('фильтры из адреса применяются к запросу', async () => {
-    const { wrapper } = await open({
-      objectId: '10',
-      when: 'weekend',
-      status: 'decided',
-      isCommercial: 'true',
-      isOfficial: 'false',
-    })
-
-    expect(lastQuery()).toMatchObject({
-      objectId: 10,
-      when: 'weekend',
-      status: 'decided',
-      isCommercial: true,
-      isOfficial: false,
-      offset: 0,
-    })
-
-    // Имя объекта подтягивается из справочника по id из адреса.
-    expect(mocks.listObjectsByIds).toHaveBeenCalledWith(['10'])
-    expect(wrapper.find('[data-test="filter-goal"]').text()).toContain('Витязь')
-  })
-
-  it('выбранные фильтры попадают в адрес', async () => {
-    const { wrapper, router } = await open()
-
-    await wrapper.find('[data-test="filter-when"]').setValue('weekend')
-    await wrapper.find('[data-test="filter-commercial"]').setValue('true')
-    await settle()
-
-    expect(router.currentRoute.value.query).toEqual({
-      when: 'weekend',
-      isCommercial: 'true',
-    })
-  })
-
-  it('мусор в адресе не ломает ленту и не уходит в запрос', async () => {
-    const { wrapper } = await open({ when: 'когда-нибудь', isOfficial: 'может', objectId: 'abc' })
-
-    expect(lastQuery().when).toBeUndefined()
-    expect(lastQuery().isOfficial).toBeUndefined()
-    expect(lastQuery().objectId).toBeUndefined()
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
   })
 })

@@ -329,8 +329,9 @@ export const DEFAULT_TRIP_TYPE_CODE = 'trip_hiking';
  */
 export const TRIP_WHEN_VALUES = [
   'weekend',
-  'upcoming',
+  'past_weekend',
   'ongoing',
+  'upcoming',
   'past',
   'undated',
 ] as const;

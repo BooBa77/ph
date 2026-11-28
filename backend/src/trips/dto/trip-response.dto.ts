@@ -106,6 +106,15 @@ export class TripResponseDto {
   organizerUserId: string;
 
   @ApiProperty({
+    description:
+      'Имя организатора. Заполняется в ленте походов (строка предпросмотра фильтра), ' +
+      'в остальных ответах null — там связь не подгружается',
+    example: 'Сергей',
+    nullable: true,
+  })
+  organizerName: string | null;
+
+  @ApiProperty({
     description: 'Id цели похода из справочника объектов',
     example: '2',
   })
@@ -272,10 +281,12 @@ export class TripResponseDto {
   static from(
     trip: Trip,
     dateVariants: TripDateVariant[] = [],
+    organizerName: string | null = null,
   ): TripResponseDto {
     return {
       id: trip.id,
       organizerUserId: trip.organizerUserId,
+      organizerName,
       goalObjectId: trip.goalObjectId,
       goalObject: trip.goalObject
         ? {

@@ -11,12 +11,16 @@ import { AuthIdentity } from './entities/auth-identity.entity';
 import { Session } from './entities/session.entity';
 import { UsersModule } from '../users/users.module';
 import { EmailModule } from '../email/email.module';
+import { TripFiltersModule } from '../trips/trip-filters.module';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([AuthIdentity, Session]),
     UsersModule,
+    // Шаблон фильтра ленты по умолчанию создаётся вместе с человеком
+    // (28.11.2026): «Следующие выходные» есть у каждого с первого входа.
+    TripFiltersModule,
     EmailModule,
     PassportModule,
     JwtModule.registerAsync({

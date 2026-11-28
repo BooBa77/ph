@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { RouterLink, RouterView } from 'vue-router'
+import { computed } from 'vue'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 
+import TripFilterPanel from '@/components/trips/TripFilterPanel.vue'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useOfflineStore } from '@/stores/offline'
+import { useTripFilterStore } from '@/stores/tripFilter'
 
 /**
  * Раздел «Походы»: рамка и навигация.
@@ -25,6 +28,19 @@ import { useOfflineStore } from '@/stores/offline'
  */
 const menu = useMobileMenuStore()
 const offline = useOfflineStore()
+const filter = useTripFilterStore()
+const route = useRoute()
+
+/**
+ * Кнопка «Фильтр» — только на «Анонсах» (28.11.2026). Заказчик поставил её
+ * в ряд кнопок раздела: у «Моих походов» фильтра нет, а в создании похода
+ * он не нужен. Панель живёт отдельным компонентом и открывается по
+ * `filter.panelOpen`.
+ */
+const isAnnounces = computed(() => route.name === 'trips-announces')
+const filterLabel = computed(() =>
+  filter.appliedFilter ? `Фильтр: ${filter.appliedFilter.name}` : 'Фильтр',
+)
 
 const LINK_CLASS =
   'rounded-xl border border-border bg-surface px-4 py-2 text-sm text-text no-underline transition-colors hover:border-primary'
@@ -81,6 +97,16 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
         <RouterLink to="/trips/new" :class="LINK_CLASS" :active-class="ACTIVE_CLASS">
           Создать поход
         </RouterLink>
+
+        <button
+          v-if="isAnnounces"
+          type="button"
+          class="cursor-pointer rounded-xl border border-border bg-surface px-4 py-2 text-sm text-text transition-colors hover:border-primary"
+          data-test="filter-open"
+          @click="filter.panelOpen = true"
+        >
+          {{ filterLabel }}
+        </button>
       </template>
     </nav>
 
@@ -89,5 +115,9 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
     </p>
 
     <RouterView />
+
+    <!-- Панель фильтра одна на раздел: её открывает кнопка в навигации,
+         а значения читает и лента, и предпросмотр. -->
+    <TripFilterPanel />
   </div>
 </template>

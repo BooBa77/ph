@@ -17,6 +17,7 @@ import { Session } from './entities/session.entity';
 import { SessionDto } from './dto/session.dto';
 import { UsersService } from '../users/users.service';
 import { User } from '../users/entities/user.entity';
+import { TripFiltersService } from '../trips/trip-filters.service';
 import { EmailCodeService } from '../email/services/email-code.service';
 import { SmtpService } from '../email/services/smtp.service';
 
@@ -49,6 +50,7 @@ export class AuthService {
     @InjectRepository(Session)
     private readonly sessionRepo: Repository<Session>,
     private readonly usersService: UsersService,
+    private readonly tripFiltersService: TripFiltersService,
     private readonly emailCodeService: EmailCodeService,
     private readonly smtpService: SmtpService,
     private readonly jwtService: JwtService,
@@ -136,6 +138,13 @@ export class AuthService {
           providerUserId: email,
         });
         await manager.save(newIdentity);
+
+        /**
+         * Шаблон фильтра «Следующие выходные» — каждому новому человеку
+         * (28.11.2026). В той же транзакции: человек без шаблона — это
+         * пустой фильтр в «Анонсах» без объяснения, откуда он взялся.
+         */
+        await this.tripFiltersService.createDefault(manager, newUser.id);
 
         return newUser;
       });
