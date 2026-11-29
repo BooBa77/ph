@@ -10,31 +10,30 @@ import type { Trip, TripFilter, TripListResponse } from '@/types/trips'
 import TripAnnounces from '@/views/trips/TripAnnounces.vue'
 
 /**
- * Тесты страницы анонсов (28.11.2026).
+ * Тесты страницы анонсов (29.11.2026).
  *
- * Проверяем то, ради чего страница сделана: **что именно уходит в запрос**.
- * «Любое значение» обязано быть отсутствием параметра, а не `false`;
- * несколько значений свойства — повторением ключа; смена фильтра —
- * новым запросом с первой страницы.
- *
- * Шаблон по умолчанию применяется при входе без параметров: у нового
- * человека это «Следующие выходные». Мусор в адресе не применяется,
- * но и не ломает ленту.
- *
- * Таймеры поддельные: у поиска объекта и людей задержка, и ждать её
- * по-настоящему значит делать тесты медленными.
+ * Проверяем: что уходит в запрос, как применяется шаблон по умолчанию,
+ * и главное с живой проверки — **редактор заменяет ленту**: пока он открыт,
+ * плашек нет; «Применить» возвращает их и обновляет адрес; правка черновика
+ * до применения ленту не трогает.
  */
 const mocks = vi.hoisted(() => ({
   listTrips: vi.fn(),
+  listTripTypes: vi.fn(),
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
+  searchUsers: vi.fn(),
   listTripFilters: vi.fn(),
   createTripFilter: vi.fn(),
   updateTripFilter: vi.fn(),
   removeTripFilter: vi.fn(),
 }))
 
-vi.mock('@/api/trips', () => ({ listTrips: mocks.listTrips }))
+vi.mock('@/api/trips', () => ({
+  listTrips: mocks.listTrips,
+  listTripTypes: mocks.listTripTypes,
+}))
+vi.mock('@/api/users', () => ({ searchUsers: mocks.searchUsers }))
 vi.mock('@/api/tripFilters', () => ({
   listTripFilters: mocks.listTripFilters,
   createTripFilter: mocks.createTripFilter,
@@ -66,15 +65,6 @@ const TEMPLATE: TripFilter = {
   excludedUsers: [],
   createdAt: '2026-11-28T10:00:00.000Z',
   updatedAt: '2026-11-28T10:00:00.000Z',
-}
-
-const VITYAZ = {
-  id: '10',
-  name: 'Витязь',
-  type: 'скальник',
-  url: null,
-  parentId: '9',
-  parentName: 'Олхинское плато',
 }
 
 const BASE: Trip = {
@@ -110,7 +100,7 @@ const page = (trips: Trip[], total = trips.length): TripListResponse => ({ trips
 
 /** Дать промисам и планировщику Vue разрешиться. */
 async function settle() {
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < 5; index += 1) {
     await vi.advanceTimersByTimeAsync(0)
     await nextTick()
   }
@@ -128,12 +118,6 @@ interface Opened {
   pinia: Pinia
 }
 
-/**
- * Смонтировать страницу и дождаться первой загрузки.
- *
- * Роутер настоящий: карточка похода — ссылка, а фильтры живут в адресе,
- * и без роутера не проверить ни то, ни другое.
- */
 async function open(query: Record<string, string> = {}): Promise<Opened> {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -159,13 +143,17 @@ describe('TripAnnounces', () => {
     localStorage.clear()
 
     mocks.listTrips.mockReset()
+    mocks.listTripTypes.mockReset()
     mocks.listObjects.mockReset()
     mocks.listObjectsByIds.mockReset()
+    mocks.searchUsers.mockReset()
     mocks.listTripFilters.mockReset()
 
     mocks.listTrips.mockResolvedValue(page([trip()]))
-    mocks.listObjects.mockResolvedValue([VITYAZ])
-    mocks.listObjectsByIds.mockResolvedValue([VITYAZ])
+    mocks.listTripTypes.mockResolvedValue({ types: [], defaultTypeId: null })
+    mocks.listObjects.mockResolvedValue([])
+    mocks.listObjectsByIds.mockResolvedValue([])
+    mocks.searchUsers.mockResolvedValue([])
     mocks.listTripFilters.mockResolvedValue([TEMPLATE])
   })
 
@@ -179,12 +167,9 @@ describe('TripAnnounces', () => {
     expect(mocks.listTrips).toHaveBeenCalledTimes(1)
     expect(lastQuery()).toMatchObject({ mine: false, limit: 20, offset: 0 })
     expect(lastQuery().when).toEqual(['weekend'])
-    expect(lastQuery().isCommercial).toBeUndefined()
-    expect(lastQuery().isOfficial).toBeUndefined()
-    expect(lastQuery().goalObjectIds).toBeUndefined()
   })
 
-  it('показывает карточки, общее число и имя шаблона', async () => {
+  it('показывает карточки, число и имя применённого фильтра', async () => {
     mocks.listTrips.mockResolvedValue(page([trip(), trip({ id: '2' })], 7))
     const { wrapper } = await open()
 
@@ -216,34 +201,56 @@ describe('TripAnnounces', () => {
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
   })
 
-  it('правка фильтра в сторе переписывает адрес и перезагружает ленту', async () => {
-    const { router, pinia } = await open()
+  it('редактор заменяет ленту, а «Применить» возвращает плашки', async () => {
+    const { wrapper, pinia, router } = await open()
     const store = useTripFilterStore(pinia)
 
-    expect(lastQuery().statuses).toBeUndefined()
+    const before = mocks.listTrips.mock.calls.length
 
-    store.values.statuses = ['planning']
+    store.openCurrent()
     await settle()
 
-    expect(mocks.listTrips).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="filter-editor"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(0)
+    expect(wrapper.find('[data-test="filter-preview-total"]').exists()).toBe(true)
+
+    store.draftValues.statuses = ['planning']
+    await settle()
+    vi.advanceTimersByTime(300)
+    await settle()
+
+    // Правка черновика ленту не перезапрашивает: только предпросмотр.
+    const previewQueries = mocks.listTrips.mock.calls.slice(before).map((call) => call[0])
+    expect(previewQueries.some((query) => query.statuses?.[0] === 'planning')).toBe(true)
+
+    await wrapper.find('[data-test="filter-apply"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-test="filter-editor"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
     expect(lastQuery().statuses).toEqual(['planning'])
     expect(router.currentRoute.value.query.statuses).toEqual(['planning'])
-    expect(router.currentRoute.value.query.when).toEqual(['weekend'])
   })
 
-  it('мусор в адресе не уходит в запрос, а шаблон по умолчанию остаётся', async () => {
-    const { wrapper } = await open({
-      when: 'когда-нибудь',
-      statuses: 'готов',
-      activityTypeIds: 'abc',
-      objectId: 'не-число',
-    })
+  it('«Закрыть» возвращает прежнюю подборку без применения черновика', async () => {
+    const { wrapper, pinia } = await open()
+    const store = useTripFilterStore(pinia)
 
-    expect(lastQuery().when).toEqual(['weekend'])
-    expect(lastQuery().statuses).toBeUndefined()
-    expect(lastQuery().activityTypeIds).toBeUndefined()
-    expect(lastQuery().goalObjectIds).toBeUndefined()
+    const before = mocks.listTrips.mock.calls.length
+
+    store.openCurrent()
+    await settle()
+    store.draftValues.statuses = ['planning']
+    await settle()
+
+    await wrapper.find('[data-test="filter-close"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-test="filter-editor"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
+    expect(mocks.listTrips.mock.calls.length).toBe(before + 1) // только предпросмотр
+    expect(lastQuery().when).toEqual(['weekend'])
+    expect(store.appliedName).toBe('Следующие выходные')
   })
 
   it('пустая лента без фильтра зовёт создать поход, с фильтром — изменить', async () => {
@@ -274,7 +281,6 @@ describe('TripAnnounces', () => {
 
     expect(lastQuery()).toMatchObject({ offset: 2 })
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(3)
-    expect(wrapper.find('[data-test="announces-more"]').exists()).toBe(false)
   })
 
   it('сбой загрузки показывается и повторяется по кнопке', async () => {

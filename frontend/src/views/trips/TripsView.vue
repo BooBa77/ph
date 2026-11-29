@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
-import TripFilterPanel from '@/components/trips/TripFilterPanel.vue'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useOfflineStore } from '@/stores/offline'
@@ -32,15 +31,18 @@ const filter = useTripFilterStore()
 const route = useRoute()
 
 /**
- * Кнопка «Фильтр» — только на «Анонсах» (28.11.2026). Заказчик поставил её
- * в ряд кнопок раздела: у «Моих походов» фильтра нет, а в создании похода
- * он не нужен. Панель живёт отдельным компонентом и открывается по
- * `filter.panelOpen`.
+ * Фильтр — только на «Анонсах»: у «Моих походов» его нет, в создании он
+ * не нужен. Кнопка стоит **под** рядом разделов (замечание 29.11.2026)
+ * и показывает применённый фильтр; рядом — список сохранённых. Сам
+ * редактор раскрывается вместо ленты, а не поверх неё.
  */
 const isAnnounces = computed(() => route.name === 'trips-announces')
-const filterLabel = computed(() =>
-  filter.appliedFilter ? `Фильтр: ${filter.appliedFilter.name}` : 'Фильтр',
-)
+
+/** Клик по названию: открыть редактор или свернуть его обратно. */
+function toggleFilter(): void {
+  if (filter.editorOpen) filter.closeEditor()
+  else filter.openCurrent()
+}
 
 const LINK_CLASS =
   'rounded-xl border border-border bg-surface px-4 py-2 text-sm text-text no-underline transition-colors hover:border-primary'
@@ -97,27 +99,100 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
         <RouterLink to="/trips/new" :class="LINK_CLASS" :active-class="ACTIVE_CLASS">
           Создать поход
         </RouterLink>
-
-        <button
-          v-if="isAnnounces"
-          type="button"
-          class="cursor-pointer rounded-xl border border-border bg-surface px-4 py-2 text-sm text-text transition-colors hover:border-primary"
-          data-test="filter-open"
-          @click="filter.panelOpen = true"
-        >
-          {{ filterLabel }}
-        </button>
       </template>
     </nav>
+
+    <!--
+      Кнопка фильтра — отдельной строкой под разделами. Левая часть
+      открывает и сворачивает редактор (он заменяет ленту), шеврон —
+      выпадающий список сохранённых фильтров. Применение любого пункта
+      сворачивает редактор и показывает плашки.
+    -->
+    <div v-if="isAnnounces && offline.isOnline" class="relative flex w-fit max-w-full" data-test="filter-bar">
+      <div class="flex max-w-full items-stretch overflow-hidden rounded-xl border border-border bg-surface">
+        <button
+          type="button"
+          class="cursor-pointer border-0 bg-transparent px-4 py-2 text-sm text-text transition-colors hover:text-primary"
+          data-test="filter-open"
+          @click="toggleFilter"
+        >
+          Фильтр: {{ filter.appliedName }}
+        </button>
+
+        <button
+          type="button"
+          class="cursor-pointer border-0 border-l border-border bg-transparent px-3 py-2 text-sm text-text transition-colors hover:text-primary"
+          aria-label="Список сохранённых фильтров"
+          data-test="filter-menu-button"
+          @click.stop="filter.menuOpen = !filter.menuOpen"
+        >
+          ▾
+        </button>
+      </div>
+
+      <!-- Клик мимо списка закрывает его; слой ниже меню, но выше страницы. -->
+      <div
+        v-if="filter.menuOpen"
+        class="fixed inset-0 z-30 cursor-default"
+        @click="filter.menuOpen = false"
+      />
+
+      <ul
+        v-if="filter.menuOpen"
+        class="absolute left-0 top-full z-40 mt-1 max-h-80 w-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-lg"
+        data-test="filter-menu"
+      >
+        <li class="px-2 py-1 text-xs text-muted">Мои фильтры</li>
+
+        <li v-for="item in filter.filters" :key="item.id">
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
+            :data-test="`filter-menu-item-${item.id}`"
+            @click="filter.applyFilter(item)"
+          >
+            <span class="truncate">{{ item.name }}</span>
+            <span
+              v-if="item.id === filter.appliedBaseId && filter.appliedMatchesBase"
+              class="shrink-0 text-primary"
+            >✓</span>
+          </button>
+        </li>
+
+        <li v-if="filter.filters.length === 0" class="px-2 py-1 text-sm text-muted">
+          Сохранённых пока нет
+        </li>
+
+        <li class="my-1 border-t border-border" />
+
+        <li>
+          <button
+            type="button"
+            class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
+            data-test="filter-menu-edit"
+            @click="filter.openCurrent()"
+          >
+            Настроить текущий
+          </button>
+        </li>
+
+        <li>
+          <button
+            type="button"
+            class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
+            data-test="filter-menu-new"
+            @click="filter.openNew()"
+          >
+            Новый фильтр
+          </button>
+        </li>
+      </ul>
+    </div>
 
     <p v-if="offline.isOffline" class="text-sm text-muted" data-test="trips-offline-note">
       Нет связи: открыт только текущий поход, остальные разделы появятся, когда связь вернётся.
     </p>
 
     <RouterView />
-
-    <!-- Панель фильтра одна на раздел: её открывает кнопка в навигации,
-         а значения читает и лента, и предпросмотр. -->
-    <TripFilterPanel />
   </div>
 </template>
