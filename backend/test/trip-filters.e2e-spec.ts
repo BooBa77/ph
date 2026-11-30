@@ -175,6 +175,30 @@ describe('Шаблоны фильтра походов (e2e)', () => {
     ]);
   });
 
+  it('пять состояний «Готовности» принимаются и хранятся', async () => {
+    /**
+     * Заказчик (30.11.2026): «нужны флаги: „Мечта“, „Планируемые“,
+     * „Решённые“, „Завершённые“, „Отменённые“». Завершённые и отменённые —
+     * не `trips.status`, а итоги жизни похода, поэтому это отдельные
+     * значения фильтра.
+     */
+    const statuses = ['idea', 'planning', 'decided', 'completed', 'cancelled'];
+
+    const response = await request(app.getHttpServer())
+      .post('/api/trip-filters')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Все состояния', values: { statuses } })
+      .expect(201);
+
+    expect(response.body.values.statuses).toEqual(statuses);
+
+    // Шаблон временный: следующий тест сверяет полный список по именам.
+    await request(app.getHttpServer())
+      .delete(`/api/trip-filters/${response.body.id as string}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+  });
+
   it('текущий фильтр по умолчанию — «Следующие выходные»', async () => {
     const filters = await myFilters();
     const state = await myState();

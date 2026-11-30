@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
+import { useAppStore } from '@/stores/app'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useOfflineStore } from '@/stores/offline'
 import { useTripFilterStore } from '@/stores/tripFilter'
@@ -29,7 +30,24 @@ import type { TripFilter } from '@/types/trips'
 const menu = useMobileMenuStore()
 const offline = useOfflineStore()
 const filter = useTripFilterStore()
+const app = useAppStore()
 const route = useRoute()
+
+/**
+ * Запомнить подраздел «Походов» (30.11.2026).
+ *
+ * Пункт меню «Походы» ведёт туда, где человек был: на «Анонсы» или на
+ * «Мои походы». Страница похода (`/trips/:id`) запомненное не меняет:
+ * из похода возвращаются в тот список, откуда в него пришли.
+ */
+watch(
+  () => route.name,
+  (name) => {
+    if (name === 'trips-announces') app.setLastTripsPath('/trips/announces')
+    else if (name === 'trips-mine') app.setLastTripsPath('/trips')
+  },
+  { immediate: true },
+)
 
 /**
  * Фильтр — только на «Анонсах»: у «Моих походов» его нет, в создании он
@@ -121,15 +139,12 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
       </button>
     </div>
 
+    <!--
+      Порядок кнопок — по заказчику (30.11.2026): «Анонсы», «Мои походы»,
+      «Создать поход». Анонсы первыми: это то, за чем человек чаще всего
+      приходит в раздел — куда пойти, а не что у него уже начато.
+    -->
     <nav class="flex flex-wrap gap-2" aria-label="Разделы походов">
-      <RouterLink
-        to="/trips"
-        :class="LINK_CLASS"
-        exact-active-class="border-primary font-medium text-primary"
-      >
-        Мои походы
-      </RouterLink>
-
       <!--
         В офлайне анонсы и создание недоступны: чужие походы не сохранены,
         а новый поход некуда отправить. Ссылка, ведущая на разворот guard'ом,
@@ -139,7 +154,17 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
         <RouterLink to="/trips/announces" :class="LINK_CLASS" :active-class="ACTIVE_CLASS">
           Анонсы
         </RouterLink>
+      </template>
 
+      <RouterLink
+        to="/trips"
+        :class="LINK_CLASS"
+        exact-active-class="border-primary font-medium text-primary"
+      >
+        Мои походы
+      </RouterLink>
+
+      <template v-if="offline.isOnline">
         <RouterLink to="/trips/new" :class="LINK_CLASS" :active-class="ACTIVE_CLASS">
           Создать поход
         </RouterLink>

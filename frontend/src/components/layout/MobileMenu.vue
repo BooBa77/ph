@@ -6,6 +6,7 @@ import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import TripTabIcon from '@/components/trips/TripTabIcon.vue'
 import { siteSections, type SiteIconName } from '@/components/layout/site-sections'
 import { useLogout } from '@/composables/useLogout'
+import { useAppStore } from '@/stores/app'
 import { useMobileMenuStore, type MobileMenuEntry } from '@/stores/mobileMenu'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
@@ -26,6 +27,7 @@ import type { TripTabCode } from '@/types/trips'
 const menu = useMobileMenuStore()
 const auth = useAuthStore()
 const offline = useOfflineStore()
+const app = useAppStore()
 const route = useRoute()
 const { isConfirming, isLoggingOut, ask, cancel, confirm } = useLogout()
 
@@ -58,7 +60,9 @@ const entries = computed<MobileMenuEntry[]>(() => {
     key: section.to,
     label: section.label,
     icon: section.icon,
-    to: section.to,
+    // «Походы» ведут в последний открытый подраздел — как и в колонке
+    // на десктопе (заказчик, 30.11.2026).
+    to: section.to === '/trips' ? app.lastTripsPath : section.to,
   }))
 })
 

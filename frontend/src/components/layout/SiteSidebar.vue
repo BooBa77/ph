@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import { siteSections } from '@/components/layout/site-sections'
 import { useLogout } from '@/composables/useLogout'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
 
@@ -27,6 +28,8 @@ import { useOfflineStore } from '@/stores/offline'
  */
 const auth = useAuthStore()
 const offline = useOfflineStore()
+const app = useAppStore()
+const route = useRoute()
 const { isConfirming, isLoggingOut, ask, cancel, confirm } = useLogout()
 
 /**
@@ -39,6 +42,28 @@ const sections = computed(() => {
   const all = siteSections(auth.user?.isAdmin === true)
   return offline.isOnline ? all : all.filter((section) => section.to === '/trips')
 })
+
+/**
+ * Куда ведёт пункт «Походы» (30.11.2026).
+ *
+ * Заказчик: «При переходе по разделам, состояние Походы/Анонсы должно
+ * сохраняться». Клик по пункту меню ведёт в последний открытый подраздел:
+ * смотрел «Анонсы», ушёл в «Контакты», вернулся — снова «Анонсы».
+ */
+function sectionTarget(section: { to: string }): string {
+  return section.to === '/trips' ? app.lastTripsPath : section.to
+}
+
+/**
+ * Подсветка пункта «Походы» на всём разделе.
+ *
+ * У динамической ссылки (`/trips/announces`) штатный `active-class` не
+ * сработал бы ни на `/trips`, ни на странице похода, а меню должно
+ * показывать, что человек внутри раздела.
+ */
+function isTripsSection(section: { to: string }): boolean {
+  return section.to === '/trips' && (route.path === '/trips' || route.path.startsWith('/trips/'))
+}
 </script>
 
 <template>
@@ -55,9 +80,10 @@ const sections = computed(() => {
     <RouterLink
       v-for="section in sections"
       :key="section.to"
-      :to="section.to"
+      :to="sectionTarget(section)"
       class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
       active-class="bg-surface font-medium text-primary"
+      :class="{ 'bg-surface font-medium text-primary': isTripsSection(section) }"
       :aria-label="section.label"
     >
       <span class="h-5 w-5 shrink-0"><SidebarIcon :name="section.icon" /></span>

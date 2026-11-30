@@ -135,7 +135,7 @@ interface Opened {
   pinia: Pinia
 }
 
-async function open(query: Record<string, string> = {}): Promise<Opened> {
+async function open(query: Record<string, string | string[]> = {}): Promise<Opened> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -195,6 +195,9 @@ describe('TripAnnounces', () => {
     expect(mocks.listTrips).toHaveBeenCalledTimes(1)
     expect(lastQuery()).toMatchObject({ mine: false, limit: 20, offset: 0 })
     expect(lastQuery().when).toEqual(['weekend'])
+    // Порядок «Анонсов» — по последнему редактированию свойств фильтра
+    // (заказчик, 30.11.2026); «Мои походы» живут по ближайшим датам.
+    expect(lastQuery().sort).toBe('edited')
   })
 
   it('показывает карточки, число и имя применённого фильтра', async () => {
@@ -227,6 +230,39 @@ describe('TripAnnounces', () => {
     })
 
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
+  })
+
+  /**
+   * Пять флажков «Готовности» (30.11.2026).
+   *
+   * Заказчик: «нужны флаги: „Мечта“, „Планируемые“, „Решённые“,
+   * „Завершённые“, „Отменённые“». Завершённые и отменённые — итоги жизни
+   * похода, а не `trips.status`, и адрес с ними должен пониматься так же,
+   * как набор в редакторе.
+   */
+  it('в «Готовности» пять флажков, новые состояния понимает адрес', async () => {
+    const { wrapper, pinia } = await open({ statuses: ['completed', 'cancelled'] })
+
+    expect(lastQuery().statuses).toEqual(['completed', 'cancelled'])
+
+    useTripFilterStore(pinia).openCurrent()
+    await settle()
+
+    const labels = wrapper
+      .findAll('[data-test="filter-section-statuses"] label')
+      .map((label) => label.text())
+
+    expect(labels).toEqual([
+      'Мечта',
+      'Планируемые',
+      'Решённые',
+      'Завершённые',
+      'Отменённые',
+    ])
+
+    const completed = wrapper.get('[data-test="filter-status-completed"]')
+      .element as HTMLInputElement
+    expect(completed.checked).toBe(true)
   })
 
   /**

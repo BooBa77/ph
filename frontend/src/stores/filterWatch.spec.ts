@@ -161,9 +161,16 @@ describe('filterWatch — секции «походы по шаблону»', ()
     // Первые пять строк, но всего семь: «…» и кнопка посчитают по `total`.
     expect(store.sections[0]!.trips).toHaveLength(2)
 
-    // Тот же запрос, что у ленты и предпросмотра: чужие походы, пять строк.
+    // Тот же запрос, что у ленты и предпросмотра: чужие походы, пять
+    // строк, свежие правки свойств — сверху (30.11.2026).
     expect(mocks.listTrips).toHaveBeenCalledWith(
-      expect.objectContaining({ mine: false, limit: 5, offset: 0, when: ['weekend'] }),
+      expect.objectContaining({
+        mine: false,
+        limit: 5,
+        offset: 0,
+        sort: 'edited',
+        when: ['weekend'],
+      }),
     )
 
     // Адрес «Открыть список походов» — шаблон и его значения.

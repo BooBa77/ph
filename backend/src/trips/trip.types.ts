@@ -337,3 +337,16 @@ export const TRIP_WHEN_VALUES = [
 ] as const;
 
 export type TripWhen = (typeof TRIP_WHEN_VALUES)[number];
+
+/**
+ * Порядок ленты походов (30.11.2026).
+ *
+ * `starts` — «сначала ближайшие»: по нему живут «Мои походы» и офлайн-набор.
+ * `edited` — по последнему редактированию свойств, которые наблюдаются
+ * фильтрами шаблонов (`trips.filter_updated_at`). Заказчик просил именно
+ * его для «Анонсов» и уведомлений: свежая правка поднимает поход наверх,
+ * а правка чата, питания или снаряжения порядка не трогает.
+ */
+export const TRIP_LIST_SORTS = ['starts', 'edited'] as const;
+
+export type TripListSort = (typeof TRIP_LIST_SORTS)[number];

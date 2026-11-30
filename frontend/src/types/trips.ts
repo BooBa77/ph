@@ -41,6 +41,36 @@ export const TRIP_STATUS_LABELS: Record<TripStatus, string> = {
 }
 
 /**
+ * Пять флажков секции «Готовность» в шаблоне фильтра (30.11.2026).
+ *
+ * Заказчик: «в настройках шаблона Анонса секция Готовность, нужны флаги:
+ * „Мечта“, „Планируемые“, „Решённые“, „Завершённые“, „Отменённые“».
+ *
+ * Три первых — готовность подготовки (`trips.status`), последние два —
+ * итоги жизни похода (`completed_at`, `cancelled_at`), которые статус
+ * не затирают. Подписи во множественном числе — потому что это флажки
+ * подборки («покажи решённые»), а не состояние одного похода в форме.
+ *
+ * Значения складываются по «ИЛИ», и поход попадает ровно в один флажок:
+ * «решённые» на сервере — это `decided` без завершения и без отмены.
+ */
+export const TRIP_FILTER_STATUSES = [
+  ...TRIP_STATUSES,
+  'completed',
+  'cancelled',
+] as const
+
+export type TripFilterStatus = (typeof TRIP_FILTER_STATUSES)[number]
+
+export const TRIP_FILTER_STATUS_LABELS: Record<TripFilterStatus, string> = {
+  idea: 'Мечта',
+  planning: 'Планируемые',
+  decided: 'Решённые',
+  completed: 'Завершённые',
+  cancelled: 'Отменённые',
+}
+
+/**
  * Что значит «когда» в фильтре ленты — значения бэкенда (`TRIP_WHEN_VALUES`).
  *
  * Это не то же самое, что готовность: «Решено» с датой в прошлом — прошедший
@@ -325,6 +355,13 @@ export interface Trip {
 }
 
 /**
+ * Порядок ленты (30.11.2026): `starts` — сначала ближайшие, `edited` —
+ * по последнему редактированию свойств, которые наблюдаются фильтрами.
+ */
+export const TRIP_LIST_SORTS = ['starts', 'edited'] as const
+export type TripListSort = (typeof TRIP_LIST_SORTS)[number]
+
+/**
  * Фильтры `GET /api/trips`.
  *
  * Все необязательны, и **отсутствие параметра — это не то же самое, что
@@ -365,8 +402,14 @@ export interface TripListQuery {
   // ── многозначные свойства шаблона (28.11.2026) ──────────────────────────
   /** Типы активности: «ИЛИ» внутри свойства. */
   activityTypeIds?: number[]
-  /** Готовность: «ИЛИ» внутри свойства. */
-  statuses?: TripStatus[]
+  /** Готовность: пять состояний, «ИЛИ» внутри свойства. */
+  statuses?: TripFilterStatus[]
+  /**
+   * Порядок ленты: `starts` — сначала ближайшие (у «Моих походов»),
+   * `edited` — по последнему редактированию свойств, которые наблюдаются
+   * фильтрами (у «Анонсов» и уведомлений).
+   */
+  sort?: TripListSort
   /** Цели: цель похода или упоминание в маршруте, «ИЛИ». */
   goalObjectIds?: string[]
   /** Произвольные диапазоны дат `ГГГГ-ММ-ДД..ГГГГ-ММ-ДД`. */
@@ -426,7 +469,7 @@ export interface TripFilterValues {
   hasOvernight: boolean | null
   activityTypeIds: number[]
   goalObjectIds: string[]
-  statuses: TripStatus[]
+  statuses: TripFilterStatus[]
   dates: TripFilterDate[]
   interestingUserIds: string[]
   excludedUserIds: string[]

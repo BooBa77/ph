@@ -9,12 +9,12 @@ import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import { NEW_FILTER_NAME, useTripFilterStore } from '@/stores/tripFilter'
 import {
   TRIP_FILTER_DATE_PRESETS,
-  TRIP_STATUSES,
-  TRIP_STATUS_LABELS,
+  TRIP_FILTER_STATUSES,
+  TRIP_FILTER_STATUS_LABELS,
   type GeoObject,
   type Trip,
   type TripFilterDatePreset,
-  type TripStatus,
+  type TripFilterStatus,
   type TripTypeOption,
 } from '@/types/trips'
 import { tripStateLabel } from '@/utils/tripDisplay'
@@ -172,7 +172,7 @@ function removeDate(key: string): void {
   )
 }
 
-function toggleStatus(status: TripStatus): void {
+function toggleStatus(status: TripFilterStatus): void {
   const exists = store.draftValues.statuses.includes(status)
 
   store.draftValues.statuses = exists
@@ -522,7 +522,7 @@ onBeforeUnmount(() => {
 
       <div class="flex flex-wrap gap-3 pt-3">
         <label
-          v-for="status in TRIP_STATUSES"
+          v-for="status in TRIP_FILTER_STATUSES"
           :key="status"
           class="flex cursor-pointer items-center gap-2 text-sm text-text"
         >
@@ -532,7 +532,7 @@ onBeforeUnmount(() => {
             :data-test="`filter-status-${status}`"
             @change="toggleStatus(status)"
           />
-          {{ TRIP_STATUS_LABELS[status] }}
+          {{ TRIP_FILTER_STATUS_LABELS[status] }}
         </label>
       </div>
     </details>

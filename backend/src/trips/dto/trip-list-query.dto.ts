@@ -14,10 +14,16 @@ import {
 } from 'class-validator';
 
 import {
+  TRIP_FILTER_STATUSES,
+  type TripFilterStatus,
+} from '../trip-filter.types';
+import {
+  TRIP_LIST_SORTS,
   TRIP_STATUSES,
   TRIP_WHEN_VALUES,
   type TripStatus,
   type TripWhen,
+  type TripListSort,
 } from '../trip.types';
 
 /**
@@ -164,8 +170,11 @@ export class TripListQueryDto {
   activityTypeIds?: number[];
 
   @ApiProperty({
-    description: 'Готовность похода: повторяемый параметр, значения по «ИЛИ»',
-    enum: TRIP_STATUSES,
+    description:
+      'Готовность похода: повторяемый параметр, значения по «ИЛИ». ' +
+      'Пять состояний: idea, planning, decided, completed, cancelled — ' +
+      'последние два считаются по completed_at/cancelled_at',
+    enum: TRIP_FILTER_STATUSES,
     isArray: true,
     required: false,
   })
@@ -173,8 +182,8 @@ export class TripListQueryDto {
   @queryArray()
   @IsArray({ message: 'Готовность должна быть списком' })
   @ArrayMaxSize(20, { message: 'Слишком много значений готовности' })
-  @IsIn(TRIP_STATUSES, { each: true, message: 'Недопустимая готовность похода' })
-  statuses?: TripStatus[];
+  @IsIn(TRIP_FILTER_STATUSES, { each: true, message: 'Недопустимая готовность похода' })
+  statuses?: TripFilterStatus[];
 
   @ApiProperty({
     description:
@@ -269,6 +278,18 @@ export class TripListQueryDto {
   @queryBoolean()
   @IsBoolean({ message: 'Признак «для офлайна» должен быть true или false' })
   offline?: boolean;
+
+  @ApiProperty({
+    description:
+      'Порядок: starts — сначала ближайшие по датам (по умолчанию); ' +
+      'edited — по последнему редактированию свойств, которые наблюдаются ' +
+      'фильтрами шаблонов (свежие правки сверху)',
+    enum: TRIP_LIST_SORTS,
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(TRIP_LIST_SORTS, { message: 'Неизвестный порядок ленты' })
+  sort?: TripListSort;
 
   @ApiProperty({
     description: 'Сколько походов вернуть',

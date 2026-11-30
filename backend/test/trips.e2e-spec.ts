@@ -4007,4 +4007,203 @@ describe('Походы (e2e)', () => {
         .expect(400);
     });
   });
+
+  /**
+   * Пять состояний «Готовности» и сортировка по последнему редактированию
+   * (30.11.2026).
+   *
+   * Заказчик: «в настройках шаблона Анонса секция Готовность, нужны флаги:
+   * „Мечта“, „Планируемые“, „Решённые“, „Завершённые“, „Отменённые“»;
+   * «У походов нужно свойство — последнее редактирование… По этому полю
+   * и сортируем результаты и в Походы/Анонсы и в уведомлениях».
+   *
+   * Походы блока ищутся по своему объекту справочника: в ленте живут
+   * походы других тестов, и «всего 5» без сужения было бы ложью.
+   */
+  describe('готовность и порядок «последнее редактирование»', () => {
+    let statusObjectId: string;
+    let ideaTripId: string;
+    let planningTripId: string;
+    let decidedTripId: string;
+    let completedTripId: string;
+    let cancelledTripId: string;
+
+    /** Лента по походам блока; повторяющиеся ключи уходят повторами. */
+    async function listed(
+      query: Record<string, string | string[]>,
+    ): Promise<{ total: number; ids: string[] }> {
+      const params = new URLSearchParams({ goalObjectIds: statusObjectId });
+
+      for (const [key, value] of Object.entries(query)) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          params.append(key, item);
+        }
+      }
+
+      const response = await request(app.getHttpServer())
+        .get(`/api/trips?${params.toString()}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      return {
+        total: response.body.total as number,
+        ids: (response.body.trips as Array<{ id: string }>).map(
+          (trip) => trip.id,
+        ),
+      };
+    }
+
+    beforeAll(async () => {
+      statusObjectId = (
+        await dataSource.query(
+          `INSERT INTO objects (name, type) VALUES ('Готовность e2e', 'вершина') RETURNING id`,
+        )
+      )[0].id;
+
+      const goal = Number(statusObjectId);
+
+      ideaTripId = (
+        await createTrip({ goalObjectId: goal, status: 'idea' })
+      ).body.id as string;
+
+      planningTripId = (
+        await createTrip({
+          goalObjectId: goal,
+          status: 'planning',
+          startsAt: '2099-07-05T01:00:00.000Z',
+          endsAt: '2099-07-05T12:00:00.000Z',
+        })
+      ).body.id as string;
+
+      decidedTripId = (
+        await createTrip({
+          goalObjectId: goal,
+          status: 'decided',
+          startsAt: '2099-07-12T01:00:00.000Z',
+          endsAt: '2099-07-14T10:00:00.000Z',
+        })
+      ).body.id as string;
+
+      /**
+       * Завершение и отмену ставим своей ручкой. Сами действия проверены
+       * в блоках «завершение похода» и «отмена»; здесь важно только, что
+       * фильтр видит их как отдельные состояния.
+       */
+      completedTripId = (
+        await createTrip({
+          goalObjectId: goal,
+          status: 'decided',
+          startsAt: '2099-08-01T01:00:00.000Z',
+          endsAt: '2099-08-02T10:00:00.000Z',
+        })
+      ).body.id as string;
+
+      await dataSource.query(
+        `UPDATE trips SET completed_at = now() WHERE id = $1`,
+        [completedTripId],
+      );
+
+      cancelledTripId = (
+        await createTrip({
+          goalObjectId: goal,
+          status: 'planning',
+          startsAt: '2099-08-15T01:00:00.000Z',
+          endsAt: '2099-08-16T10:00:00.000Z',
+        })
+      ).body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${cancelledTripId}/cancel`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+    });
+
+    afterAll(async () => {
+      if (!statusObjectId) return;
+
+      await dataSource.query('DELETE FROM trips WHERE goal_object_id = $1', [
+        statusObjectId,
+      ]);
+      await dataSource.query('DELETE FROM objects WHERE id = $1', [
+        statusObjectId,
+      ]);
+    });
+
+    it('пять флажков делят походы и не задваивают строки', async () => {
+      const all = await listed({
+        statuses: ['idea', 'planning', 'decided', 'completed', 'cancelled'],
+      });
+
+      // Пять походов — пять строк: «решённые» не включают завершённый.
+      expect(all.total).toBe(5);
+      expect(all.ids).toHaveLength(5);
+
+      expect((await listed({ statuses: 'decided' })).ids).toEqual([
+        decidedTripId,
+      ]);
+      expect((await listed({ statuses: 'completed' })).ids).toEqual([
+        completedTripId,
+      ]);
+      expect((await listed({ statuses: 'cancelled' })).ids).toEqual([
+        cancelledTripId,
+      ]);
+
+      // «Планируемые» — это планируемые, а не отменённые на этом этапе:
+      // отменённый поход в подборку не попадает.
+      expect((await listed({ statuses: ['idea', 'planning'] })).ids).toEqual([
+        planningTripId,
+        ideaTripId,
+      ]);
+    });
+
+    it('без флажка готовности отменённые по-прежнему скрыты', async () => {
+      const plain = await listed({});
+
+      expect(plain.total).toBe(4);
+      expect(plain.ids).not.toContain(cancelledTripId);
+    });
+
+    it('sort=edited: свежая правка свойства поднимает поход, объявление — нет', async () => {
+      const first = await listed({
+        statuses: ['idea', 'planning'],
+        sort: 'edited',
+      });
+      expect(first.ids).toEqual([planningTripId, ideaTripId]);
+
+      // Объявление фильтры не наблюдают — порядок не меняется.
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${ideaTripId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ announcement: 'Правка подписи' })
+        .expect(200);
+
+      expect(
+        (await listed({ statuses: ['idea', 'planning'], sort: 'edited' })).ids,
+      ).toEqual([planningTripId, ideaTripId]);
+
+      // Открытое участие — наблюдаемое свойство: поход поднялся.
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${ideaTripId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ openParticipation: false })
+        .expect(200);
+
+      expect(
+        (await listed({ statuses: ['idea', 'planning'], sort: 'edited' })).ids,
+      ).toEqual([ideaTripId, planningTripId]);
+
+      // Без параметра — прежний порядок по ближайшим датам.
+      expect((await listed({ statuses: ['idea', 'planning'] })).ids).toEqual([
+        planningTripId,
+        ideaTripId,
+      ]);
+    });
+
+    it('неизвестный порядок — 400', async () => {
+      await request(app.getHttpServer())
+        .get('/api/trips?sort=свежие')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+    });
+  });
 });

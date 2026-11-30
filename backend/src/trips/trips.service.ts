@@ -1648,14 +1648,23 @@ export class TripsService {
    *
    * Отменённые походы в ленту не попадают: они остаются в базе для истории
    * и находятся по id, но «покажи, куда можно пойти» отменённое не украшает.
+   * Исключение — явный флажок «Отменённые» в шаблоне фильтра (30.11.2026):
+   * человек сам попросил показать отменённое, и тогда лента его показывает.
    *
-   * Порядок — «сначала ближайшие, потом идеи по свежести»: `starts_at`
-   * по возрастанию с пустыми в конце, затем `created_at` по убыванию.
+   * Порядок по умолчанию — «сначала ближайшие, потом идеи по свежести»:
+   * `starts_at` по возрастанию с пустыми в конце, затем `created_at`
+   * по убыванию. `?sort=edited` (30.11.2026) меняет его на «по последнему
+   * редактированию свойств, которые наблюдаются фильтрами»: так живут
+   * «Анонсы» и уведомления «по шаблону», а «Мои походы» остаются
+   * по ближайшим датам.
    */
   async list(
     userId: string,
     query: TripListQueryDto,
   ): Promise<TripListResponseDto> {
+    const statuses = query.statuses ?? [];
+    const includeCancelled = statuses.includes('cancelled');
+
     const qb = this.tripsRepository
       .createQueryBuilder('trip')
       .leftJoinAndSelect('trip.goalObject', 'goal')
@@ -1671,8 +1680,11 @@ export class TripsService {
             WHERE p.trip_id = trip.id AND p.user_id = :userId
          ))`,
         { userId },
-      )
-      .andWhere('trip.cancelled_at IS NULL');
+      );
+
+    if (!includeCancelled) {
+      qb.andWhere('trip.cancelled_at IS NULL');
+    }
 
     /**
      * Объект — это **цель или упоминание в маршруте**, и это не одно и то же.
@@ -1771,10 +1783,41 @@ export class TripsService {
       );
     }
 
-    if (query.statuses?.length) {
-      qb.andWhere('trip.status IN (:...statuses)', {
-        statuses: query.statuses,
-      });
+    /**
+     * Готовность из шаблона (30.11.2026).
+     *
+     * Пять флажков заказчика — это **состояния**, а не только `trips.status`:
+     * «Завершённые» и «Отменённые» живут в `completed_at` / `cancelled_at`
+     * и статус не затирают. Поэтому «Мечта / Планируемые / Решённые» —
+     * это статус **без** завершения и отмены, иначе поход попал бы сразу
+     * в два флажка. Внутри свойства «ИЛИ», между значениями — общий фильтр.
+     */
+    if (statuses.length > 0) {
+      const buckets: string[] = [];
+      const params: Record<string, unknown> = {};
+      const plain = statuses.filter(
+        (status): status is TripStatus =>
+          status === 'idea' || status === 'planning' || status === 'decided',
+      );
+
+      if (plain.length > 0) {
+        buckets.push(
+          `(trip.status IN (:...plainStatuses)
+            AND trip.completed_at IS NULL
+            AND trip.cancelled_at IS NULL)`,
+        );
+        params.plainStatuses = plain;
+      }
+
+      if (statuses.includes('completed')) {
+        buckets.push('trip.completed_at IS NOT NULL');
+      }
+
+      if (includeCancelled) {
+        buckets.push('trip.cancelled_at IS NOT NULL');
+      }
+
+      qb.andWhere(`(${buckets.join(' OR ')})`, params);
     }
 
     if (query.openParticipation !== undefined) {
@@ -1924,10 +1967,22 @@ export class TripsService {
      * `undefined`, и запрос падает с 500 ещё до обращения к базе.
      * Проверено на живой проверке API.
      */
-    qb.orderBy('trip.startsAt', 'ASC', 'NULLS LAST')
-      .addOrderBy('trip.createdAt', 'DESC')
-      .skip(query.offset ?? 0)
-      .take(query.limit ?? DEFAULT_PAGE_SIZE);
+    if (query.sort === 'edited') {
+      // «Анонсы» и уведомления: свежая правка свойств, наблюдаемых
+      // фильтрами, — наверху. `id` вторым ключом, чтобы страницы не
+      // переставлялись между запросами при равных отметках.
+      qb.orderBy('trip.filterUpdatedAt', 'DESC', 'NULLS LAST').addOrderBy(
+        'trip.id',
+        'DESC',
+      );
+    } else {
+      qb.orderBy('trip.startsAt', 'ASC', 'NULLS LAST').addOrderBy(
+        'trip.createdAt',
+        'DESC',
+      );
+    }
+
+    qb.skip(query.offset ?? 0).take(query.limit ?? DEFAULT_PAGE_SIZE);
 
     const [trips, total] = await qb.getManyAndCount();
 

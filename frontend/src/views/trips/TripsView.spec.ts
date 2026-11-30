@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import TripsView from '@/views/trips/TripsView.vue'
+import { useAppStore } from '@/stores/app'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useTripFilterStore } from '@/stores/tripFilter'
 import type { TripFilter } from '@/types/trips'
@@ -176,5 +177,32 @@ describe('TripsView и кнопка вкладок похода', () => {
 
     expect(wrapper.find('[data-test="filter-switch-dialog"]').exists()).toBe(false)
     expect(store.appliedBaseId).toBe(TEMPLATE.id)
+  })
+
+  /**
+   * Порядок кнопок раздела и память подраздела (30.11.2026).
+   *
+   * Заказчик: «кнопки в разделе Походы разместить в порядке: Анонсы,
+   * Мои Походы, Создать поход. При переходе по разделам, состояние
+   * Походы/Анонсы должно сохраняться».
+   */
+  it('кнопки раздела идут в порядке: Анонсы, Мои походы, Создать поход', async () => {
+    const { wrapper } = await mountAnnounces()
+
+    // `get` берёт первую рамку: `RouterView` внутри неё рисует ещё одну.
+    const labels = wrapper
+      .get('nav[aria-label="Разделы походов"]')
+      .findAll('a')
+      .map((link) => link.text())
+
+    expect(labels).toEqual(['Анонсы', 'Мои походы', 'Создать поход'])
+  })
+
+  it('запоминает открытый подраздел для пункта меню «Походы»', async () => {
+    await mountAnnounces()
+    expect(useAppStore().lastTripsPath).toBe('/trips/announces')
+
+    await mountTrips()
+    expect(useAppStore().lastTripsPath).toBe('/trips')
   })
 })

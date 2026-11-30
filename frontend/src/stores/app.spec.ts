@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_PROFILE_PATH, useAppStore } from '@/stores/app'
+import { DEFAULT_PROFILE_PATH, DEFAULT_TRIPS_PATH, useAppStore } from '@/stores/app'
 
 /**
  * Тесты состояния приложения: занятость (для PWA-обновления), сезон
@@ -158,6 +158,62 @@ describe('useAppStore', () => {
       const { useAppStore: store } = await freshStore()
 
       expect(store().lastProfilePath).toBe(DEFAULT_PROFILE_PATH)
+    })
+  })
+
+  /**
+   * Подраздел «Походов» (30.11.2026).
+   *
+   * Заказчик: «При переходе по разделам, состояние Походы/Анонсы должно
+   * сохраняться» — пункт меню «Походы» ведёт в последний открытый
+   * подраздел, и значение переживает перезагрузку.
+   */
+  describe('последний подраздел «Походов»', () => {
+    it('по умолчанию ведёт в «Мои походы»', () => {
+      const store = useAppStore()
+
+      expect(store.lastTripsPath).toBe(DEFAULT_TRIPS_PATH)
+    })
+
+    it('запоминает «Анонсы» и пишет путь в localStorage', () => {
+      const store = useAppStore()
+
+      store.setLastTripsPath('/trips/announces')
+
+      expect(store.lastTripsPath).toBe('/trips/announces')
+      expect(localStorage.getItem('ph.lastTripsPath')).toBe('/trips/announces')
+    })
+
+    it('переживает перезагрузку', async () => {
+      const first = await freshStore()
+      first.useAppStore().setLastTripsPath('/trips/announces')
+
+      // Перезагрузка страницы: store создаётся заново и читает хранилище.
+      const second = await freshStore()
+
+      expect(second.useAppStore().lastTripsPath).toBe('/trips/announces')
+    })
+
+    it('игнорирует чужие пути и страницы походов', () => {
+      const store = useAppStore()
+
+      // В ссылку меню попадает только сам раздел: «/trips/1674» — это
+      // конкретный поход, а не подраздел, и возвращаться в него из меню
+      // неожиданно.
+      store.setLastTripsPath('/trips/1674')
+      store.setLastTripsPath('/auth')
+      store.setLastTripsPath('https://evil.example.com')
+
+      expect(store.lastTripsPath).toBe(DEFAULT_TRIPS_PATH)
+      expect(localStorage.getItem('ph.lastTripsPath')).toBeNull()
+    })
+
+    it('не верит мусору в localStorage', async () => {
+      localStorage.setItem('ph.lastTripsPath', '/trips/1674')
+
+      const { useAppStore: store } = await freshStore()
+
+      expect(store().lastTripsPath).toBe(DEFAULT_TRIPS_PATH)
     })
   })
 })

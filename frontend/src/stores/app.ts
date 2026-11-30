@@ -18,6 +18,33 @@ const LAST_PROFILE_PATH_KEY = 'ph.lastProfilePath'
 export const DEFAULT_PROFILE_PATH = '/profile/personal'
 
 /**
+ * Ключ в localStorage для последнего открытого подраздела «Походов».
+ *
+ * Заказчик (30.11.2026): «При переходе по разделам, состояние
+ * Походы/Анонсы должно сохраняться» — пункт меню «Походы» должен вести
+ * туда, где человек был: на «Анонсы» или на «Мои походы». Значение
+ * локальное для браузера, как и последний раздел ЛК: серверу оно не нужно.
+ */
+const LAST_TRIPS_PATH_KEY = 'ph.lastTripsPath'
+
+/** Подраздел «Походов» по умолчанию — «Мои походы». */
+export const DEFAULT_TRIPS_PATH = '/trips'
+
+/** Подразделы раздела «Походы», между которыми запоминаем переход. */
+const TRIPS_PATHS = ['/trips', '/trips/announces'] as const
+
+/** Прочитать последний подраздел «Походов»: мусор в хранилище — не повод падать. */
+function readLastTripsPath(): string {
+  try {
+    const saved = localStorage.getItem(LAST_TRIPS_PATH_KEY)
+    if (saved && (TRIPS_PATHS as readonly string[]).includes(saved)) return saved
+  } catch {
+    // Приватный режим или отключённое хранилище — не повод падать.
+  }
+  return DEFAULT_TRIPS_PATH
+}
+
+/**
  * Ключ в localStorage: выключена ли сезонная анимация.
  *
  * Как и «последний раздел ЛК», это настройка конкретного браузера,
@@ -158,6 +185,28 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  /**
+   * Последний открытый подраздел «Походов».
+   *
+   * Пункт меню «Походы» ведёт сюда, а не всегда в корень раздела: человек,
+   * который смотрел «Анонсы», вернувшись из «Контактов», ожидает увидеть
+   * их же. Значение переживает перезагрузку.
+   */
+  const lastTripsPath = ref(readLastTripsPath())
+
+  /** Запомнить подраздел «Походов». Вызывается при переходах внутри раздела. */
+  function setLastTripsPath(path: string) {
+    if (!(TRIPS_PATHS as readonly string[]).includes(path)) return
+    if (path === lastTripsPath.value) return
+
+    lastTripsPath.value = path
+    try {
+      localStorage.setItem(LAST_TRIPS_PATH_KEY, path)
+    } catch {
+      // Хранилище недоступно — в этой сессии ссылка всё равно работает.
+    }
+  }
+
   return {
     // busy (PWA)
     busyCount,
@@ -172,6 +221,10 @@ export const useAppStore = defineStore('app', () => {
     // личный кабинет
     lastProfilePath,
     setLastProfilePath,
+
+    // раздел «Походы»
+    lastTripsPath,
+    setLastTripsPath,
 
     // оформление
     isSeasonAnimationEnabled,

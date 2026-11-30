@@ -1,4 +1,29 @@
-import { TRIP_STATUSES, type TripStatus } from './trip.types';
+import { TRIP_STATUSES } from './trip.types';
+
+/**
+ * Пять состояний похода в фильтре «Готовность» (30.11.2026).
+ *
+ * Заказчик: «в настройках шаблона Анонса секция Готовность, нужны флаги:
+ * „Мечта“, „Планируемые“, „Решённые“, „Завершённые“, „Отменённые“».
+ *
+ * Три первых — это `trips.status`, готовность подготовки. Последние два —
+ * **итоги жизни похода**: `completed_at` и `cancelled_at`, которые статус
+ * не затирают (отменённый «решённый» поход остаётся `decided`). Поэтому
+ * для ленты это отдельные значения фильтра, а не расширение
+ * `TRIP_STATUSES`: в форме похода и в CHECK базы готовность остаётся
+ * прежней тройкой.
+ *
+ * Значения одного свойства складываются по «ИЛИ», поэтому поход попадает
+ * ровно в один флажок: «решённые» — это `decided` **и не** завершённый
+ * **и не** отменённый, иначе отметка «Завершённые» задваивала бы строки.
+ */
+export const TRIP_FILTER_STATUSES = [
+  ...TRIP_STATUSES,
+  'completed',
+  'cancelled',
+] as const;
+
+export type TripFilterStatus = (typeof TRIP_FILTER_STATUSES)[number];
 
 /**
  * Даты в шаблоне фильтра ленты походов (28.11.2026).
@@ -55,7 +80,7 @@ export interface TripFilterValues {
   hasOvernight: boolean | null;
   activityTypeIds: number[];
   goalObjectIds: string[];
-  statuses: TripStatus[];
+  statuses: TripFilterStatus[];
   dates: TripFilterDate[];
   /** Походы, где идёт хотя бы один из этих людей. */
   interestingUserIds: string[];
@@ -92,7 +117,7 @@ export function defaultFilterValues(): TripFilterValues {
   return { ...emptyFilterValues(), dates: [{ kind: 'weekend' }] };
 }
 
-const STATUS_SET = new Set<string>(TRIP_STATUSES);
+const STATUS_SET = new Set<string>(TRIP_FILTER_STATUSES);
 
 /** Существует ли такой календарный день (31 февраля — нет). */
 function isValidDay(value: string): boolean {
@@ -236,7 +261,7 @@ export function normalizeFilterValues(raw: unknown): TripFilterValues {
     hasOvernight: booleanOrNull(source.hasOvernight, 'Ночёвка'),
     activityTypeIds: numberArray(source.activityTypeIds, 'Тип активности'),
     goalObjectIds: stringArray(source.goalObjectIds, 'Цель'),
-    statuses: statuses as TripStatus[],
+    statuses: statuses as TripFilterStatus[],
     dates: dates(source.dates),
     interestingUserIds: stringArray(
       source.interestingUserIds,

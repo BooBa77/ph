@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import SiteSidebar from '@/components/layout/SiteSidebar.vue'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { User } from '@/api/types'
 
@@ -31,6 +32,16 @@ function makeRouter(): Router {
       { path: '/', name: 'home', component: { template: '<div />' } },
       { path: '/auth', name: 'auth', component: { template: '<div />' } },
       { path: '/trips', name: 'trips-mine', component: { template: '<div />' } },
+      {
+        path: '/trips/announces',
+        name: 'trips-announces',
+        component: { template: '<div />' },
+      },
+      {
+        path: '/trips/:id',
+        name: 'trip',
+        component: { template: '<div />' },
+      },
       {
         path: '/profile/personal',
         name: 'profile-personal',
@@ -152,8 +163,52 @@ describe('SiteSidebar', () => {
     expect(link?.classes()).toContain('text-primary')
   })
 
-  it('виден только от md и скрыт на мобиле', async () => {
+  /**
+   * Пункт «Походы» ведёт в последний открытый подраздел (30.11.2026).
+   *
+   * Заказчик: «При переходе по разделам, состояние Походы/Анонсы должно
+   * сохраняться». Меню — единственный вход в раздел из других разделов,
+   * и ссылка строится из запомненного подраздела.
+   */
+  it('ведёт «Походы» на «Мои походы» по умолчанию', async () => {
     const { wrapper } = await mountSidebar()
+
+    const link = wrapper.findAll('a').find((item) => item.attributes('aria-label') === 'Походы')
+
+    expect(link?.attributes('href')).toBe('/trips')
+  })
+
+  it('ведёт «Походы» в последний открытый подраздел', async () => {
+    const router = makeRouter()
+    useAppStore().setLastTripsPath('/trips/announces')
+
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(SiteSidebar, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const link = wrapper.findAll('a').find((item) => item.attributes('aria-label') === 'Походы')
+
+    expect(link?.attributes('href')).toBe('/trips/announces')
+  })
+
+  it('подсвечивает «Походы» и на странице похода', async () => {
+    const router = makeRouter()
+    await router.push('/trips/1674')
+    await router.isReady()
+
+    const wrapper = mount(SiteSidebar, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const link = wrapper.findAll('a').find((item) => item.attributes('aria-label') === 'Походы')
+
+    // Ссылка динамическая, и штатный active-class на `/trips/:id` не
+    // срабатывает: подсветку раздела даёт отдельное условие.
+    expect(link?.classes()).toContain('text-primary')
+  })
+
+  it('виден только от md и скрыт на мобиле', async () => {    const { wrapper } = await mountSidebar()
 
     // На мобиле меню открывается гамбургером: колонка не должна занимать
     // место в потоке узкого экрана.

@@ -2,13 +2,13 @@ import type { LocationQuery } from 'vue-router'
 
 import {
   TRIP_FILTER_DATE_PRESETS,
-  TRIP_STATUSES,
+  TRIP_FILTER_STATUSES,
   type Trip,
   type TripFilterDate,
   type TripFilterDatePreset,
+  type TripFilterStatus,
   type TripFilterValues,
   type TripListQuery,
-  type TripStatus,
   type TripWhen,
 } from '@/types/trips'
 import { tripDatesText } from '@/utils/tripDisplay'
@@ -122,6 +122,12 @@ export function valuesToTripQuery(values: TripFilterValues): TripListQuery {
 
   return {
     mine: false,
+    // «Анонсы», предпросмотр редактора и секции «по шаблону» в колонке
+    // живут одним запросом, поэтому порядок задаётся здесь, а не в трёх
+    // местах: свежая правка свойств, наблюдаемых фильтрами, — наверху
+    // (заказчик, 30.11.2026). «Мои походы» сюда не ходят и остаются
+    // по ближайшим датам.
+    sort: 'edited',
     isCommercial: values.isCommercial ?? undefined,
     isOfficial: values.isOfficial ?? undefined,
     openParticipation: values.openParticipation ?? undefined,
@@ -170,8 +176,8 @@ export function valuesFromQuery(query: LocationQuery): TripFilterValues {
 
   const statuses = queryArray(query, 'statuses')
     .concat(queryArray(query, 'status'))
-    .filter((status): status is TripStatus =>
-      (TRIP_STATUSES as readonly string[]).includes(status),
+    .filter((status): status is TripFilterStatus =>
+      (TRIP_FILTER_STATUSES as readonly string[]).includes(status),
     )
   values.statuses = [...new Set(statuses)]
 
