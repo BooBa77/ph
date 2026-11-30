@@ -594,7 +594,7 @@ function deleteBlockedReason(person: VirtualUser): string {
 
 /** Та же причина коротко: в строке списка длинный текст не помещается. */
 function deleteBlockedLabel(): string {
-  return 'поход уже начался'
+  return 'сейчас в походе'
 }
 
 // ────────────────────────── общий запуск действия ──────────────────────────
@@ -1026,12 +1026,6 @@ async function runAction(
           <p class="text-xs text-muted" data-test="virtual-hint">
             Эти люди появятся в «Походах → Участники», где их можно добавить в состав.
             Пол нужен распределению веса в рюкзаках.
-          </p>
-
-          <p class="text-xs text-muted" data-test="virtual-delete-hint">
-            Удалить можно только до начала похода: у того, кто уже сходил, запись
-            остаётся ради истории. При удалении на стадии подготовки человек уходит
-            и из этих походов.
           </p>
 
           <p v-if="virtualError" class="text-sm text-red-600" data-test="virtual-error">

@@ -61,6 +61,7 @@ describe('ContactGroupsSection — кастомные группы', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    window.localStorage.clear()
 
     mocked.listContactGroups.mockResolvedValue([])
     mocked.createContactGroup.mockResolvedValue(makeGroup())
@@ -81,6 +82,37 @@ describe('ContactGroupsSection — кастомные группы', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    window.localStorage.clear()
+  })
+
+  it('подсказка объясняет назначение групп коротко', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="groups-hint"]').text()).toBe(
+      'Личные группы, используются для удобства поиска походов',
+    )
+  })
+
+  /**
+   * Заказчик 30.11.2026: «созданная группа в секции Группы должна быть
+   * сворачиваемой». Свёрнутость — на каждую группу своя, помнится по id.
+   */
+  it('каждая группа сворачивается, состояние помнится', async () => {
+    mocked.listContactGroups.mockResolvedValue([makeGroup()])
+
+    const wrapper = mountSection()
+    await flushPromises()
+
+    const details = wrapper.get('[data-test="group-details"]')
+    expect((details.element as HTMLDetailsElement).open).toBe(true)
+
+    ;(details.element as HTMLDetailsElement).open = false
+    await details.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.contacts.groups.open') ?? '{}'),
+    ).toMatchObject({ 'g-1': false })
   })
 
   it('показывает группы с составом', async () => {

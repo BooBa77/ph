@@ -43,6 +43,70 @@ const MIN_LENGTH = 2
 /** Пауза перед поиском: на каждую букву в сервер незачем. */
 const SEARCH_DELAY_MS = 300
 
+/**
+ * Свёрнутость групп (30.11.2026).
+ *
+ * Заказчик: «созданная группа в секции Группы должна быть сворачиваемой».
+ * Сворачивается **каждая группа отдельно**, а не вся секция: при десятке
+ * групп список иначе не окинуть глазом. Ключ — id группы, поэтому «Группы»
+ * и «Одногруппники» не делят состояние; новый ключ-запись — «открыта».
+ */
+const GROUPS_OPEN_KEY = 'ph.contacts.groups.open'
+
+const groupsOpen = ref<Record<string, boolean>>(readGroupsOpen())
+
+function readGroupsOpen(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(GROUPS_OPEN_KEY)
+    if (raw === null) return {}
+
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+
+    const result: Record<string, boolean> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'boolean') result[key] = value
+    }
+
+    return result
+  } catch {
+    // Мусор в хранилище — все группы открыты, а не спрятаны.
+    return {}
+  }
+}
+
+function writeGroupsOpen(next: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(GROUPS_OPEN_KEY, JSON.stringify(next))
+  } catch {
+    // Хранилище недоступно — помним до перезагрузки. Секция живёт.
+  }
+}
+
+/** Группа открыта, пока человек явно её не свернул. */
+function isGroupOpen(groupId: string): boolean {
+  return groupsOpen.value[groupId] !== false
+}
+
+function onGroupToggle(groupId: string, event: Event): void {
+  const open = (event.target as HTMLDetailsElement).open
+  if (isGroupOpen(groupId) === open) return
+
+  const next = { ...groupsOpen.value, [groupId]: open }
+  groupsOpen.value = next
+  writeGroupsOpen(next)
+}
+
+/** Удалили группу — убираем и её состояние, чтобы хранилище не росло. */
+function forgetGroupState(groupId: string): void {
+  if (!(groupId in groupsOpen.value)) return
+
+  const next = { ...groupsOpen.value }
+  delete next[groupId]
+  groupsOpen.value = next
+  writeGroupsOpen(next)
+}
+
 const groups = ref<ContactGroup[]>([])
 
 const isLoading = ref(true)
@@ -183,6 +247,7 @@ async function removeGroup(group: ContactGroup): Promise<void> {
   try {
     await removeContactGroup(group.id)
     groups.value = groups.value.filter((item) => item.id !== group.id)
+    forgetGroupState(group.id)
     notice.value = `Группа «${group.name}» удалена`
   } catch (problem) {
     actionError.value = errorText(problem, 'Не удалось удалить группу')
@@ -336,8 +401,7 @@ function membersLabel(count: number): string {
 
     <div class="flex flex-col gap-3 rounded-xl border border-border bg-white p-3">
       <p class="text-xs text-muted" data-test="groups-hint">
-        Личные группы для своих списков — например, «Палаточники»: название
-        и состав. Человек с аккаунтом добавляется по имени.
+        Личные группы, используются для удобства поиска походов
       </p>
 
       <p v-if="isLoading" class="text-sm text-muted" data-test="groups-loading">
@@ -394,14 +458,36 @@ function membersLabel(count: number): string {
         </form>
 
         <ul v-if="groups.length > 0" class="flex flex-col gap-2" data-test="groups-list">
-          <li
-            v-for="group in groups"
-            :key="group.id"
-            class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-2"
-            data-test="group-card"
-          >
-            <!-- Заголовок группы: имя, счётчик и действия. -->
-            <div v-if="editingId === group.id" class="flex flex-wrap items-end gap-2" data-test="group-rename-form">
+          <li v-for="group in groups" :key="group.id" data-test="group-card">
+            <!--
+              Каждая группа — свой <details> (30.11.2026): заказчик просил,
+              чтобы созданную группу можно было свернуть. Состояние
+              запоминается по id группы в `ph.contacts.groups.open`.
+            -->
+            <details
+              :open="isGroupOpen(group.id)"
+              class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-2"
+              data-test="group-details"
+              @toggle="onGroupToggle(group.id, $event)"
+            >
+              <summary class="flex cursor-pointer select-none items-center gap-2">
+                <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+                  {{ isGroupOpen(group.id) ? '▾' : '▸' }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-sm font-medium text-text" data-test="group-name">
+                  {{ group.name }}
+                </span>
+                <span class="shrink-0 text-xs text-muted" data-test="group-members-count">
+                  {{ membersLabel(group.members.length) }}
+                </span>
+              </summary>
+
+              <!--
+                Действия — в теле, а не в summary: клик по «Править» или
+                «Удалить» иначе сворачивал бы группу заодно с действием.
+              -->
+              <div class="flex flex-col gap-2 border-t border-border pt-2">
+                <div v-if="editingId === group.id" class="flex flex-wrap items-end gap-2" data-test="group-rename-form">
               <label class="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted">
                 Название
                 <input
@@ -432,13 +518,6 @@ function membersLabel(count: number): string {
             </div>
 
             <div v-else class="flex flex-wrap items-center gap-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium text-text" data-test="group-name">
-                {{ group.name }}
-              </span>
-              <span class="shrink-0 text-xs text-muted" data-test="group-members-count">
-                {{ membersLabel(group.members.length) }}
-              </span>
-
               <button
                 type="button"
                 class="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline transition-colors hover:text-text"
@@ -565,6 +644,8 @@ function membersLabel(count: number): string {
                 Закрыть поиск
               </button>
             </div>
+              </div>
+            </details>
           </li>
         </ul>
 

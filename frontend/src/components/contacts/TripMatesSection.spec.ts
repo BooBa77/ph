@@ -67,6 +67,9 @@ describe('TripMatesSection — одногруппники', () => {
     // Ручного добавления нет — в секции только «Исключить».
     expect(wrapper.find('[data-test="trip-mates-exclude"]').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('Добавить')
+
+    // Длинного пояснения над списком больше нет (заказчик, 30.11.2026).
+    expect(wrapper.find('[data-test="trip-mates-hint"]').exists()).toBe(false)
   })
 
   it('исключение — в два клика, и человек уходит из списка', async () => {

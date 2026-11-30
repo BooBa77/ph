@@ -531,11 +531,25 @@ describe('PeopleSearch (Контакты)', () => {
 
     // Подпись говорит правило, а не «был»: запрет считается по датам похода.
     const blocked = wrapper.find('[data-test="virtual-delete-blocked"]')
-    expect(blocked.text()).toContain('поход уже начался')
+    expect(blocked.text()).toContain('сейчас в походе')
     expect(blocked.attributes('title')).toContain('«Витязь»')
 
     // Счётчик походов в строке не дублирует причину: подписи хватает.
     expect(wrapper.find('[data-test="virtual-trips"]').exists()).toBe(false)
+  })
+
+  /**
+   * Заказчик 30.11.2026: длинная подсказка про удаление «совершенно
+   * не понятная» — убрана, осталась короткая про состав и вес.
+   */
+  it('длинной подсказки про удаление нет', async () => {
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="virtual-delete-hint"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="virtual-hint"]').text()).toContain(
+      'Пол нужен распределению веса',
+    )
   })
 
   it('в заголовках секций нет количества записей', async () => {

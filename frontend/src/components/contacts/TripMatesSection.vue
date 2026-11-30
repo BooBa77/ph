@@ -151,12 +151,6 @@ async function restore(person: ContactPerson): Promise<void> {
     </summary>
 
     <div class="flex flex-col gap-3 rounded-xl border border-border bg-white p-3">
-      <p class="text-xs text-muted" data-test="trip-mates-hint">
-        Те, с кем ты вместе прошёл завершённый поход. Список собирается сам:
-        добавить сюда вручную нельзя, а исключённый вернётся, если вы сходите
-        в поход ещё раз.
-      </p>
-
       <p v-if="isLoading" class="text-sm text-muted" data-test="trip-mates-loading">
         Загружаем…
       </p>
