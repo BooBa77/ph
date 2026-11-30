@@ -38,6 +38,23 @@ vi.mock('@/api/users', () => ({
   updateVirtual: vi.fn(),
 }))
 
+/**
+ * Секции «Одногруппники» и «Группы» (30.11.2026) грузятся сами, как
+ * только страница смонтирована. В тестах страницы их сети не нужно:
+ * пустые списки — и секции просто рисуют пустое состояние.
+ */
+vi.mock('@/api/contacts', () => ({
+  listTripMates: vi.fn().mockResolvedValue({ mates: [], excluded: [] }),
+  excludeTripMate: vi.fn().mockResolvedValue(undefined),
+  restoreTripMate: vi.fn().mockResolvedValue(undefined),
+  listContactGroups: vi.fn().mockResolvedValue([]),
+  createContactGroup: vi.fn(),
+  renameContactGroup: vi.fn(),
+  removeContactGroup: vi.fn(),
+  addContactGroupMember: vi.fn(),
+  removeContactGroupMember: vi.fn(),
+}))
+
 import * as api from '@/api/users'
 
 const mocked = vi.mocked(api)
@@ -158,12 +175,15 @@ describe('PeopleSearch (Контакты)', () => {
     window.localStorage.clear()
   })
 
-  it('показывает две секции и список родных', async () => {
+  it('показывает четыре секции и список родных', async () => {
     const wrapper = mountSection()
     await flushPromises()
 
     expect(wrapper.find('[data-test="contacts-family"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="contacts-virtual"]').exists()).toBe(true)
+    // 30.11.2026: обещанные секции «Одногруппники» и «Группы».
+    expect(wrapper.find('[data-test="contacts-trip-mates"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="contacts-groups"]').exists()).toBe(true)
 
     const member = wrapper.find('[data-test="family-member"]')
     expect(member.exists()).toBe(true)

@@ -9,6 +9,7 @@ import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { HealthModule } from './health/health.module';
 import { EmailModule } from './email/email.module';
 import { UsersModule } from './users/users.module';
+import { ContactsModule } from './contacts/contacts.module';
 import { AuthModule } from './auth/auth.module';
 import { StorageModule } from './storage/storage.module';
 import { CalendarModule } from './calendar/calendar.module';
@@ -70,6 +71,7 @@ import { MealsModule } from './meals/meals.module';
     EmailModule,
     StorageModule,
     UsersModule,
+    ContactsModule,
     AuthModule,
     CalendarModule,
     TripsModule,
