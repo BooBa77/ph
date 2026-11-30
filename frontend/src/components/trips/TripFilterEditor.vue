@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { listObjectsByIds } from '@/api/objects'
+import { listContactGroups, type ContactGroup } from '@/api/contacts'
 import { listTripTypes, listTrips } from '@/api/trips'
 import PersonPicker from '@/components/trips/PersonPicker.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
@@ -64,6 +65,22 @@ const SUMMARY_CLASS =
 const types = ref<TripTypeOption[]>([])
 const goalNames = ref<Record<string, string>>({})
 const message = ref<string | null>(null)
+
+/**
+ * Группы «Контактов» как пресеты «Интересных участников» (30.11.2026).
+ *
+ * Заказчик: «Применяем созданные на прошлой сессии группы контактов.
+ * В секции Походы\Анонсы\Фильтр в зоне свойства „Интересные участники“
+ * добавляем наши группы в виде пресетов. „Люди без аккаунтов“ естественно
+ * не нужны». Группа — это готовый набор id, поэтому пресет только
+ * добавляет/убирает их из свойства: отдельного вида значения в шаблоне
+ * нет, и фильтр по-прежнему хранит людей, а не группы.
+ *
+ * Список читается при каждом раскрытии редактора: группы могли завести
+ * только что в «Контактах». Ошибка чтения не ломает редактор — пресетов
+ * просто нет.
+ */
+const contactGroups = ref<ContactGroup[]>([])
 
 /** Модалка диапазона: два поля дат, а не два поля прямо в секции. */
 const rangeOpen = ref(false)
@@ -225,7 +242,56 @@ async function ensureData(): Promise<void> {
     }
   }
 
-  await resolveGoals()
+  await Promise.all([resolveGoals(), loadContactGroups()])
+}
+
+/** Группы «Контактов»: свежий список на каждое раскрытие редактора. */
+async function loadContactGroups(): Promise<void> {
+  try {
+    contactGroups.value = await listContactGroups()
+  } catch {
+    contactGroups.value = []
+  }
+}
+
+/** Все люди группы уже выбраны в «Интересных участниках»? */
+function groupApplied(group: ContactGroup): boolean {
+  const ids = store.draftValues.interestingUserIds
+
+  return (
+    group.members.length > 0 &&
+    group.members.every((member) => ids.includes(member.userId))
+  )
+}
+
+/**
+ * Пресет группы: добавить весь состав или убрать его.
+ *
+ * Повторное нажатие снимает группу целиком — так пресет ведёт себя как
+ * переключатель, и человеку не нужно вычищать чипсы по одному. Имена
+ * запоминаются в сторе, иначе добавленные люди показались бы
+ * «Человек»: чипсы рисуются по `store.people`.
+ */
+function toggleGroup(group: ContactGroup): void {
+  if (group.members.length === 0) return
+
+  const ids = new Set(store.draftValues.interestingUserIds)
+
+  if (groupApplied(group)) {
+    for (const member of group.members) ids.delete(member.userId)
+  } else {
+    for (const member of group.members) ids.add(member.userId)
+
+    store.rememberPeople(
+      group.members.map((member) => ({
+        id: member.userId,
+        displayName: member.displayName,
+        avatarUrl: member.avatarUrl,
+      })),
+    )
+  }
+
+  store.draftValues.interestingUserIds = [...ids]
 }
 
 /** Живой предпросмотр: один запрос с задержкой на серию правок. */
@@ -676,7 +742,38 @@ onBeforeUnmount(() => {
         <span class="text-muted transition-transform group-open:rotate-180">▾</span>
       </summary>
 
-      <div class="pt-3">
+      <div class="flex flex-col gap-3 pt-3">
+        <!--
+          Пресеты «Групп» из «Контактов» (30.11.2026). Только у «Интересных
+          участников»: у «Игнорлиста» заказчик пресетов не просил, а группы
+          там читались бы как «скрывать всех, с кем хожу».
+        -->
+        <div
+          v-if="contactGroups.length > 0"
+          class="flex flex-col gap-1"
+          data-test="filter-group-presets"
+        >
+          <span class="text-xs text-muted">Группы «Контактов»</span>
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="group in contactGroups"
+              :key="group.id"
+              type="button"
+              class="cursor-pointer rounded-full border px-3 py-1 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              :class="groupApplied(group)
+                ? 'border-primary bg-primary text-white'
+                : 'border-border bg-field text-text hover:border-primary'"
+              :disabled="group.members.length === 0"
+              :title="group.members.length === 0 ? 'Группа пуста' : undefined"
+              data-test="filter-group-preset"
+              @click="toggleGroup(group)"
+            >
+              {{ group.name }}
+              <span class="text-xs opacity-70">· {{ group.members.length }}</span>
+            </button>
+          </div>
+        </div>
+
         <PersonPicker
           v-model="store.draftValues.interestingUserIds"
           hint="Поход показывается, если кто-то из них идёт."

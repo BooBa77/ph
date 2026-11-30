@@ -356,6 +356,26 @@ describe('Контакты: одногруппники и группы (e2e)', (
         .expect(400);
     });
 
+    it('имена разделов «Контактов» группам заняты', async () => {
+      // Заказчик: «нельзя кастомным группам забинденные названия,
+      // „Одногруппники“ и пр.» — иначе группа путалась бы со встроенным
+      // списком и с пресетом фильтра «Анонсов».
+      for (const name of ['Одногруппники', 'одногруппники', 'Родные', 'Группы']) {
+        await request(app.getHttpServer())
+          .post('/api/users/me/contacts/groups')
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ name })
+          .expect(400);
+      }
+
+      // Переименовать в занятое имя тоже нельзя — иначе запрет в обход.
+      await request(app.getHttpServer())
+        .patch(`/api/users/me/contacts/groups/${groupId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Одногруппники' })
+        .expect(400);
+    });
+
     it('в группу добавляется человек с аккаунтом, повтор — не ошибка', async () => {
       const response = await request(app.getHttpServer())
         .post(`/api/users/me/contacts/groups/${groupId}/members`)
