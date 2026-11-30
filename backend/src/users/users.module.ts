@@ -6,8 +6,10 @@ import { DisplayNameHistory } from './entities/display-name-history.entity';
 import { FamilyLink } from './entities/family-link.entity';
 import { FamilyUnion } from './entities/family-union.entity';
 import { FamilyUnionMember } from './entities/family-union-member.entity';
+import { VirtualAccountClaim } from './entities/virtual-account-claim.entity';
 import { UsersService } from './users.service';
 import { FamilyUnionService } from './family-union.service';
+import { VirtualClaimService } from './virtual-claim.service';
 import { AvatarService } from './avatar.service';
 import { UsersController } from './users.controller';
 import { StorageModule } from '../storage/storage.module';
@@ -31,11 +33,20 @@ import { StorageModule } from '../storage/storage.module';
       FamilyLink,
       FamilyUnion,
       FamilyUnionMember,
+      VirtualAccountClaim,
     ]),
     StorageModule,
   ],
   controllers: [UsersController],
-  providers: [UsersService, FamilyUnionService, AvatarService],
-  exports: [UsersService],
+  providers: [
+    UsersService,
+    FamilyUnionService,
+    AvatarService,
+    // «Завёл аккаунт»: запрос и слияние истории (30.11.2026). Живёт здесь,
+    // потому что это про `users` и `message_actions`, а не про походы;
+    // ответ на кнопку зовёт `MessageActionsService` (модуль походов).
+    VirtualClaimService,
+  ],
+  exports: [UsersService, VirtualClaimService],
 })
 export class UsersModule {}

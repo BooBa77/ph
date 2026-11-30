@@ -3,6 +3,7 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
@@ -194,4 +195,21 @@ export class UpdateVirtualUserDto {
   @IsOptional()
   @IsIn(USER_GENDERS, { message: 'Пол: m — мужской, f — женский' })
   gender?: UserGender;
+}
+
+/**
+ * Тело `POST /api/users/me/virtual/:userId/claim` — «Завёл аккаунт»
+ * (30.11.2026).
+ *
+ * Передаётся только выбранный настоящий аккаунт: виртуальная запись уже
+ * в пути, а остальное сервер знает сам — кто владелец, кому слать запрос
+ * и какой текст. `@IsUUID` ловит опечатку в id до обращения к базе.
+ */
+export class ClaimVirtualAccountDto {
+  @ApiProperty({
+    description: 'Id настоящего аккаунта, которому передаём историю',
+    example: '90ca6b06-fb04-4c5e-8c49-36ef5d188c50',
+  })
+  @IsUUID('4', { message: 'Нужен корректный UUID аккаунта' })
+  targetUserId: string;
 }

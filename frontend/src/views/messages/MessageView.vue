@@ -12,7 +12,7 @@ import {
   setConversationMuted,
 } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
-import { respondToAction } from '@/api/message-actions'
+import { respondAction, respondToAction } from '@/api/message-actions'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
@@ -165,6 +165,17 @@ const action = computed(() => (conversation.value ? rowAction(conversation.value
 /** Ждёт ли перевод моего «Подтверждаю»: у просьбы о платеже ответа нет. */
 const isConfirmable = computed(() => action.value?.canRespond === true)
 
+/**
+ * Запрос «Завёл аккаунт» (30.11.2026): кнопки «ОК» / «Не знаю такого».
+ *
+ * Карточка та же, что у перевода, но текст и кнопки другие: «Подтверждаю»
+ * и поле «Сообщение отправителю» тут не про деньги, а про то, что запись
+ * без аккаунта — это ты. Поэтому ветка стоит раньше денежной.
+ */
+const isClaimAction = computed(
+  () => action.value?.kind === 'virtual_claim' && action.value.canRespond === true,
+)
+
 /** Просьба организатора о платеже: отвечать нечем, только «Перейти». */
 const isPaymentRequestAction = computed(
   () => conversation.value !== null && isPaymentRequest(conversation.value),
@@ -175,6 +186,8 @@ const actionTitle = computed(() => {
   const row = conversation.value
 
   if (!row) return ''
+
+  if (isClaimAction.value) return 'Передача аккаунта'
 
   return isConfirmable.value ? conversationHeading(row) : 'Организатор запросил платёж'
 })
@@ -609,6 +622,35 @@ async function reloadAfterAnswer(): Promise<void> {
 }
 
 /**
+ * Ответ на запрос «Завёл аккаунт» (30.11.2026).
+ *
+ * «ОК» переносит историю человека без аккаунта на этот аккаунт: сервер
+ * сканирует походы владельца записи и заменяет участника. «Не знаю такого»
+ * закрывает запрос, ничего не перенося. После ответа перечитываем диалог:
+ * карточка исчезает, потому что действие больше не ждёт ответа.
+ */
+async function answerClaim(result: 'confirmed' | 'disputed'): Promise<void> {
+  const current = action.value
+
+  if (!current || isAnswering.value) return
+
+  isAnswering.value = true
+  actionError.value = null
+
+  try {
+    // Именно `respondAction`: вид ответа здесь — решение, а `respondToAction`
+    // у денег всегда подтверждает получение.
+    await respondAction(current.id, result)
+    await reloadAfterAnswer()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось ответить'
+  } finally {
+    isAnswering.value = false
+  }
+}
+
+/**
  * «Подтверждаю» — единственный ответ на перевод (24.11.2026).
  *
  * Кнопки «не получено» нет: она перевод не отменяла, а снимала
@@ -913,7 +955,35 @@ watch(
           {{ actionError }}
         </p>
 
-        <template v-if="isConfirmable">
+        <template v-if="isClaimAction">
+          <p class="text-xs text-muted">
+            Этот аккаунт раньше вёл человек без аккаунта. Подтверди, что запись
+            твоя, — история походов перейдёт к тебе, а запись исчезнет.
+          </p>
+
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isAnswering"
+              data-test="message-claim-confirm"
+              @click="answerClaim('confirmed')"
+            >
+              ОК
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl border border-border px-4 py-2 text-sm text-text disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isAnswering"
+              data-test="message-claim-decline"
+              @click="answerClaim('disputed')"
+            >
+              Не знаю такого
+            </button>
+          </div>
+        </template>
+
+        <template v-else-if="isConfirmable">
           <div class="flex gap-2">
             <input
               v-model="replyDraft"

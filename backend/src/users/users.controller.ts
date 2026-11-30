@@ -27,6 +27,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { UsersService } from './users.service';
 import { FamilyUnionService } from './family-union.service';
+import { VirtualClaimService } from './virtual-claim.service';
+import type { VirtualClaimView } from './virtual-claim.service';
 import { AvatarService } from './avatar.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
@@ -46,6 +48,7 @@ import {
   FamilyUnionResultDto,
 } from './dto/family.dto';
 import {
+  ClaimVirtualAccountDto,
   CreateVirtualUserDto,
   UpdateVirtualUserDto,
   VirtualUserDto,
@@ -80,6 +83,7 @@ export class UsersController {
     private readonly usersService: UsersService,
     private readonly familyUnions: FamilyUnionService,
     private readonly avatarService: AvatarService,
+    private readonly virtualClaims: VirtualClaimService,
   ) {}
 
   /**
@@ -301,6 +305,50 @@ export class UsersController {
     @Param('userId', ParseUUIDPipe) userId: string,
   ): Promise<void> {
     return this.usersService.removeVirtual(authUser.id, userId);
+  }
+
+  // ─────────────── передача истории настоящему аккаунту (30.11.2026) ───────────────
+
+  /**
+   * «Завёл аккаунт»: предложить настоящему аккаунту историю виртуальной
+   * записи.
+   *
+   * Заказчик: «Появляется поле для выбора аккаунта, ему отправляется
+   * в личку запрос „Пользователь {Сергей} раньше управлял твоим аккаунтом
+   * и передаёт управление тебе. [ОК] / [Не знаю такого]“». Сам запрос —
+   * строка `virtual_account_claims` и личное сообщение с кнопками; ответ
+   * обрабатывает `MessageActionsService` (`kind = 'virtual_claim'`).
+   *
+   * Повторный запрос по этой записи, пока первый ждёт ответа, — 409.
+   */
+  @Post('me/virtual/:userId/claim')
+  @ApiOperation({ summary: 'Предложить аккаунту историю человека без аккаунта' })
+  @ApiCreatedResponse({ description: 'Запрос отправлен в личные сообщения' })
+  async claimVirtual(
+    @CurrentUser() authUser: AuthUser,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: ClaimVirtualAccountDto,
+  ): Promise<{ id: string; state: string }> {
+    const claim = await this.virtualClaims.createClaim(
+      authUser.id,
+      userId,
+      dto.targetUserId,
+    );
+
+    return { id: claim.id, state: claim.state };
+  }
+
+  /**
+   * Мои исходящие запросы: экран «Контактов» показывает по ним подпись
+   * «Запрос отправлен имя» рядом с человеком без аккаунта.
+   */
+  @Get('me/virtual-claims')
+  @ApiOperation({ summary: 'Запросы на передачу истории' })
+  @ApiOkResponse({ description: 'Исходящие запросы на передачу истории' })
+  async listVirtualClaims(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<{ claims: VirtualClaimView[] }> {
+    return { claims: await this.virtualClaims.listMine(authUser.id) };
   }
 
   // ────────────────────── родные и объединение семей (10–11.11.2026) ──────────────────────

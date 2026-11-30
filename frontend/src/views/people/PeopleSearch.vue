@@ -7,12 +7,14 @@ import {
   acceptFamilyUnion,
   addFamilyMember,
   cancelFamilyUnion,
+  claimVirtualAccount,
   createVirtual,
   declineFamilyUnion,
   getFamilyUnionPreview,
   getMyFamily,
   leaveFamily,
   listMyVirtual,
+  listVirtualClaims,
   removeVirtual,
   searchUsers,
   updateVirtual,
@@ -21,6 +23,7 @@ import {
   type FamilyUnion,
   type FamilyUnionPreview,
   type UserSearchResult,
+  type VirtualAccountClaim,
   type VirtualUser,
 } from '@/api/users'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -83,6 +86,9 @@ const OPEN_STATE_KEY = 'ph.contacts.open'
 
 const family = ref<FamilyList>({ family: [], incoming: [], outgoing: [] })
 const virtuals = ref<VirtualUser[]>([])
+
+/** Мои запросы «Завёл аккаунт»: по ним строка знает, что ответа ещё нет. */
+const claims = ref<VirtualAccountClaim[]>([])
 
 const isLoading = ref(true)
 const loadError = ref<string | null>(null)
@@ -151,12 +157,26 @@ async function loadVirtuals(): Promise<void> {
   virtuals.value = await listMyVirtual()
 }
 
+/**
+ * Запросы «Завёл аккаунт» (30.11.2026).
+ *
+ * Отдельным запросом от списка людей: если он упадёт, секция «Люди без
+ * аккаунта» всё равно покажется — подписи о запросе просто не будет.
+ */
+async function loadClaims(): Promise<void> {
+  try {
+    claims.value = await listVirtualClaims()
+  } catch {
+    claims.value = []
+  }
+}
+
 async function loadAll(): Promise<void> {
   isLoading.value = true
   loadError.value = null
 
   try {
-    await Promise.all([loadFamily(), loadVirtuals()])
+    await Promise.all([loadFamily(), loadVirtuals(), loadClaims()])
   } catch (problem) {
     loadError.value = errorText(problem, 'Не удалось загрузить контакты')
   } finally {
@@ -565,6 +585,117 @@ async function deletePerson(person: VirtualUser): Promise<void> {
     notice.value = `«${person.displayName}» удалён`
   } catch (problem) {
     virtualError.value = errorText(problem, 'Не удалось удалить человека')
+  }
+}
+
+// ─────────────────── «Завёл аккаунт» (30.11.2026) ───────────────────
+
+/**
+ * Передача истории настоящему аккаунту.
+ *
+ * Заказчик: «Люди без аккаунта могут завести свой аккаунт… В плашке этого
+ * аккаунта добавить текстовую ссылку „Завёл аккаунт“. Появляется поле для
+ * выбора аккаунта, ему отправляется в личку запрос». Поэтому здесь только
+ * выбор человека и отправка: ответ «ОК» / «Не знаю такого» приходит
+ * адресату в переписку, а перенос делает сервер после «ОК».
+ *
+ * Запросы (`claims`) читаются отдельным списком: по нему строка знает,
+ * что ответа ещё нет («Запрос отправлен: Михаил»), а после отказа можно
+ * выбрать другой аккаунт. Принятый запрос записи не оставляет — она
+ * исчезает из списка вместе с виртуальным человеком.
+ */
+const claimingVirtualId = ref<string | null>(null)
+const claimSearch = ref('')
+const claimResults = ref<UserSearchResult[]>([])
+const claimSearching = ref(false)
+const claimError = ref<string | null>(null)
+const isSendingClaim = ref(false)
+
+let claimTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Последний запрос по записи: ждёт ответа или отклонён. */
+function claimOf(virtualUserId: string): VirtualAccountClaim | null {
+  return claims.value.find((claim) => claim.virtualUserId === virtualUserId) ?? null
+}
+
+/** Запрос ждёт ответа — вместо ссылки строка показывает, кому он ушёл. */
+function pendingClaimOf(virtualUserId: string): VirtualAccountClaim | null {
+  const claim = claimOf(virtualUserId)
+  return claim !== null && claim.state === 'pending' ? claim : null
+}
+
+/** Прошлый запрос отклонили: можно выбрать другой аккаунт. */
+function declinedClaimOf(virtualUserId: string): VirtualAccountClaim | null {
+  const claim = claimOf(virtualUserId)
+  return claim !== null && claim.state === 'declined' ? claim : null
+}
+
+function openClaim(person: VirtualUser): void {
+  claimingVirtualId.value = person.id
+  claimSearch.value = ''
+  claimResults.value = []
+  claimError.value = null
+}
+
+function closeClaim(): void {
+  claimingVirtualId.value = null
+  claimError.value = null
+}
+
+/**
+ * Поиск аккаунта — как в фильтре: с двух символов и с задержкой.
+ *
+ * Виртуальные в результаты не попадают: `searchUsers` ищет только
+ * настоящие аккаунты (бэкенд отсекает `is_virtual`), и выбрать «человека
+ * без аккаунта» тут нельзя.
+ */
+watch(claimSearch, (text) => {
+  if (claimTimer) clearTimeout(claimTimer)
+
+  const query = text.trim()
+  if (query.length < 2) {
+    claimResults.value = []
+    claimSearching.value = false
+    return
+  }
+
+  claimTimer = setTimeout(async () => {
+    claimSearching.value = true
+    claimError.value = null
+
+    try {
+      claimResults.value = await searchUsers(query)
+    } catch {
+      claimResults.value = []
+      claimError.value = 'Не удалось найти людей'
+    } finally {
+      claimSearching.value = false
+    }
+  }, 300)
+})
+
+onUnmounted(() => {
+  if (claimTimer) clearTimeout(claimTimer)
+})
+
+async function sendClaim(person: VirtualUser, target: UserSearchResult): Promise<void> {
+  if (isSendingClaim.value) return
+
+  isSendingClaim.value = true
+  claimError.value = null
+  notice.value = null
+
+  try {
+    await claimVirtualAccount(person.id, target.id)
+    claimSearch.value = ''
+    claimResults.value = []
+    claimingVirtualId.value = null
+    await loadClaims()
+    notice.value = `Запрос отправлен: ${target.displayName}`
+  } catch (problem) {
+    claimError.value = errorText(problem, 'Не удалось отправить запрос')
+  } finally {
+    isSendingClaim.value = false
   }
 }
 
@@ -1088,7 +1219,7 @@ async function runAction(
                 </button>
               </div>
 
-              <div v-else class="flex items-center gap-2">
+              <div v-else class="flex flex-wrap items-center gap-2">
                 <UserAvatar :src="null" :alt="person.displayName" :size="40" />
                 <span class="min-w-0 flex-1 truncate text-sm text-text">{{ person.displayName }}</span>
 
@@ -1141,6 +1272,109 @@ async function runAction(
               >
                 {{ editVirtualError }}
               </p>
+
+              <!--
+                «Завёл аккаунт» (30.11.2026). Текстовая ссылка в плашке,
+                как просил заказчик; выбор аккаунта — на месте строки.
+                Пока запрос ждёт ответа, ссылка заменена подписью: второй
+                запрос по той же записи сервер всё равно отклонит (409).
+              -->
+              <div
+                v-if="claimingVirtualId !== person.id"
+                class="flex flex-wrap items-center gap-2"
+              >
+                <span
+                  v-if="pendingClaimOf(person.id)"
+                  class="text-xs text-muted"
+                  data-test="virtual-claim-pending"
+                >
+                  Запрос отправлен: {{ pendingClaimOf(person.id)?.targetName }}
+                </span>
+
+                <template v-else>
+                  <span
+                    v-if="declinedClaimOf(person.id)"
+                    class="text-xs text-muted"
+                    data-test="virtual-claim-declined"
+                  >
+                    Не подтвердил: «Не знаю такого»
+                  </span>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-xs text-primary underline transition-opacity hover:opacity-80"
+                    :aria-label="`Завёл аккаунт «${person.displayName}»`"
+                    data-test="virtual-claim-open"
+                    @click="openClaim(person)"
+                  >
+                    Завёл аккаунт
+                  </button>
+                </template>
+              </div>
+
+              <div
+                v-else
+                class="flex flex-col gap-2 rounded-xl border border-border bg-field p-2"
+                data-test="virtual-claim-panel"
+              >
+                <p class="text-xs text-muted">
+                  Найди аккаунт, который завёл этот человек. Ему придёт запрос
+                  в личные сообщения, а после «ОК» походная история перейдёт
+                  на аккаунт.
+                </p>
+
+                <input
+                  v-model="claimSearch"
+                  type="search"
+                  placeholder="Найти аккаунт по имени"
+                  class="rounded-xl border border-border bg-surface px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none md:text-sm"
+                  data-test="virtual-claim-search"
+                />
+
+                <p v-if="claimSearching" class="text-xs text-muted">Ищем…</p>
+
+                <ul
+                  v-if="claimResults.length > 0"
+                  class="flex flex-col gap-1"
+                  data-test="virtual-claim-results"
+                >
+                  <li v-for="user in claimResults" :key="user.id">
+                    <button
+                      type="button"
+                      class="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-left text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
+                      :disabled="isSendingClaim"
+                      data-test="virtual-claim-option"
+                      @click="sendClaim(person, user)"
+                    >
+                      <img
+                        v-if="user.avatarUrl"
+                        :src="user.avatarUrl"
+                        alt=""
+                        class="h-6 w-6 rounded-full object-cover"
+                      />
+                      <span>{{ user.displayName }}</span>
+                    </button>
+                  </li>
+                </ul>
+
+                <p
+                  v-if="claimError"
+                  class="text-xs text-red-600"
+                  data-test="virtual-claim-error"
+                >
+                  {{ claimError }}
+                </p>
+
+                <div>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline transition-colors hover:text-text"
+                    data-test="virtual-claim-cancel"
+                    @click="closeClaim"
+                  >
+                    Отмена
+                  </button>
+                </div>
+              </div>
             </li>
           </ul>
 

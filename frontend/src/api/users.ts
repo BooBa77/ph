@@ -222,6 +222,53 @@ export async function removeVirtual(userId: string): Promise<void> {
   await apiFetch<void>(`/users/me/virtual/${userId}`, { method: 'DELETE' })
 }
 
+/**
+ * «Завёл аккаунт» (30.11.2026): предложить настоящему аккаунту историю
+ * человека без аккаунта.
+ *
+ * Сервер заводит запрос и отправляет в личку сообщение с кнопками «ОК» /
+ * «Не знаю такого». После «ОК» виртуальная запись исчезает из «Контактов»,
+ * а её походная история становится историей выбранного аккаунта.
+ */
+export async function claimVirtualAccount(
+  userId: string,
+  targetUserId: string,
+): Promise<{ id: string; state: string }> {
+  return apiFetch<{ id: string; state: string }>(
+    `/users/me/virtual/${userId}/claim`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId }),
+    },
+  )
+}
+
+/** Исходящий запрос: какую запись передаём, кому и чем закончилось. */
+export interface VirtualAccountClaim {
+  id: string
+  virtualUserId: string
+  virtualName: string
+  targetUserId: string
+  targetName: string
+  state: 'pending' | 'accepted' | 'declined'
+  createdAt: string
+}
+
+/**
+ * GET /api/users/me/virtual-claims — мои запросы на передачу истории.
+ *
+ * Нужны строке «Люди без аккаунта»: пока ответа нет — «Запрос отправлен
+ * имя», после отказа — «Не знает такого» и можно выбрать другой аккаунт.
+ * Принятый запрос сюда уже не нужен: записи нет, строка исчезла.
+ */
+export async function listVirtualClaims(): Promise<VirtualAccountClaim[]> {
+  const response = await apiFetch<{ claims: VirtualAccountClaim[] }>(
+    '/users/me/virtual-claims',
+  )
+
+  return response.claims
+}
+
 // ──────────────────────────── родные (10.11.2026) ────────────────────────────
 
 /**

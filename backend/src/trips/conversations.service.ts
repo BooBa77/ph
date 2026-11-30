@@ -924,6 +924,12 @@ export class ConversationsService {
 
     const dialogAction =
       pending.find((row) => row.action?.kind === 'money_received') ??
+      /**
+       * «Завёл аккаунт» (30.11.2026): запрос ждёт ответа адресата, и карточка
+       * с «ОК» / «Не знаю такого» должна быть видна в личке. Стоит после
+       * денег (подтверждение перевода важнее) и до просьбы о платеже.
+       */
+      pending.find((row) => row.action?.kind === 'virtual_claim') ??
       pending.find((row) => row.action?.kind === 'payment_request') ??
       null;
 

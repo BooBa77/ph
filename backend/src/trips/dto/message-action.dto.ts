@@ -57,7 +57,9 @@ export class MessageActionDto {
   @ApiProperty({
     description:
       'Вид действия: money_received — перевод, который надо подтвердить; ' +
-      'payment_request — просьба организатора зайти в «Бухгалтерию» (24.11.2026)',
+      'payment_request — просьба организатора зайти в «Бухгалтерию» ' +
+      '(24.11.2026); virtual_claim — предложение принять историю человека ' +
+      'без аккаунта (30.11.2026)',
     example: 'money_received',
   })
   kind: string;
@@ -107,7 +109,8 @@ export class MessageActionDto {
       state: action.state,
       payload: action.payload,
       /**
-       * «Да / Нет» — только у перевода, который ждёт ответа.
+       * «Да / Нет» — у перевода, который ждёт ответа, и у запроса
+       * о передаче истории (30.11.2026).
        *
        * `payment_request` (24.11.2026) — уведомление с кнопкой «Перейти»,
        * а не задача: отвечать на него нечем, и в `GET pending` он не идёт.
@@ -115,7 +118,7 @@ export class MessageActionDto {
        * «Подтверждаю / Не получено» и она вечно висела бы в списке.
        */
       canRespond:
-        action.kind === 'money_received' &&
+        (action.kind === 'money_received' || action.kind === 'virtual_claim') &&
         action.targetUserId === viewerId &&
         (action.state === 'pending' || action.state === 'disputed'),
       canRecheck: senderId === viewerId && action.state === 'disputed',

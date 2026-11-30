@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   sendConversationMessage: vi.fn(),
   setConversationMuted: vi.fn(),
   respondToAction: vi.fn(),
+  respondAction: vi.fn(),
   editConversationMessage: vi.fn(),
   deleteConversationMessage: vi.fn(),
 }))
@@ -49,6 +50,7 @@ vi.mock('@/api/conversations', () => ({
 
 vi.mock('@/api/message-actions', () => ({
   respondToAction: mocks.respondToAction,
+  respondAction: mocks.respondAction,
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -142,6 +144,7 @@ describe('MessageView', () => {
     )
     mocks.setConversationMuted.mockResolvedValue(undefined)
     mocks.respondToAction.mockResolvedValue(action({ state: 'confirmed' }))
+    mocks.respondAction.mockResolvedValue(action({ state: 'confirmed' }))
     mocks.editConversationMessage.mockResolvedValue(
       message({ id: '1', body: 'Исправлено' }),
     )
@@ -544,8 +547,41 @@ describe('MessageView', () => {
     expect(wrapper.find('[data-test="message-list"]').text()).toContain('Спасибо, получил')
   })
 
-  it('«Перейти» у просьбы о платеже ведёт в «Бухгалтерию» похода', async () => {
-    mocks.getConversation.mockResolvedValue(
+  /**
+   * «Завёл аккаунт» (30.11.2026): в личку приходит запрос передать историю
+   * человека без аккаунта. Кнопки — «ОК» и «Не знаю такого», денежных
+   * подписей и поля «Сообщение отправителю» быть не должно.
+   */
+  it('у запроса о передаче аккаунта кнопки «ОК» и «Не знаю такого»', async () => {
+    mocks.getConversation
+      .mockResolvedValueOnce(
+        conversation({
+          action: action({ kind: 'virtual_claim', payload: { virtualName: 'Витёк' } }),
+        }),
+      )
+      .mockResolvedValueOnce(conversation({ action: null }))
+
+    const { wrapper } = await openScreen()
+
+    expect(wrapper.find('[data-test="message-action-title"]').text()).toBe(
+      'Передача аккаунта',
+    )
+    expect(wrapper.find('[data-test="message-claim-confirm"]').text()).toBe('ОК')
+    expect(wrapper.find('[data-test="message-claim-decline"]').text()).toBe(
+      'Не знаю такого',
+    )
+    // Денежная карточка сюда не протекает.
+    expect(wrapper.find('[data-test="message-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-reply-input"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="message-claim-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.respondAction).toHaveBeenCalledWith('42', 'confirmed')
+    expect(wrapper.find('[data-test="message-action"]').exists()).toBe(false)
+  })
+
+  it('«Перейти» у просьбы о платеже ведёт в «Бухгалтерию» похода', async () => {    mocks.getConversation.mockResolvedValue(
       conversation({
         action: action({
           kind: 'payment_request',

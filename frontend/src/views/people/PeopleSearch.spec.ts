@@ -26,6 +26,8 @@ import PeopleSearch from '@/views/people/PeopleSearch.vue'
 vi.mock('@/api/users', () => ({
   getMyFamily: vi.fn(),
   listMyVirtual: vi.fn(),
+  listVirtualClaims: vi.fn(),
+  claimVirtualAccount: vi.fn(),
   searchUsers: vi.fn(),
   getFamilyUnionPreview: vi.fn(),
   addFamilyMember: vi.fn(),
@@ -159,6 +161,8 @@ describe('PeopleSearch (Контакты)', () => {
 
     mocked.getMyFamily.mockResolvedValue(makeFamily())
     mocked.listMyVirtual.mockResolvedValue([makeVirtual()])
+    mocked.listVirtualClaims.mockResolvedValue([])
+    mocked.claimVirtualAccount.mockResolvedValue({ id: 'claim-1', state: 'pending' })
     mocked.searchUsers.mockResolvedValue([])
     mocked.getFamilyUnionPreview.mockResolvedValue(makePreview())
     mocked.addFamilyMember.mockResolvedValue({ unionId: 'union-1', status: 'pending' })
@@ -559,6 +563,78 @@ describe('PeopleSearch (Контакты)', () => {
 
     expect(wrapper.find('[data-test="family-count"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="virtual-count"]').exists()).toBe(false)
+  })
+
+  /**
+   * «Завёл аккаунт» (30.11.2026). Заказчик: «в плашке этого аккаунта
+   * добавить текстовую ссылку „Завёл аккаунт“; появляется поле для выбора
+   * аккаунта, ему отправляется в личку запрос». Проверяем экран: ссылка,
+   * поиск и отправка выбранному аккаунту; перенос делает сервер.
+   */
+  it('«Завёл аккаунт»: поиск аккаунта и отправка запроса', async () => {
+    mocked.searchUsers.mockResolvedValue([
+      { id: 'u-9', displayName: 'Виктор', avatarUrl: null },
+    ])
+    mocked.listVirtualClaims
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'claim-1',
+          virtualUserId: 'v-1',
+          virtualName: 'Дядя Витя',
+          targetUserId: 'u-9',
+          targetName: 'Виктор',
+          state: 'pending',
+          createdAt: '2026-12-01T00:00:00.000Z',
+        },
+      ])
+
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="virtual-claim-open"]').text()).toBe(
+      'Завёл аккаунт',
+    )
+
+    await wrapper.find('[data-test="virtual-claim-open"]').trigger('click')
+
+    const search = wrapper.find('[data-test="virtual-claim-search"]')
+    await search.setValue('Вик')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+
+    expect(mocked.searchUsers).toHaveBeenCalledWith('Вик')
+    await wrapper.find('[data-test="virtual-claim-option"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.claimVirtualAccount).toHaveBeenCalledWith('v-1', 'u-9')
+    // После ответа сервера строка говорит, кому ушёл запрос, а ссылки нет.
+    expect(wrapper.find('[data-test="virtual-claim-pending"]').text()).toContain(
+      'Виктор',
+    )
+    expect(wrapper.find('[data-test="virtual-claim-open"]').exists()).toBe(false)
+  })
+
+  it('отклонённый запрос разрешает выбрать другой аккаунт', async () => {
+    mocked.listVirtualClaims.mockResolvedValue([
+      {
+        id: 'claim-1',
+        virtualUserId: 'v-1',
+        virtualName: 'Дядя Витя',
+        targetUserId: 'u-9',
+        targetName: 'Виктор',
+        state: 'declined',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+    ])
+
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="virtual-claim-declined"]').text()).toContain(
+      'Не знаю такого',
+    )
+    expect(wrapper.find('[data-test="virtual-claim-open"]').exists()).toBe(true)
   })
 
   it('ошибку загрузки показывает, а не молчит', async () => {

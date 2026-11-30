@@ -8,25 +8,28 @@ import type { MessageAction } from '@/types/trips'
  * знает контекст (у денег это Бухгалтерия). Клиент только отвечает.
  */
 
+/** Ответ адресата: подтвердил или отказался. */
+export type ActionAnswer = 'confirmed' | 'disputed'
+
 /**
- * POST /api/message-actions/:id/respond — «Подтверждаю получение».
+ * POST /api/message-actions/:id/respond — ответ на действие.
  *
- * Ответ у действия один (24.11.2026). Заказчик несколько раз просил убрать
- * «Не подтверждаю получение»: банковский перевод идёт до трёх дней, и если
- * денег ещё нет, человеку достаточно подождать — через 72 часа перевод
- * засчитывается сам. Кнопка «не получено» при этом ничего не отменяла,
- * а подвешивала перевод навсегда (автосогласие по ней снималось).
- * Написать отправителю, что деньги не пришли, можно полем обратной связи:
- * оно отправляет обычное сообщение и таймер не трогает.
+ * До 30.11.2026 ответ был один — «Подтверждаю получение» (24.11.2026):
+ * заказчик несколько раз просил убрать «Не подтверждаю получение», потому
+ * что кнопка не отменяла перевод, а подвешивала его. С запросом «Завёл
+ * аккаунт» второй ответ понадобился снова, но уже как **решение**: «Не знаю
+ * такого» закрывает запрос и ничего не переносит. Поэтому вид ответа —
+ * параметр, а не константа.
  *
- * `body` — необязательное сообщение отправителю вместе с подтверждением.
+ * `body` — необязательное сообщение отправителю вместе с ответом.
  * Пустой текст не отправляется вовсе (то же правило, что у `POST /messages`).
  */
-export function respondToAction(
+export function respondAction(
   actionId: string,
+  result: ActionAnswer,
   body?: string,
 ): Promise<MessageAction> {
-  const payload: { result: string; body?: string } = { result: 'confirmed' }
+  const payload: { result: ActionAnswer; body?: string } = { result }
 
   if (body !== undefined && body.trim().length > 0) payload.body = body.trim()
 
@@ -34,4 +37,17 @@ export function respondToAction(
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+/**
+ * Денежный ответ: подтверждение получения.
+ *
+ * Обёртка над `respondAction` с прежней подписью `(id, body?)` — у перевода
+ * ответ по-прежнему один, и вызывающему коду не нужно знать про `result`.
+ */
+export function respondToAction(
+  actionId: string,
+  body?: string,
+): Promise<MessageAction> {
+  return respondAction(actionId, 'confirmed', body)
 }

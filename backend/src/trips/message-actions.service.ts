@@ -17,6 +17,7 @@ import { TripCompensation } from './entities/trip-compensation.entity';
 import { ConversationEventsService } from './conversation-events.service';
 import { NotificationsService } from './notifications.service';
 import { TripEventsService } from './trip-events.service';
+import { VirtualClaimService } from '../users/virtual-claim.service';
 
 /**
  * Действия в сообщениях: «Да» / «Нет» и «посмотри ещё раз».
@@ -52,6 +53,12 @@ export class MessageActionsService {
      * случиться здесь, а не только в подтверждении из «Бухгалтерии».
      */
     private readonly notifications: NotificationsService,
+    /**
+     * «Завёл аккаунт» (30.11.2026). Ответ «ОК» на запрос о передаче
+     * истории — это перенос данных, а не деньги; переход живёт в
+     * `VirtualClaimService`, чтобы транзакция ответа оставалась одна.
+     */
+    private readonly virtualClaims: VirtualClaimService,
   ) {}
 
   /**
@@ -96,6 +103,26 @@ export class MessageActionsService {
       action.state = result;
       action.respondedAt = new Date();
       await manager.save(action);
+
+      /**
+       * «Завёл аккаунт»: «ОК» переносит историю, «Не знаю такого» закрывает
+       * запрос (30.11.2026).
+       *
+       * Транзакция одна: если перенос упадёт, кнопка не станет
+       * подтверждённой, и запрос останется ждать ответа — повторять
+       * слияние «наполовину» нельзя.
+       */
+      if (action.kind === 'virtual_claim') {
+        const claim = await this.virtualClaims.claimOfAction(manager, action.id);
+
+        if (claim) {
+          if (action.state === 'confirmed') {
+            await this.virtualClaims.accept(manager, claim.id, userId);
+          } else {
+            await this.virtualClaims.decline(manager, claim.id);
+          }
+        }
+      }
 
       /**
        * Деньги двигает ответ в сообщении (20.11.2026).
@@ -258,6 +285,17 @@ export class MessageActionsService {
         );
       }
       notificationRecipients.push(action.targetUserId);
+
+      /**
+       * Отмена запроса о передаче истории: строка запроса не должна
+       * остаться «ждёт ответа» без сообщения (30.11.2026). Ссылка
+       * `ON DELETE SET NULL` иначе оставила бы запрос вечно висящим,
+       * а «Контакты» показывали бы «Запрос отправлен» без кнопок.
+       */
+      if (action.kind === 'virtual_claim') {
+        const claim = await this.virtualClaims.claimOfAction(manager, action.id);
+        if (claim) await this.virtualClaims.decline(manager, claim.id);
+      }
 
       await manager.delete(Message, { actionId: action.id });
       await manager.delete(MessageAction, { id: action.id });
