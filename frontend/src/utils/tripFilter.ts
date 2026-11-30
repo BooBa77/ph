@@ -3,6 +3,7 @@ import type { LocationQuery } from 'vue-router'
 import {
   TRIP_FILTER_DATE_PRESETS,
   TRIP_STATUSES,
+  type Trip,
   type TripFilterDate,
   type TripFilterDatePreset,
   type TripFilterValues,
@@ -10,6 +11,7 @@ import {
   type TripStatus,
   type TripWhen,
 } from '@/types/trips'
+import { tripDatesText } from '@/utils/tripDisplay'
 
 /**
  * Преобразования шаблона фильтра: значения ↔ параметры запроса ленты.
@@ -77,6 +79,35 @@ export function filterValuesKey(values: TripFilterValues): string {
 /** Есть ли в фильтре хоть одно условие (пустой фильтр показывает всё). */
 export function hasFilterValues(values: TripFilterValues): boolean {
   return filterValuesKey(values) !== filterValuesKey(emptyFilterValues())
+}
+
+/**
+ * Строка похода в предпросмотре редактора и в секции «по шаблону».
+ *
+ * Одна функция на два места: строка «даты · цель · организатор» должна
+ * читаться одинаково там, где человек только подбирает фильтр, и там, где
+ * он смотрит уведомление о нём. Разойдясь, они показали бы два разных
+ * описания одного похода.
+ */
+export function filterTripLine(trip: Trip): string {
+  const parts = [tripDatesText(trip), trip.goalObject?.name ?? 'Без цели']
+  if (trip.organizerName) parts.push(trip.organizerName)
+
+  return parts.filter(Boolean).join(' · ')
+}
+
+/**
+ * Вторая строка похода в узкой секции колонки: «даты · организатор».
+ *
+ * Там, где 352 px, одна строка «даты · цель · организатор» обрезается
+ * на середине названия цели, а цель — главное, по чему человек узнаёт
+ * поход. Поэтому в секции цель стоит своей строкой, а даты и автор — под
+ * ней мелким текстом.
+ */
+export function filterTripMeta(trip: Trip): string {
+  return [tripDatesText(trip), trip.organizerName ?? '']
+    .filter(Boolean)
+    .join(' · ')
 }
 
 /** Шаблон → параметры запроса ленты. */

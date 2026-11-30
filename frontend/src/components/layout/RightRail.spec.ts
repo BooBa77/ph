@@ -5,21 +5,54 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RightRail from '@/components/layout/RightRail.vue'
 import type { AppNotification, NotificationSectionDto } from '@/types/notifications'
+import type { Trip, TripFilterValues } from '@/types/trips'
 
-const { listNotifications, readAllNotifications, subscribeConversationEvents } =
-  vi.hoisted(() => ({
-    listNotifications: vi.fn(),
-    readAllNotifications: vi.fn(),
-    subscribeConversationEvents: vi.fn(),
-  }))
+const {
+  listNotifications,
+  readAllNotifications,
+  subscribeConversationEvents,
+  subscribeAnnouncesEvents,
+  listTrips,
+  listTripFilters,
+  getTripFilterState,
+} = vi.hoisted(() => ({
+  listNotifications: vi.fn(),
+  readAllNotifications: vi.fn(),
+  subscribeConversationEvents: vi.fn(),
+  subscribeAnnouncesEvents: vi.fn(),
+  listTrips: vi.fn(),
+  listTripFilters: vi.fn(),
+  getTripFilterState: vi.fn(),
+}))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  // Секция «по шаблону» импортирует RouterLink напрямую: в моке он должен
+  // быть (то же у `NotificationCard.spec.ts`).
+  RouterLink: {
+    name: 'RouterLink',
+    props: ['to'],
+    template: '<a><slot /></a>',
+  },
+}))
 vi.mock('@/api/notifications', () => ({
   listNotifications,
   readAllNotifications,
   closeNotification: vi.fn(),
 }))
-vi.mock('@/api/events', () => ({ subscribeConversationEvents }))
+vi.mock('@/api/events', () => ({
+  subscribeConversationEvents,
+  subscribeAnnouncesEvents,
+}))
+vi.mock('@/api/trips', () => ({ listTrips }))
+vi.mock('@/api/tripFilters', () => ({
+  listTripFilters,
+  getTripFilterState,
+  saveTripFilterState: vi.fn(),
+  createTripFilter: vi.fn(),
+  updateTripFilter: vi.fn(),
+  removeTripFilter: vi.fn(),
+}))
 vi.mock('@/api/conversations', () => ({ sendConversationMessage: vi.fn() }))
 vi.mock('@/api/finance', () => ({ confirmTripCompensation: vi.fn() }))
 
@@ -86,6 +119,47 @@ function answer(sections: NotificationSectionDto[], personalList: AppNotificatio
 
 let wrapper: VueWrapper | null = null
 
+/** Поход для секции «по шаблону»: колонке нужны только даты, цель и автор. */
+const WATCH_TRIP: Trip = {
+  id: '7',
+  organizerUserId: 'u-1',
+  organizerName: 'Сергей',
+  goalObjectId: '10',
+  goalObject: { id: '10', name: 'Витязь', type: 'скальник', url: null },
+  announcement: '',
+  routeText: '',
+  requirementsText: null,
+  hasGuitar: false,
+  visibility: 'public',
+  isRecruitmentClosed: false,
+  activityTypeIds: [],
+  status: 'decided',
+  startsAt: '2027-05-05T00:00:00.000Z',
+  endsAt: null,
+  dateVariants: [],
+  isCommercial: false,
+  isOfficial: false,
+  openParticipation: true,
+  priceRub: null,
+  priceNote: null,
+  cancelledAt: null,
+  createdAt: '2026-10-14T10:00:00.000Z',
+  updatedAt: '2026-10-14T10:00:00.000Z',
+}
+
+const WEEKEND: TripFilterValues = {
+  isCommercial: null,
+  isOfficial: null,
+  openParticipation: null,
+  hasOvernight: null,
+  activityTypeIds: [],
+  goalObjectIds: [],
+  statuses: [],
+  dates: [{ kind: 'weekend' }],
+  interestingUserIds: [],
+  excludedUserIds: [],
+}
+
 async function mountRail() {
   wrapper = mount(RightRail)
   await flushPromises()
@@ -99,6 +173,30 @@ beforeEach(() => {
   // менял бы поведение следующим.
   window.localStorage.clear()
   subscribeConversationEvents.mockReturnValue(() => undefined)
+  subscribeAnnouncesEvents.mockReturnValue(() => undefined)
+  // Секции «по шаблону» (30.11.2026): без флагов их нет, но стор всё равно
+  // спрашивает шаблоны и текущий фильтр — отвечаем пустым.
+  listTripFilters.mockResolvedValue([])
+  getTripFilterState.mockResolvedValue({
+    values: {
+      isCommercial: null,
+      isOfficial: null,
+      openParticipation: null,
+      hasOvernight: null,
+      activityTypeIds: [],
+      goalObjectIds: [],
+      statuses: [],
+      dates: [],
+      interestingUserIds: [],
+      excludedUserIds: [],
+    },
+    baseFilterId: null,
+    notify: false,
+    interestingUsers: [],
+    excludedUsers: [],
+    updatedAt: '2026-11-30T10:00:00.000Z',
+  })
+  listTrips.mockResolvedValue({ trips: [], total: 0 })
   readAllNotifications.mockResolvedValue({ closed: 1, left: 1 })
   answer([section('193', [card()])], [personal])
 })
@@ -137,8 +235,77 @@ describe('RightRail — секции по походам', () => {
    * Пустая секция не рисуется (§1.1): карточка есть только там, где есть
    * событие, и секция без событий не появляется вовсе.
    */
-  it('секцию без уведомлений не показывает', async () => {
-    answer([section('193', [card()])], [])
+  /**
+   * Секции «по шаблону» (30.11.2026): между походами и «Сообщениями»,
+   * со своим счётчиком и строками походов. Карточек у них нет.
+   */
+  it('рисует секцию «по шаблону» между походами и «Сообщениями»', async () => {
+    listTripFilters.mockResolvedValue([
+      {
+        id: 'f-1',
+        name: 'Следующие выходные',
+        values: WEEKEND,
+        notify: true,
+        interestingUsers: [],
+        excludedUsers: [],
+        createdAt: '2026-11-28T10:00:00.000Z',
+        updatedAt: '2026-11-28T10:00:00.000Z',
+      },
+    ])
+    getTripFilterState.mockResolvedValue({
+      values: WEEKEND,
+      baseFilterId: 'f-1',
+      notify: false,
+      interestingUsers: [],
+      excludedUsers: [],
+      updatedAt: '2026-11-30T10:00:00.000Z',
+    })
+    listTrips.mockResolvedValue({ trips: [WATCH_TRIP], total: 6 })
+
+    const rail = await mountRail()
+
+    expect(
+      rail.findAll('[data-test^="rail-section-"]').map((item) => item.attributes('data-test')),
+    ).toEqual([
+      'rail-section-trip-193',
+      'rail-section-watch-f-1',
+      'rail-section-personal',
+    ])
+    expect(rail.get('[data-test="rail-toggle-watch-f-1"]').text()).toContain(
+      'Фильтр: Следующие выходные',
+    )
+    expect(rail.get('[data-test="rail-count-watch-f-1"]').text()).toBe('6')
+    expect(rail.get('[data-test="rail-watch-trip"]').text()).toContain('Витязь')
+  })
+
+  /**
+   * Свёрнутость секции «по шаблону» — свой ключ в `localStorage`,
+   * а не общий с походами.
+   */
+  it('секция «по шаблону» сворачивается и помнит это', async () => {
+    listTripFilters.mockResolvedValue([
+      {
+        id: 'f-1',
+        name: 'Следующие выходные',
+        values: WEEKEND,
+        notify: true,
+        interestingUsers: [],
+        excludedUsers: [],
+        createdAt: '2026-11-28T10:00:00.000Z',
+        updatedAt: '2026-11-28T10:00:00.000Z',
+      },
+    ])
+    listTrips.mockResolvedValue({ trips: [WATCH_TRIP], total: 6 })
+
+    const rail = await mountRail()
+
+    await rail.get('[data-test="rail-toggle-watch-f-1"]').trigger('click')
+
+    expect(rail.find('[data-test="rail-watch-trip"]').exists()).toBe(false)
+    expect(window.localStorage.getItem('ph.notifications.watch.f-1.open')).toBe('0')
+  })
+
+  it('секцию без уведомлений не показывает', async () => {    answer([section('193', [card()])], [])
 
     const rail = await mountRail()
 

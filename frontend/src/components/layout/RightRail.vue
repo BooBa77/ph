@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onUnmounted, reactive, ref } from 'vue'
 
+import FilterWatchSection from '@/components/notifications/FilterWatchSection.vue'
 import NotificationSection from '@/components/notifications/NotificationSection.vue'
+import { useFilterWatchStore } from '@/stores/filterWatch'
 import { useNotificationsStore } from '@/stores/notifications'
 import {
   PERSONAL_SECTION_KEY,
@@ -43,6 +45,16 @@ import {
  * на двоих.
  */
 const notifications = useNotificationsStore()
+
+/**
+ * Секции «походы по шаблону» (30.11.2026) — свой стор и своя живость.
+ *
+ * Они не уведомления: у них нет карточек и архива, только счётчик и первые
+ * пять строк. Держим их между походами и «Сообщениями»: сначала то, где
+ * от тебя что-то нужно, потом «что нашлось по моему фильтру», последними —
+ * личные диалоги (решение 26.11.2026 «Сообщения последними»).
+ */
+const filterWatch = useFilterWatchStore()
 
 /** Раскрытая карточка — одна на всю панель. */
 const expandedId = ref<string | null>(null)
@@ -91,9 +103,11 @@ function expand(id: string): void {
  * отписку; пока жив второй потребитель, панель продолжает обновляться.
  */
 const release = notifications.hold()
+const releaseWatch = filterWatch.hold()
 
 onUnmounted(() => {
   release()
+  releaseWatch()
 })
 </script>
 
@@ -142,6 +156,20 @@ onUnmounted(() => {
           @toggle="toggleSection(tripSectionKey(section.tripId))"
           @expand="expand"
           @read-all="readAll(section.tripId)"
+        />
+
+        <!--
+          «Походы по шаблону» (30.11.2026): своя карточка, счётчик и строки.
+          Уведомления о походах идут выше — они про то, где нужен человек;
+          «Сообщения» остаются последними.
+        -->
+        <FilterWatchSection
+          v-for="section in filterWatch.sections"
+          :key="section.key"
+          :section="section"
+          :open="isOpen(section.key)"
+          test-prefix="rail"
+          @toggle="toggleSection(section.key)"
         />
 
         <NotificationSection

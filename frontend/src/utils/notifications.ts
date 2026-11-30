@@ -238,9 +238,10 @@ export function openAlmanacSection(tripId: string): void {
  * секции «Уведомления» больше нет, а старый ключ оставил бы панель
  * свёрнутой без всякой причины.
  *
- * Ключ секции в панели — либо `trip-<id>`, либо `personal`. Он же попадает
- * в `data-test` (`rail-toggle-trip-810`), поэтому хранилище и разметка
- * называют секцию одинаково.
+ * Ключ секции в панели — `trip-<id>`, `personal` или `watch-<id шаблона>`
+ * (секции «походы по шаблону», 30.11.2026). Он же попадает в `data-test`
+ * (`rail-toggle-trip-810`), поэтому хранилище и разметка называют секцию
+ * одинаково.
  */
 export const PERSONAL_SECTION_KEY = 'personal'
 
@@ -249,9 +250,23 @@ export function tripSectionKey(tripId: string): string {
   return `trip-${tripId}`
 }
 
+/**
+ * Ключ секции «походы по шаблону» (30.11.2026): `watch-<id шаблона>`
+ * или `watch-draft` для фильтра, собранного без шаблона.
+ */
+export function watchSectionKey(filterId: string | null): string {
+  return `watch-${filterId ?? 'draft'}`
+}
+
 function sectionStorageKey(sectionKey: string): string {
   if (sectionKey === PERSONAL_SECTION_KEY) {
     return 'ph.notifications.section.personal.open'
+  }
+
+  // Секция «по шаблону» помнит свою свёрнутость отдельно от походов:
+  // это разные вещи, и общий ключ связал бы их зря.
+  if (sectionKey.startsWith('watch-')) {
+    return `ph.notifications.watch.${sectionKey.slice('watch-'.length)}.open`
   }
 
   return `ph.notifications.trip.${sectionKey.slice('trip-'.length)}.open`

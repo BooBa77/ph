@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 
 import { subscribeAnnouncesEvents } from '@/api/events'
 import TripCard from '@/components/trips/TripCard.vue'
@@ -82,6 +82,42 @@ function onAppliedChange(): void {
 }
 
 /**
+ * Подпись адреса: ключи по алфавиту, значения внутри ключа — тоже.
+ *
+ * Порядок значений в адресе не значит ничего («ИЛИ»), поэтому
+ * `?filter=1` и `?filter=1&when=weekend` сравниваются по составу,
+ * а не по строке.
+ */
+function querySignature(query: LocationQuery): string {
+  return JSON.stringify(
+    Object.keys(query)
+      .sort()
+      .map((key) => {
+        const raw = query[key]
+        const items =
+          raw === undefined || raw === null
+            ? []
+            : (Array.isArray(raw) ? raw : [raw]).map((item) => String(item))
+
+        return [key, [...items].sort()]
+      }),
+  )
+}
+
+/**
+ * Адрес уже описывает применённый фильтр?
+ *
+ * Нужно, чтобы не применить фильтр второй раз по собственному `replace`
+ * после «Применить»: он тоже меняет `route.query`.
+ */
+function matchesApplied(query: LocationQuery): boolean {
+  return (
+    querySignature(query) ===
+    querySignature(queryFromValues(store.appliedValues, store.appliedBaseId))
+  )
+}
+
+/**
  * Живая лента (30.11.2026).
  *
  * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
@@ -114,6 +150,24 @@ onMounted(async () => {
     [() => store.appliedValues, () => store.appliedBaseId],
     onAppliedChange,
     { deep: true },
+  )
+
+  /**
+   * Кнопка «Открыть список походов» в правой колонке ведёт на эту же
+   * страницу с другим `?filter=` — а компонент при смене одного лишь
+   * query **не пересоздаётся**, и `onMounted` второй раз не позовут.
+   * Поэтому адрес слушаем и после входа: если он говорит о другом
+   * фильтре, применяем его. Свой `replace` после «Применить» узнаём
+   * по подписи и пропускаем.
+   */
+  watch(
+    () => route.query,
+    () => {
+      if (!ready.value) return
+      if (matchesApplied(route.query)) return
+
+      restoreFromUrl()
+    },
   )
 })
 

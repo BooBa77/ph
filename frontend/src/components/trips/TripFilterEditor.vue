@@ -17,8 +17,8 @@ import {
   type TripStatus,
   type TripTypeOption,
 } from '@/types/trips'
-import { tripDatesText, tripStateLabel } from '@/utils/tripDisplay'
-import { valuesToTripQuery } from '@/utils/tripFilter'
+import { tripStateLabel } from '@/utils/tripDisplay'
+import { filterTripLine, valuesToTripQuery } from '@/utils/tripFilter'
 
 /**
  * Фильтр «Анонсов», раскрытый на месте ленты (29.11.2026, доработка 30.11.2026).
@@ -263,13 +263,6 @@ async function loadPreview(): Promise<void> {
   }
 }
 
-function previewLine(trip: Trip): string {
-  const parts = [tripDatesText(trip), trip.goalObject?.name ?? 'Без цели']
-  if (trip.organizerName) parts.push(trip.organizerName)
-
-  return parts.filter(Boolean).join(' · ')
-}
-
 function previewTitle(trip: Trip): string {
   const parts = [tripStateLabel(trip)]
   const typeLabels = trip.activityTypeIds
@@ -437,7 +430,7 @@ onBeforeUnmount(() => {
             class="block truncate text-sm text-primary underline-offset-2 hover:underline"
             data-test="filter-preview-row"
           >
-            {{ previewLine(trip) }}
+            {{ filterTripLine(trip) }}
           </RouterLink>
         </li>
       </ul>
@@ -740,7 +733,8 @@ onBeforeUnmount(() => {
         <span>
           Уведомлять о походах по этому фильтру
           <span class="block text-xs text-muted">
-            Появится позже: сейчас флаг только сохраняется в шаблоне.
+            В правой колонке появится, сколько походов подходит под фильтр,
+            и первые пять строк. Считается сразу, ещё до «Применить».
           </span>
         </span>
       </label>

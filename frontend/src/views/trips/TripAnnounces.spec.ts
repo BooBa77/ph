@@ -229,6 +229,38 @@ describe('TripAnnounces', () => {
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
   })
 
+  /**
+   * «Открыть список походов» из правой колонки (30.11.2026) ведёт на эту же
+   * страницу с другим `?filter=`. Vue при смене одного лишь query компонент
+   * не пересоздаёт, поэтому адрес слушаем и после входа: иначе кнопка
+   * меняла бы адрес, а лента оставалась прежней.
+   */
+  it('смена ?filter= на уже открытой странице применяет шаблон', async () => {
+    const all: TripFilter = {
+      ...TEMPLATE,
+      id: 'f-2',
+      name: 'Все походы',
+      values: { ...TEMPLATE.values, dates: [] },
+      notify: true,
+    }
+    mocks.listTripFilters.mockResolvedValue([TEMPLATE, all])
+
+    const { router, pinia } = await open()
+    const store = useTripFilterStore(pinia)
+
+    expect(store.appliedBaseId).toBe(TEMPLATE.id)
+
+    await router.push({ path: '/trips/announces', query: { filter: all.id } })
+    await settle()
+    await settle()
+
+    expect(store.appliedBaseId).toBe(all.id)
+    expect(store.appliedValues.dates).toEqual([])
+    // Лента перечитана уже без дат: «все анонсы» этого шаблона.
+    expect(lastQuery()).toMatchObject({ mine: false, offset: 0 })
+    expect(lastQuery().when).toBeUndefined()
+  })
+
   it('редактор заменяет ленту, а «Применить» возвращает плашки', async () => {
     const { wrapper, pinia, router } = await open()
     const store = useTripFilterStore(pinia)
