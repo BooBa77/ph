@@ -3952,6 +3952,34 @@ describe('Походы (e2e)', () => {
       expect(both.total).toBe(0);
     });
 
+    it('игнорлист скрывает и «может быть», и «помогаю» (30.11.2026)', async () => {
+      /**
+       * Заказчик: «игнорируются походы со статусами участников блэклиста
+       * не только going, но и maybe, helping». Проверяем оба статуса:
+       * поход остаётся скрытым, пока человек «может быть» или «помогает».
+       */
+      for (const status of ['maybe', 'helping'] as const) {
+        await request(app.getHttpServer())
+          .patch(`/api/trips/${dayTripId}/participants/me`)
+          .set('Authorization', `Bearer ${applicantToken}`)
+          .send({ status })
+          .expect(200);
+
+        const excluded = await filtered({
+          goalObjectIds: filterObjectId,
+          excludedUserIds: applicantId,
+        });
+        expect(excluded.trips.map((trip) => trip.id)).toEqual([nightTripId]);
+      }
+
+      // Вернуть «иду»: следующие проверки блока рассчитывают на прежний состав.
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${dayTripId}/participants/me`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+    });
+
     it('диапазон дат и прошедшие выходные', async () => {
       const range = await filtered({
         goalObjectIds: filterObjectId,

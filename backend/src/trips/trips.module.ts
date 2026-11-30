@@ -43,6 +43,7 @@ import { Vehicle } from './entities/vehicle.entity';
 import { TripsController } from './trips.controller';
 import { TripEventsController } from './trip-events.controller';
 import { TripContentInterceptor } from './trip-content.interceptor';
+import { AnnouncesEventsService } from './announces-events.service';
 import { TripEventsService } from './trip-events.service';
 import { TripsService } from './trips.service';
 import { TripMealsController } from './trip-meals.controller';
@@ -159,6 +160,8 @@ import { ObjectsService } from './objects.service';
     },
     TripsService,
     TripEventsService,
+    // Общий канал «лента „Анонсы“ изменилась» (30.11.2026).
+    AnnouncesEventsService,
     TripFinanceService,
     TripDiaryService,
     TripAlmanacService,

@@ -41,11 +41,12 @@ import {
  * - `baseFilter`/`draftBaseFilter` — шаблон-исходник из списка. Если
  *   шаблон удалили, ссылка обнуляется, а значения остаются.
  *
- * Имя на кнопке вычисляется: значения совпадают с шаблоном — его имя,
- * иначе «Новый фильтр». Правка применённого шаблона без сохранения даёт
- * на кнопке «Новый фильтр», но помнит исходник — поэтому «Сбросить
- * к шаблону» возвращает именно его значения, а переключение на другой
- * шаблон спрашивает, сохранить правку или сбросить.
+ * Имя на кнопке — **имя шаблона-исходника**, даже если значения изменены
+ * (заказчик, 30.11.2026: «Изменённый шаблон теперь не „Новый шаблон“, а
+ * по-прежнему „Следующие выходные“, но под капотом это текущий шаблон.
+ * Значит на кнопке выбора фильтра должно быть „Фильтр: Следующие
+ * выходные“»). «Новый фильтр» остаётся только у фильтра без шаблона.
+ * Создание нового шаблона — явное «Сохранить как», а не совпадение имени.
  */
 export const NEW_FILTER_NAME = 'Новый фильтр'
 
@@ -60,6 +61,13 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   /** Открыт ли список шаблонов на кнопке. */
   const menuOpen = ref(false)
 
+  /**
+   * Счётчик сигналов «лента могла измениться» (30.11.2026). Лента слушает
+   * SSE и увеличивает его; редактор по нему перечитывает предпросмотр,
+   * пока открыт. Значение — просто «было событие», данные не нужны.
+   */
+  const liveRevision = ref(0)
+
   // ── применённое: плашки, подпись кнопки и запись в БД ────────────────────
   const appliedValues = ref<TripFilterValues>(emptyFilterValues())
   const appliedBaseId = ref<string | null>(null)
@@ -68,7 +76,6 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   // ── черновик: то, что правится в раскрытом фильтре ──────────────────────
   const draftValues = ref<TripFilterValues>(emptyFilterValues())
   const draftBaseId = ref<string | null>(null)
-  const draftName = ref(NEW_FILTER_NAME)
   const draftNotify = ref(false)
 
   const people = ref<Record<string, TripFilterPerson>>({})
@@ -93,14 +100,13 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   )
 
   /**
-   * Подпись кнопки: имя сохранённого шаблона, а для любой правки —
-   * «Новый фильтр». Пустой фильтр без шаблона — «Все походы».
+   * Подпись кнопки: **имя шаблона-исходника**, даже если значения изменены.
+   * «Новый фильтр» — только у фильтра, собранного без шаблона; пустой —
+   * «Все походы».
    */
   const appliedName = computed(() => {
-    if (appliedMatchesBase.value) return baseFilter.value!.name
-    if (appliedBaseId.value === null && !hasFilterValues(appliedValues.value)) {
-      return 'Все походы'
-    }
+    if (baseFilter.value) return baseFilter.value.name
+    if (!hasFilterValues(appliedValues.value)) return 'Все походы'
     return NEW_FILTER_NAME
   })
 
@@ -152,6 +158,14 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   /** Люди из ответа о текущем фильтре: после перезагрузки чипсы с именами. */
   function rememberStatePeople(state: TripFilterState): void {
     rememberPeople([...state.interestingUsers, ...state.excludedUsers])
+  }
+
+  /**
+   * Сигнал «лента могла измениться» с SSE: страница перечитывает ленту,
+   * а открытый редактор — свой предпросмотр (30.11.2026).
+   */
+  function bumpLive(): void {
+    liveRevision.value += 1
   }
 
   async function load(force = false): Promise<void> {
@@ -262,16 +276,8 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
 
   /** Открыть редактор с текущими применёнными значениями. */
   function openCurrent(): void {
-    const base = baseFilter.value
-
     draftValues.value = cloneFilterValues(appliedValues.value)
     draftBaseId.value = appliedBaseId.value
-    /**
-     * Имя — только у совпадающего шаблона. Если человек уже правил
-     * значения, это «Новый фильтр»: иначе «Сохранить» молча перезаписало
-     * бы шаблон, с которого начали.
-     */
-    draftName.value = appliedMatchesBase.value ? base!.name : NEW_FILTER_NAME
     draftNotify.value = appliedNotify.value
     editorOpen.value = true
     menuOpen.value = false
@@ -282,7 +288,6 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   function openNew(): void {
     draftValues.value = emptyFilterValues()
     draftBaseId.value = null
-    draftName.value = NEW_FILTER_NAME
     draftNotify.value = false
     editorOpen.value = true
     menuOpen.value = false
@@ -307,11 +312,9 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
 
     if (base) {
       draftValues.value = cloneFilterValues(base.values)
-      draftName.value = base.name
       draftNotify.value = base.notify
     } else {
       draftValues.value = emptyFilterValues()
-      draftName.value = NEW_FILTER_NAME
       draftNotify.value = false
     }
 
@@ -375,39 +378,66 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
   }
 
   /**
-   * Сохранить черновик в шаблон.
+   * «Сохранить»: записать значения черновика в шаблон-исходник.
    *
-   * Имя — идентификатор: совпало с именем шаблона, из которого пришли
-   * значения, — перезаписываем его; другое имя — создаём новый. Так
-   * «сохранить в существующий или как новый» решается одним полем,
-   * без лишней кнопки. После сохранения фильтр применяется и сворачивается.
+   * Имя не спрашиваем и не меняем: новый шаблон создаётся явным
+   * «Сохранить как» (заказчик, 30.11.2026), а здесь человек сохраняет
+   * правку того, что открыто. Без шаблона сохранять некуда — редактор
+   * открывает «Сохранить как».
    */
   async function save(): Promise<boolean> {
-    const trimmed = draftName.value.trim()
+    const base = draftBaseFilter.value
 
-    if (trimmed.length === 0 || trimmed === NEW_FILTER_NAME) {
-      error.value = 'Назови шаблон'
+    if (!base) {
+      error.value = 'У фильтра нет шаблона — сохрани как новый'
       return false
     }
-
-    const base = draftBaseFilter.value
-    const overwrite = base !== null && base.name.toLowerCase() === trimmed.toLowerCase()
 
     saving.value = true
     error.value = null
 
     try {
-      const saved = overwrite
-        ? await updateTripFilter(base.id, {
-            name: trimmed,
-            values: draftValues.value,
-            notify: draftNotify.value,
-          })
-        : await createTripFilter({
-            name: trimmed,
-            values: draftValues.value,
-            notify: draftNotify.value,
-          })
+      const saved = await updateTripFilter(base.id, {
+        values: draftValues.value,
+        notify: draftNotify.value,
+      })
+
+      upsert(saved)
+      applyFilter(saved)
+      return true
+    } catch (problem) {
+      error.value =
+        problem instanceof Error ? problem.message : 'Не удалось сохранить фильтр'
+      return false
+    } finally {
+      saving.value = false
+    }
+  }
+
+  /**
+   * «Сохранить как»: новый шаблон с текущими значениями черновика.
+   *
+   * Заказчик (30.11.2026): «Нет кнопки „Сохранить как“. Как ты планируешь
+   * создавать новые шаблоны?» — явной кнопкой. Имя приходит из диалога,
+   * уникальность проверяет сервер (400 с русским текстом).
+   */
+  async function saveAs(rawName: string): Promise<boolean> {
+    const name = rawName.trim()
+
+    if (name.length === 0 || name === NEW_FILTER_NAME) {
+      error.value = 'Назови шаблон'
+      return false
+    }
+
+    saving.value = true
+    error.value = null
+
+    try {
+      const saved = await createTripFilter({
+        name,
+        values: draftValues.value,
+        notify: draftNotify.value,
+      })
 
       upsert(saved)
       applyFilter(saved)
@@ -430,13 +460,6 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
     error.value = null
 
     try {
-      /**
-       * Имя удаляемого шаблона запоминаем до удаления: после фильтрации
-       * списка `baseFilter` уже null, и сравнить имя было бы не с чем.
-       */
-      const removedName =
-        filters.value.find((filter) => filter.id === target)?.name ?? ''
-
       await removeTripFilter(target)
       filters.value = filters.value.filter((filter) => filter.id !== target)
 
@@ -444,10 +467,7 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
       // больше нет — на кнопке «Новый фильтр». Ссылку в БД снял
       // `ON DELETE SET NULL`; отдельный запрос не нужен.
       if (appliedBaseId.value === target) appliedBaseId.value = null
-      if (draftBaseId.value === target) {
-        draftBaseId.value = null
-        if (draftName.value === removedName) draftName.value = NEW_FILTER_NAME
-      }
+      if (draftBaseId.value === target) draftBaseId.value = null
       return true
     } catch (problem) {
       error.value =
@@ -465,6 +485,7 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
     error,
     editorOpen,
     menuOpen,
+    liveRevision,
     appliedValues,
     appliedBaseId,
     appliedNotify,
@@ -474,7 +495,6 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
     appliedDirty,
     draftValues,
     draftBaseId,
-    draftName,
     draftNotify,
     draftBaseFilter,
     draftDirty,
@@ -496,7 +516,9 @@ export const useTripFilterStore = defineStore('tripFilter', () => {
     applyDraft,
     saveToBase,
     save,
+    saveAs,
     remove,
+    bumpLive,
     rememberPeople,
   }
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { AnnouncesEventsService } from './announces-events.service';
 import { TripEventsService } from './trip-events.service';
 import type { TripEvent } from './trip-events.service';
 
@@ -14,7 +15,7 @@ import type { TripEvent } from './trip-events.service';
  */
 describe('TripEventsService', () => {
   it('отдаёт событие подписчику своего похода', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
 
     const subscription = service.stream('679').subscribe((event) => received.push(event));
@@ -28,7 +29,7 @@ describe('TripEventsService', () => {
   });
 
   it('не путает походы и виды изменений', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const first: TripEvent[] = [];
     const second: TripEvent[] = [];
 
@@ -46,7 +47,7 @@ describe('TripEventsService', () => {
   });
 
   it('раздаёт событие всем подписчикам одного похода', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const first: TripEvent[] = [];
     const second: TripEvent[] = [];
 
@@ -63,7 +64,7 @@ describe('TripEventsService', () => {
   });
 
   it('после отписки последнего подписчика событие никуда не идёт', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
 
     const subscription = service.stream('679').subscribe((event) => received.push(event));
@@ -75,7 +76,7 @@ describe('TripEventsService', () => {
   });
 
   it('событие «Питания» несёт свой scope', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
 
     const subscription = service.stream('679').subscribe((event) => received.push(event));
@@ -89,7 +90,7 @@ describe('TripEventsService', () => {
   });
 
   it('событие «Ночёвок» несёт свой scope (19.11.2026)', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
 
     const subscription = service.stream('679').subscribe((event) => received.push(event));
@@ -103,7 +104,7 @@ describe('TripEventsService', () => {
   });
 
   it('событие свойств похода идёт своим scope «trip» (19.11.2026)', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
 
     const subscription = service.stream('679').subscribe((event) => received.push(event));
@@ -117,8 +118,41 @@ describe('TripEventsService', () => {
   });
 
   it('событие без подписчиков не падает и канал не создаёт', () => {
-    const service = new TripEventsService();
+    const service = new TripEventsService(new AnnouncesEventsService());
 
     expect(() => service.emitGear('999', 'user-5')).not.toThrow();
+  });
+
+  it('правка похода и ночей сообщает ленте «Анонсы» (30.11.2026)', () => {
+    const announces = new AnnouncesEventsService();
+    const service = new TripEventsService(announces);
+    const feed: Array<{ kind: string; actorId: string }> = [];
+
+    const subscription = announces.stream().subscribe((event) => feed.push(event));
+
+    service.emitTrip('679', 'user-9');
+    service.emitRoute('679', 'user-9');
+
+    expect(feed).toHaveLength(2);
+    expect(feed[0]).toMatchObject({ kind: 'announces', actorId: 'user-9' });
+    expect(feed[1]).toMatchObject({ kind: 'announces', actorId: 'user-9' });
+
+    subscription.unsubscribe();
+  });
+
+  it('снаряжение и деньги ленту не перезапрашивают', () => {
+    const announces = new AnnouncesEventsService();
+    const service = new TripEventsService(announces);
+    const feed: unknown[] = [];
+
+    const subscription = announces.stream().subscribe((event) => feed.push(event));
+
+    service.emitGear('679', 'user-10');
+    service.emitMeals('679', 'user-10');
+    service.emitFinance('679', 'user-10');
+
+    expect(feed).toHaveLength(0);
+
+    subscription.unsubscribe();
   });
 });

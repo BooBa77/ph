@@ -2,12 +2,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  parseAnnouncesFrame,
   parseConversationFrame,
   parseSseFrame,
+  subscribeAnnouncesEvents,
   subscribeConversationEvents,
   subscribeTripEvents,
 } from '@/api/events'
-import type { ConversationEvent, TripEvent } from '@/api/events'
+import type { AnnouncesEvent, ConversationEvent, TripEvent } from '@/api/events'
 import { useAuthStore } from '@/stores/auth'
 
 /**
@@ -553,5 +555,106 @@ describe('subscribeConversationEvents', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+/**
+ * Лента «Анонсы» (30.11.2026): канал один на всех, кадр — только сигнал
+ * «перечитай свой запрос». Проверяем имя события, адрес и общее соединение.
+ */
+function announcesEvent(overrides: Partial<AnnouncesEvent> = {}): AnnouncesEvent {
+  return {
+    kind: 'announces',
+    actorId: 'user-1',
+    at: '2026-11-30T10:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function announcesFrame(payload: unknown, name = 'announces'): string {
+  return `event: ${name}\ndata: ${JSON.stringify(payload)}`
+}
+
+describe('parseAnnouncesFrame', () => {
+  it('читает сигнал ленты и не путает его с кадром похода', () => {
+    expect(parseAnnouncesFrame(announcesFrame(announcesEvent()))).toEqual(
+      announcesEvent(),
+    )
+    expect(parseAnnouncesFrame(frame(event()))).toBeNull()
+    expect(parseAnnouncesFrame(announcesFrame(announcesEvent(), 'trip'))).toBeNull()
+  })
+
+  it('неполный или битый кадр не перезапрашивает ленту', () => {
+    expect(
+      parseAnnouncesFrame(announcesFrame({ kind: 'announces', at: 't' })),
+    ).toBeNull()
+    expect(parseAnnouncesFrame('event: announces\ndata: {битый')).toBeNull()
+  })
+})
+
+describe('subscribeAnnouncesEvents', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('идёт на общий поток ленты и отдаёт сигнал', async () => {
+    useAuthStore().accessToken = 'token-123'
+
+    const urls: string[] = []
+    const calls: RequestInit[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        urls.push(String(input))
+        calls.push(init)
+
+        return streamResponse([`${announcesFrame(announcesEvent())}\n\n`])
+      }),
+    )
+
+    const received: AnnouncesEvent[] = []
+    const stop = subscribeAnnouncesEvents((incoming) => received.push(incoming))
+
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]).toEqual(announcesEvent())
+    expect(urls[0]).toBe('/api/trips/announces/events')
+
+    const headers = new Headers(calls[0]!.headers)
+    expect(headers.get('Accept')).toBe('text/event-stream')
+    expect(headers.get('Authorization')).toBe('Bearer token-123')
+
+    stop()
+  })
+
+  it('делит одно соединение и закрывает его последним подписчиком', async () => {
+    const fetchMock = vi.fn(async () =>
+      streamResponse([`${announcesFrame(announcesEvent())}\n\n`]),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first: AnnouncesEvent[] = []
+    const second: AnnouncesEvent[] = []
+
+    const stopFirst = subscribeAnnouncesEvents((incoming) => first.push(incoming))
+    const stopSecond = subscribeAnnouncesEvents((incoming) => second.push(incoming))
+
+    await vi.waitFor(() => expect(first).toHaveLength(1))
+    expect(second).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    stopFirst()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    stopSecond()
+
+    // Последний ушёл — поток снят с учёта: новый подписчик открывает заново.
+    const stopAgain = subscribeAnnouncesEvents(() => {})
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    stopAgain()
   })
 })

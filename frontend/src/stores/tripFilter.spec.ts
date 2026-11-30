@@ -128,8 +128,11 @@ describe('stores/tripFilter', () => {
 
     expect(store.editorOpen).toBe(false)
     expect(store.appliedValues.statuses).toEqual(['decided'])
-    // Изменённый шаблон — уже не он, а новый фильтр.
-    expect(store.appliedName).toBe(NEW_FILTER_NAME)
+    // По замечанию 30.11.2026 изменённый шаблон — всё ещё «Следующие
+    // выходные»: это текущий фильтр со ссылкой на исходник, а не новый
+    // безымянный фильтр. «Новый фильтр» остаётся только без шаблона.
+    expect(store.appliedName).toBe('Следующие выходные')
+    expect(store.appliedMatchesBase).toBe(false)
   })
 
   it('«Применить» записывает текущий фильтр в БД', async () => {
@@ -162,19 +165,17 @@ describe('stores/tripFilter', () => {
     expect(mocks.saveTripFilterState).not.toHaveBeenCalled()
   })
 
-  it('«Сбросить к шаблону» возвращает значения исходника и его имя', async () => {
+  it('«Сбросить» возвращает значения исходника', async () => {
     const store = useTripFilterStore()
     await store.load()
     store.openCurrent()
     store.draftValues.statuses = ['decided']
     store.draftValues.dates = []
-    store.draftName = 'Мой фильтр'
 
     store.resetDraft()
 
     expect(store.draftValues.statuses).toEqual([])
     expect(store.draftValues.dates).toEqual([{ kind: 'weekend' }])
-    expect(store.draftName).toBe('Следующие выходные')
     expect(store.draftDirty).toBe(false)
   })
 
@@ -186,10 +187,9 @@ describe('stores/tripFilter', () => {
     store.resetDraft()
 
     expect(store.draftValues.statuses).toEqual([])
-    expect(store.draftName).toBe(NEW_FILTER_NAME)
   })
 
-  it('сохранение с именем шаблона перезаписывает его', async () => {
+  it('«Сохранить» пишет значения в шаблон, не создавая новый', async () => {
     const saved = filter({ values: { ...filter().values, statuses: ['decided'] } })
     mocks.updateTripFilter.mockResolvedValue(saved)
 
@@ -199,27 +199,31 @@ describe('stores/tripFilter', () => {
     store.draftValues.statuses = ['decided']
 
     expect(await store.save()).toBe(true)
-    expect(mocks.updateTripFilter).toHaveBeenCalledWith(
-      'f-1',
-      expect.objectContaining({ name: 'Следующие выходные' }),
-    )
+    expect(mocks.updateTripFilter).toHaveBeenCalledWith('f-1', {
+      values: expect.objectContaining({ statuses: ['decided'] }),
+      notify: false,
+    })
+    expect(mocks.updateTripFilter.mock.calls[0]![1]).not.toHaveProperty('name')
+    expect(mocks.createTripFilter).not.toHaveBeenCalled()
     expect(store.appliedName).toBe('Следующие выходные')
     expect(store.filters[0]?.values.statuses).toEqual(['decided'])
   })
 
-  it('сохранение под другим именем создаёт новый фильтр', async () => {
+  it('«Сохранить как» создаёт новый шаблон с явным именем', async () => {
     const created = filter({ id: 'f-2', name: 'Летние выходные' })
     mocks.createTripFilter.mockResolvedValue(created)
 
     const store = useTripFilterStore()
     await store.load()
     store.openCurrent()
-    store.draftName = 'Летние выходные'
+    store.draftValues.statuses = ['decided']
 
-    expect(await store.save()).toBe(true)
-    expect(mocks.createTripFilter).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Летние выходные' }),
-    )
+    expect(await store.saveAs('  Летние выходные  ')).toBe(true)
+    expect(mocks.createTripFilter).toHaveBeenCalledWith({
+      name: 'Летние выходные',
+      values: expect.objectContaining({ statuses: ['decided'] }),
+      notify: false,
+    })
     expect(store.appliedName).toBe('Летние выходные')
     expect(store.filters.map((item) => item.name)).toEqual([
       'Следующие выходные',
@@ -227,11 +231,14 @@ describe('stores/tripFilter', () => {
     ])
   })
 
-  it('сохранить безымянный фильтр нельзя — просим имя', async () => {
+  it('без шаблона «Сохранить» просит имя, а «Сохранить как» пустое имя не берёт', async () => {
     const store = useTripFilterStore()
     store.openNew()
 
     expect(await store.save()).toBe(false)
+    expect(store.error).toContain('шаблон')
+
+    expect(await store.saveAs('   ')).toBe(false)
     expect(store.error).toContain('Назови')
     expect(mocks.createTripFilter).not.toHaveBeenCalled()
   })
@@ -250,7 +257,6 @@ describe('stores/tripFilter', () => {
     expect(store.appliedValues.dates).toEqual([{ kind: 'weekend' }])
     expect(store.appliedName).toBe(NEW_FILTER_NAME)
     expect(store.draftBaseId).toBeNull()
-    expect(store.draftName).toBe(NEW_FILTER_NAME)
   })
 
   it('переключение знает, что правка не сохранена', async () => {
@@ -300,9 +306,8 @@ describe('stores/tripFilter', () => {
     const store = useTripFilterStore()
     await store.load()
     store.openNew()
-    store.draftName = 'Следующие выходные'
 
-    expect(await store.save()).toBe(false)
+    expect(await store.saveAs('Следующие выходные')).toBe(false)
     expect(store.error).toContain('уже есть')
   })
 })

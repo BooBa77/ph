@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { subscribeAnnouncesEvents } from '@/api/events'
 import TripCard from '@/components/trips/TripCard.vue'
 import TripFilterEditor from '@/components/trips/TripFilterEditor.vue'
 import { useTripList } from '@/composables/useTripList'
@@ -80,17 +81,49 @@ function onAppliedChange(): void {
   void load()
 }
 
+/**
+ * Живая лента (30.11.2026).
+ *
+ * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
+ * SSE, а фильтр должен реагировать онлайн — даже в режиме редактирования».
+ * Кадр — только сигнал: перечитываем ленту своим запросом. Пауза 400 мс
+ * склеивает серию правок (правка похода шлёт и `trip`, и `route`),
+ * чтобы не дёргать сервер дважды.
+ */
+let liveTimer: ReturnType<typeof setTimeout> | null = null
+let stopLive: (() => void) | null = null
+
+function onAnnouncesEvent(): void {
+  store.bumpLive()
+
+  if (liveTimer) clearTimeout(liveTimer)
+  liveTimer = setTimeout(() => {
+    liveTimer = null
+    void load()
+  }, 400)
+}
+
 onMounted(async () => {
   await store.load()
   restoreFromUrl()
   await load()
 
   ready.value = true
+  stopLive = subscribeAnnouncesEvents(onAnnouncesEvent)
   watch(
     [() => store.appliedValues, () => store.appliedBaseId],
     onAppliedChange,
     { deep: true },
   )
+})
+
+onBeforeUnmount(() => {
+  stopLive?.()
+  stopLive = null
+  if (liveTimer) {
+    clearTimeout(liveTimer)
+    liveTimer = null
+  }
 })
 </script>
 

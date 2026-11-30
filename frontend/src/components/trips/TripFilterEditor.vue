@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { listObjectsByIds } from '@/api/objects'
 import { listTripTypes, listTrips } from '@/api/trips'
 import PersonPicker from '@/components/trips/PersonPicker.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
-import { useTripFilterStore } from '@/stores/tripFilter'
+import { NEW_FILTER_NAME, useTripFilterStore } from '@/stores/tripFilter'
 import {
   TRIP_FILTER_DATE_PRESETS,
   TRIP_STATUSES,
@@ -70,6 +70,11 @@ const rangeFrom = ref('')
 const rangeTo = ref('')
 const rangeError = ref('')
 
+/** Модалка «Сохранить как»: имя нового шаблона. */
+const saveAsOpen = ref(false)
+const saveAsName = ref('')
+const saveAsInput = ref<HTMLInputElement | null>(null)
+
 const deleteConfirm = ref(false)
 
 const previewTrips = ref<Trip[]>([])
@@ -90,18 +95,16 @@ const dateChips = computed(() =>
   ),
 )
 
-/** Есть ли что возвращать: правка значений или имени относительно шаблона. */
+/** Имя шаблона-исходника — в шапке редактора, чтобы было видно, что правим. */
+const baseName = computed(() => store.draftBaseFilter?.name ?? NEW_FILTER_NAME)
+
+/** Есть ли что возвращать к шаблону: значения отличаются от исходника. */
 const canReset = computed(() => {
   const base = store.draftBaseFilter
 
   if (!base) return store.hasDraftValues
-  return store.draftDirty || store.draftName !== base.name
+  return store.draftDirty
 })
-
-/** «Сбросить к шаблону» — когда исходник есть; иначе просто очистка. */
-const resetLabel = computed(() =>
-  store.draftBaseFilter ? 'Сбросить к шаблону' : 'Очистить',
-)
 
 /** Что показывает выбор булева свойства: «любое / да / нет». */
 function booleanValue(key: 'isCommercial' | 'isOfficial' | 'openParticipation' | 'hasOvernight'): string {
@@ -289,14 +292,43 @@ function onApply(): void {
 function onClose(): void {
   message.value = null
   closeRange()
+  closeSaveAs()
   store.closeEditor()
 }
 
+/** «Сохранить»: пишет в шаблон-исходник; без шаблона предлагает имя. */
 async function onSave(): Promise<void> {
   message.value = null
+
+  if (!store.draftBaseId) {
+    openSaveAs()
+    return
+  }
+
   const saved = await store.save()
 
   if (saved) message.value = 'Фильтр сохранён'
+}
+
+/** «Сохранить как»: новый шаблон с текущими значениями (30.11.2026). */
+function openSaveAs(): void {
+  store.error = null
+  saveAsName.value = ''
+  saveAsOpen.value = true
+  void nextTick(() => saveAsInput.value?.focus())
+}
+
+function closeSaveAs(): void {
+  saveAsOpen.value = false
+}
+
+async function confirmSaveAs(): Promise<void> {
+  message.value = null
+  const saved = await store.saveAs(saveAsName.value)
+
+  if (saved) {
+    saveAsOpen.value = false
+  }
 }
 
 async function confirmDelete(): Promise<void> {
@@ -310,7 +342,10 @@ async function confirmDelete(): Promise<void> {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && rangeOpen.value) closeRange()
+  if (event.key !== 'Escape') return
+
+  if (saveAsOpen.value) closeSaveAs()
+  else if (rangeOpen.value) closeRange()
 }
 
 watch(
@@ -318,6 +353,7 @@ watch(
   (open) => {
     if (!open) {
       closeRange()
+      closeSaveAs()
       return
     }
 
@@ -329,10 +365,16 @@ watch(
   { immediate: true },
 )
 
-watch(rangeOpen, (open) => {
-  if (open) document.addEventListener('keydown', onKeydown)
-  else document.removeEventListener('keydown', onKeydown)
-})
+/**
+ * Живой предпросмотр по SSE ленты (30.11.2026): пока редактор открыт,
+ * правка чужого похода в другой вкладке должна обновить «Найдено: N».
+ */
+watch(
+  () => store.liveRevision,
+  () => {
+    if (store.editorOpen) schedulePreview()
+  },
+)
 
 watch(
   () => store.currentKey,
@@ -347,6 +389,10 @@ watch(
   () => void resolveGoals(),
 )
 
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown)
+})
+
 onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
   document.removeEventListener('keydown', onKeydown)
@@ -354,9 +400,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="flex flex-col gap-4" data-test="filter-editor">
-    <header class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-lg font-medium text-text">Фильтр</h2>
+  <!-- Серая карточка: видно, что на странице открыто редактирование шаблона. -->
+  <section
+    class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4"
+    data-test="filter-editor"
+  >
+    <header class="flex flex-wrap items-start justify-between gap-2">
+      <div class="flex flex-col gap-1">
+        <h2 class="text-lg font-medium text-text">Фильтр</h2>
+        <p class="text-sm text-muted" data-test="filter-template-name">
+          Шаблон: {{ baseName }}
+        </p>
+      </div>
       <button
         type="button"
         class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1 text-sm text-text transition-colors hover:border-primary"
@@ -366,18 +421,6 @@ onBeforeUnmount(() => {
         Закрыть
       </button>
     </header>
-
-    <label class="flex flex-col gap-1">
-      <span class="text-sm text-muted">Название фильтра</span>
-      <input
-        v-model="store.draftName"
-        type="text"
-        maxlength="60"
-        placeholder="Например, выходные без ночёвки"
-        class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors hover:border-primary focus:border-primary focus:outline-none"
-        data-test="filter-name"
-      />
-    </label>
 
     <!-- Живой предпросмотр: количество и строки «даты · цель · автор». -->
     <section class="flex flex-col gap-2 rounded-xl border border-border bg-field p-3">
@@ -779,7 +822,7 @@ onBeforeUnmount(() => {
         <span class="text-sm text-text">Удалить сохранённый фильтр?</span>
         <button
           type="button"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text"
+          class="cursor-pointer rounded-xl border border-red-300 bg-field px-3 py-2 text-sm text-red-600 transition-colors hover:border-red-500 disabled:opacity-60"
           :disabled="store.saving"
           data-test="filter-delete-confirm"
           @click="confirmDelete"
@@ -815,14 +858,15 @@ onBeforeUnmount(() => {
           Сохранить
         </button>
 
+        <!-- Явное создание нового шаблона (заказчик, 30.11.2026). -->
         <button
-          v-if="store.draftBaseId"
           type="button"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors hover:border-primary"
-          data-test="filter-delete"
-          @click="deleteConfirm = true"
+          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
+          :disabled="store.saving"
+          data-test="filter-save-as"
+          @click="openSaveAs"
         >
-          Удалить фильтр
+          Сохранить как
         </button>
 
         <button
@@ -832,9 +876,75 @@ onBeforeUnmount(() => {
           data-test="filter-reset"
           @click="store.resetDraft()"
         >
-          {{ resetLabel }}
+          Сбросить
+        </button>
+
+        <!-- Удаление — последним и красным; подтверждение ниже. -->
+        <button
+          v-if="store.draftBaseId && !deleteConfirm"
+          type="button"
+          class="ml-auto cursor-pointer rounded-xl border border-red-300 bg-field px-3 py-2 text-sm text-red-600 transition-colors hover:border-red-500"
+          data-test="filter-delete"
+          @click="deleteConfirm = true"
+        >
+          Удалить
         </button>
       </div>
     </footer>
+
+    <!-- «Сохранить как»: имя нового шаблона. -->
+    <div
+      v-if="saveAsOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      data-test="filter-save-as-modal"
+      @click.self="closeSaveAs"
+    >
+      <div
+        class="flex w-full max-w-sm flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-lg"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Сохранить фильтр как новый шаблон"
+      >
+        <h3 class="text-base font-medium text-text">Сохранить как новый шаблон</h3>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">Название</span>
+          <input
+            ref="saveAsInput"
+            v-model="saveAsName"
+            type="text"
+            maxlength="60"
+            placeholder="Например, выходные без ночёвки"
+            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors hover:border-primary focus:border-primary focus:outline-none"
+            data-test="filter-save-as-name"
+            @keydown.enter="confirmSaveAs"
+          />
+        </label>
+
+        <p v-if="store.error" class="text-sm text-red-600" data-test="filter-save-as-error">
+          {{ store.error }}
+        </p>
+
+        <div class="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text"
+            data-test="filter-save-as-cancel"
+            @click="closeSaveAs"
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-primary bg-primary px-4 py-2 text-sm text-white disabled:opacity-60"
+            :disabled="!saveAsName.trim() || store.saving"
+            data-test="filter-save-as-confirm"
+            @click="confirmSaveAs"
+          >
+            Сохранить
+          </button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>

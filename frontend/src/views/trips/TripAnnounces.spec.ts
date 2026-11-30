@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   createTripFilter: vi.fn(),
   updateTripFilter: vi.fn(),
   removeTripFilter: vi.fn(),
+  subscribeAnnouncesEvents: vi.fn(),
 }))
 
 vi.mock('@/api/trips', () => ({
@@ -36,6 +37,9 @@ vi.mock('@/api/trips', () => ({
   listTripTypes: mocks.listTripTypes,
 }))
 vi.mock('@/api/users', () => ({ searchUsers: mocks.searchUsers }))
+vi.mock('@/api/events', () => ({
+  subscribeAnnouncesEvents: mocks.subscribeAnnouncesEvents,
+}))
 vi.mock('@/api/tripFilters', () => ({
   listTripFilters: mocks.listTripFilters,
   getTripFilterState: mocks.getTripFilterState,
@@ -163,6 +167,8 @@ describe('TripAnnounces', () => {
     mocks.listTripFilters.mockReset()
     mocks.getTripFilterState.mockReset()
     mocks.saveTripFilterState.mockReset()
+    mocks.subscribeAnnouncesEvents.mockReset()
+    mocks.subscribeAnnouncesEvents.mockReturnValue(() => {})
 
     mocks.listTrips.mockResolvedValue(page([trip()]))
     mocks.listTripTypes.mockResolvedValue({ types: [], defaultTypeId: null })
@@ -365,5 +371,50 @@ describe('TripAnnounces', () => {
       to: '2027-07-08',
     })
     expect(wrapper.text()).toContain('2027-07-01 — 2027-07-08')
+  })
+
+  it('«Сохранить как» создаёт шаблон из редактора', async () => {
+    const created: TripFilter = { ...TEMPLATE, id: 'f-2', name: 'Мой шаблон' }
+    mocks.createTripFilter.mockResolvedValue(created)
+
+    const { wrapper, pinia } = await open()
+    const store = useTripFilterStore(pinia)
+
+    store.openCurrent()
+    await settle()
+
+    await wrapper.get('[data-test="filter-save-as"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test="filter-save-as-modal"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="filter-save-as-name"]').setValue('Мой шаблон')
+    await wrapper.get('[data-test="filter-save-as-confirm"]').trigger('click')
+    await settle()
+
+    expect(mocks.createTripFilter).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Мой шаблон' }),
+    )
+    expect(store.appliedName).toBe('Мой шаблон')
+    expect(wrapper.find('[data-test="filter-editor"]').exists()).toBe(false)
+  })
+
+  it('SSE ленты перечитывает походы, не ломая открытый редактор', async () => {
+    const { pinia } = await open()
+    const store = useTripFilterStore(pinia)
+    const handler = mocks.subscribeAnnouncesEvents.mock.calls[0]?.[0] as
+      | (() => void)
+      | undefined
+
+    expect(handler).toBeTypeOf('function')
+
+    const before = mocks.listTrips.mock.calls.length
+    const revision = store.liveRevision
+
+    handler!()
+    await vi.advanceTimersByTimeAsync(500)
+    await settle()
+
+    expect(store.liveRevision).toBe(revision + 1)
+    expect(mocks.listTrips.mock.calls.length).toBeGreaterThan(before)
   })
 })

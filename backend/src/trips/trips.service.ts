@@ -356,7 +356,7 @@ export class TripsService {
     this.assertPriceRules(isCommercial, dto.priceRub, dto.priceNote);
     this.assertDates(status, startsAt, endsAt);
 
-    return this.dataSource.transaction(async (manager) => {
+    const response = await this.dataSource.transaction(async (manager) => {
       const goal = await manager.findOne(GeoObject, {
         where: { id: String(dto.goalObjectId) },
       });
@@ -510,6 +510,15 @@ export class TripsService {
 
       return TripResponseDto.from(trip, dateVariants);
     });
+
+    /**
+     * Новый поход мог попасть в чью-то ленту «Анонсов» — сигнал всем
+     * подписчикам (30.11.2026). У нового похода ещё нет своих подписчиков,
+     * но `emitTrip` заодно шлёт в общий канал ленты.
+     */
+    this.events.emitTrip(String(response.id), organizerUserId);
+
+    return response;
   }
 
   /**
@@ -1805,6 +1814,12 @@ export class TripsService {
      * подходит по остальным свойствам. Организатор входит в исключения
      * отдельной веткой: автор, который «помогает, но не идёт», в составе
      * есть, а `status = 'going'` у него нет.
+     *
+     * С 30.11.2026 по замечанию заказчика скрываются походы, где человек
+     * из игнорлиста **не только идёт**, но и «может быть» (`maybe`) или
+     * «помогает» (`helping`): в ленте эти статусы для него такие же
+     * поводы не рассматривать поход. `invited` и `declined` не считаются:
+     * приглашение — не решение человека, отказ — наоборот, «меня там нет».
      */
     if (query.excludedUserIds?.length) {
       const params = { excludedUserIds: query.excludedUserIds };
@@ -1815,7 +1830,7 @@ export class TripsService {
              SELECT 1 FROM trip_participants person
               WHERE person.trip_id = trip.id
                 AND person.user_id IN (:...excludedUserIds)
-                AND person.status = 'going'
+                AND person.status IN ('going', 'maybe', 'helping')
            )`,
           params,
         );

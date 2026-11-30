@@ -4,9 +4,10 @@ import type { Request, Response } from 'express';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
+import { AnnouncesEventsService } from './announces-events.service';
 import { TripsService } from './trips.service';
 import { TripEventsService } from './trip-events.service';
-import { streamTripEvents } from './trip-events-stream';
+import { streamTripEvents, streamSse } from './trip-events-stream';
 
 /**
  * Поток изменений похода для всех, кому он виден (28.11.2026).
@@ -33,7 +34,40 @@ export class TripEventsController {
   constructor(
     private readonly trips: TripsService,
     private readonly events: TripEventsService,
+    private readonly announces: AnnouncesEventsService,
   ) {}
+
+  /**
+   * Поток «лента „Анонсы“ могла измениться» (SSE, 30.11.2026).
+   *
+   * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
+   * SSE, а фильтр должен реагировать онлайн — даже в режиме редактирования».
+   * Канал один на всех и не несёт данных: каждый подписчик перечитывает
+   * свой `GET /trips` со своим фильтром и своими правами.
+   *
+   * **Роут объявлен до `:id/events`.** Express берёт первый совпавший
+   * маршрут: иначе `GET /trips/announces/events` попал бы в `:id/events`
+   * с `ParseIntPipe` и ответил бы 400.
+   *
+   * Проверять нечего: это сигнал без данных, а аноним отсекает глобальный
+   * `JwtAuthGuard` до первого байта.
+   */
+  @Get('announces/events')
+  @ApiOperation({ summary: 'Поток изменений ленты «Анонсы» (SSE)' })
+  @ApiOkResponse({
+    description:
+      'text/event-stream: кадры `event: announces`, данные — JSON ' +
+      '{kind, actorId, at}',
+  })
+  streamAnnounces(@Req() request: Request, @Res() response: Response): void {
+    streamSse(
+      { stream: () => this.announces.stream() },
+      'announces',
+      'announces',
+      request,
+      response,
+    );
+  }
 
   @Get(':id/events')
   @ApiOperation({ summary: 'Поток изменений похода (SSE), виден и гостю' })

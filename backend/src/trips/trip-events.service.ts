@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
 
+import { AnnouncesEventsService } from './announces-events.service';
+
 /**
  * Что именно изменилось на вкладке.
  *
@@ -65,6 +67,8 @@ export interface TripEvent {
 @Injectable()
 export class TripEventsService {
   private readonly streams = new Map<string, Subject<TripEvent>>();
+
+  constructor(private readonly announces: AnnouncesEventsService) {}
 
   /** Поток событий одного похода. Отписка последнего закрывает канал. */
   stream(tripId: string): Observable<TripEvent> {
@@ -141,6 +145,13 @@ export class TripEventsService {
    */
   emitRoute(tripId: string, actorId: string): void {
     this.emit(tripId, 'route', actorId);
+    /**
+     * Ночи — свойство фильтра «Ночёвка»: поход с ночью и без неё попадает
+     * в разные подборки «Анонсов». Даты похода тоже приезжают сюда
+     * (`datesChanged`), а они фильтруются по «Датам». Поэтому лента
+     * перечитывается и на это событие (30.11.2026).
+     */
+    this.announces.emit(actorId);
   }
 
   /**
@@ -164,6 +175,14 @@ export class TripEventsService {
    */
   emitTrip(tripId: string, actorId: string): void {
     this.emit(tripId, 'trip', actorId);
+    /**
+     * Это же событие — сигнал ленте «Анонсов» (30.11.2026). Правка свойств,
+     * создание похода, смена состава, готовности и отмена уже зовут
+     * `emitTrip`; отдельный список «что влияет на фильтр» разъехался бы
+     * с формой правки на первом же новом поле. Пусть лучше лента лишний
+     * раз перечитает свой маленький `GET /trips`.
+     */
+    this.announces.emit(actorId);
   }
 
   private emit(tripId: string, scope: TripEventScope, actorId: string): void {

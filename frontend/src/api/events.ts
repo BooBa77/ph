@@ -51,6 +51,22 @@ export interface TripEvent {
 }
 
 /**
+ * Сигнал «лента „Анонсы“ могла измениться» (30.11.2026).
+ *
+ * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
+ * SSE, а фильтр должен реагировать онлайн — даже в режиме редактирования».
+ * Кадр без данных: каждый подписчик перечитывает свой `GET /trips`
+ * со своим фильтром и своими правами. id похода намеренно не едет: сигнал
+ * уходит всем, а поход может быть приватным, и его id рассказал бы
+ * постороннему о существовании похода.
+ */
+export interface AnnouncesEvent {
+  kind: 'announces'
+  actorId: string
+  at: string
+}
+
+/**
  * Что произошло в переписке: пришло сообщение, диалог прочитали,
  * сообщение переписали или удалили.
  *
@@ -199,6 +215,17 @@ export function parseConversationFrame(frame: string): ConversationEvent | null 
 }
 
 /**
+ * Разобрать один кадр потока ленты «Анонсы» (`event: announces`).
+ *
+ * Кадр — только сигнал: `kind` защищает от чужого имени события, а данные
+ * состоят из id похода, автора и времени. Ошибка в кадре не должна
+ * перезапрашивать ленту, поэтому разбор строгий.
+ */
+export function parseAnnouncesFrame(frame: string): AnnouncesEvent | null {
+  return parseFrame(frame, 'announces', isAnnouncesEvent)
+}
+
+/**
  * Известный ли это scope.
  *
  * `diary` добавлен 19.11.2026: тип его знал, а проверка нет — кадры дневника
@@ -261,6 +288,22 @@ function isConversationEvent(value: unknown): value is ConversationEvent {
   if (typeof event.messageId !== 'string') return false
 
   return event.kind !== 'message_updated' || typeof event.body === 'string'
+}
+
+/**
+ * Кадр ленты «Анонсы»: вид, автор и время. Строгая проверка — ленту
+ * перезапрашивает только осмысленный сигнал.
+ */
+function isAnnouncesEvent(value: unknown): value is AnnouncesEvent {
+  if (typeof value !== 'object' || value === null) return false
+
+  const event = value as Partial<AnnouncesEvent>
+
+  return (
+    event.kind === 'announces' &&
+    typeof event.actorId === 'string' &&
+    typeof event.at === 'string'
+  )
 }
 
 /**
@@ -555,6 +598,61 @@ export function subscribeConversationEvents(
     if (shared.listeners.size > 0) return
 
     if (conversationStream === shared) conversationStream = null
+    shared.stop()
+  }
+}
+
+/** Подписчики потока ленты «Анонсы»: одно соединение на приложение. */
+interface AnnouncesEventStream {
+  listeners: Set<(event: AnnouncesEvent) => void>
+  stop: () => void
+}
+
+let announcesStream: AnnouncesEventStream | null = null
+
+/**
+ * Подписаться на изменения ленты «Анонсы» (30.11.2026).
+ *
+ * Канал один на всех и не несёт данных: сервер шлёт «перечитай», а страница
+ * сама решает, что перечитать. Подписка живёт, пока открыта «Анонсы», —
+ * в том числе **когда раскрыт редактор**: там живой предпросмотр, и он
+ * должен обновляться так же, как лента.
+ *
+ * Соединение одно на приложение: если страницу откроют в двух местах,
+ * второй `openSseStream` занял бы ещё один слот HTTP/1.1 из шести.
+ */
+export function subscribeAnnouncesEvents(
+  onEvent: (event: AnnouncesEvent) => void,
+): () => void {
+  if (announcesStream === null) {
+    const listeners = new Set<(event: AnnouncesEvent) => void>()
+
+    const created: AnnouncesEventStream = {
+      listeners,
+      stop: () => undefined,
+    }
+
+    created.stop = openSseStream({
+      url: '/api/trips/announces/events',
+      parse: parseAnnouncesFrame,
+      // Копия набора: отписка внутри обработчика не должна ломать обход.
+      onEvent: (event) => {
+        for (const listener of [...listeners]) listener(event)
+      },
+    })
+
+    announcesStream = created
+  }
+
+  const shared = announcesStream
+  shared.listeners.add(onEvent)
+
+  return () => {
+    shared.listeners.delete(onEvent)
+
+    if (shared.listeners.size > 0) return
+
+    if (announcesStream === shared) announcesStream = null
     shared.stop()
   }
 }
