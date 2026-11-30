@@ -73,8 +73,12 @@ describe('FilterWatchSection — походы по шаблону', () => {
     const wrapper = mountSection()
 
     expect(wrapper.get('[data-test="rail-section-watch-f-1"]').text()).not.toBe('')
+    // Только имя шаблона, без префикса «Фильтр:» (30.11.2026).
     expect(wrapper.get('[data-test="rail-toggle-watch-f-1"]').text()).toContain(
-      'Фильтр: Следующие выходные',
+      'Следующие выходные',
+    )
+    expect(wrapper.get('[data-test="rail-toggle-watch-f-1"]').text()).not.toContain(
+      'Фильтр:',
     )
     // Счётчик — сколько нашлось всего, а не сколько строк показано.
     expect(wrapper.get('[data-test="rail-count-watch-f-1"]').text()).toBe('7')

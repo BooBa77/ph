@@ -6,7 +6,7 @@ import { listObjectsByIds } from '@/api/objects'
 import { listTripTypes, listTrips } from '@/api/trips'
 import PersonPicker from '@/components/trips/PersonPicker.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
-import { NEW_FILTER_NAME, useTripFilterStore } from '@/stores/tripFilter'
+import { useTripFilterStore } from '@/stores/tripFilter'
 import {
   TRIP_FILTER_DATE_PRESETS,
   TRIP_FILTER_STATUSES,
@@ -31,7 +31,8 @@ import { filterTripLine, valuesToTripQuery } from '@/utils/tripFilter'
  *
  * Поэтому это **не панель поверх**, а режим страницы: пока редактор
  * открыт, плашек нет; предпросмотр — строки внутри; «Применить» и
- * «Закрыть» возвращают ленту.
+ * «Применить и закрыть» в шапке возвращают ленту (30.11.2026: прежняя
+ * «Закрыть» выбрасывала правку, хотя называлась закрытием).
  *
  * **Свойства — скрываемые секции** (30.11.2026): `<details open>`, то есть
  * по умолчанию всё раскрыто, а длинный редактор можно свернуть по частям.
@@ -94,9 +95,6 @@ const dateChips = computed(() =>
       : [],
   ),
 )
-
-/** Имя шаблона-исходника — в шапке редактора, чтобы было видно, что правим. */
-const baseName = computed(() => store.draftBaseFilter?.name ?? NEW_FILTER_NAME)
 
 /** Есть ли что возвращать к шаблону: значения отличаются от исходника. */
 const canReset = computed(() => {
@@ -282,13 +280,6 @@ function onApply(): void {
   store.applyDraft()
 }
 
-function onClose(): void {
-  message.value = null
-  closeRange()
-  closeSaveAs()
-  store.closeEditor()
-}
-
 /** «Сохранить»: пишет в шаблон-исходник; без шаблона предлагает имя. */
 async function onSave(): Promise<void> {
   message.value = null
@@ -398,20 +389,21 @@ onBeforeUnmount(() => {
     class="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-4"
     data-test="filter-editor"
   >
+    <!--
+      Имени шаблона здесь больше нет (30.11.2026): «Фильтр: <имя>» стоит
+      прямо над секцией, на кнопке, и повторять его второй строкой значило
+      занимать место дважды. Заголовок «Фильтр» оставлен: это подпись
+      самой секции, а не название шаблона.
+    -->
     <header class="flex flex-wrap items-start justify-between gap-2">
-      <div class="flex flex-col gap-1">
-        <h2 class="text-lg font-medium text-text">Фильтр</h2>
-        <p class="text-sm text-muted" data-test="filter-template-name">
-          Шаблон: {{ baseName }}
-        </p>
-      </div>
+      <h2 class="text-lg font-medium text-text">Фильтр</h2>
       <button
         type="button"
         class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1 text-sm text-text transition-colors hover:border-primary"
         data-test="filter-close"
-        @click="onClose"
+        @click="onApply"
       >
-        Закрыть
+        Применить и закрыть
       </button>
     </header>
 

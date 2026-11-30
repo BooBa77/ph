@@ -328,7 +328,12 @@ describe('TripAnnounces', () => {
     expect(router.currentRoute.value.query.statuses).toEqual(['planning'])
   })
 
-  it('«Закрыть» возвращает прежнюю подборку без применения черновика', async () => {
+  /**
+   * Кнопка в шапке действует по подписи (30.11.2026): «Применить и закрыть»
+   * применяет черновик. Прежняя «Закрыть» выбрасывала правку — заказчик
+   * сказал, что это «сбросить и закрыть», а не то, что написано.
+   */
+  it('«Применить и закрыть» применяет черновик и возвращает ленту', async () => {
     const { wrapper, pinia } = await open()
     const store = useTripFilterStore(pinia)
 
@@ -344,9 +349,29 @@ describe('TripAnnounces', () => {
 
     expect(wrapper.find('[data-test="filter-editor"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
-    expect(mocks.listTrips.mock.calls.length).toBe(before + 1) // только предпросмотр
-    expect(lastQuery().when).toEqual(['weekend'])
+    expect(lastQuery().statuses).toEqual(['planning'])
     expect(store.appliedName).toBe('Следующие выходные')
+    expect(mocks.listTrips.mock.calls.length).toBeGreaterThan(before)
+  })
+
+  /**
+   * Заказчик 30.11.2026: «надпись „Шаблон: Следующие выходные“ лишняя,
+   * название фильтра прямо над секцией». Поэтому имени шаблона в шапке
+   * редактора нет, а кнопка называется действием.
+   */
+  it('в шапке редактора нет второго имени шаблона, кнопка «Применить и закрыть»', async () => {
+    const { wrapper, pinia } = await open()
+    const store = useTripFilterStore(pinia)
+
+    store.openCurrent()
+    await settle()
+
+    const header = wrapper.get('[data-test="filter-editor"] header')
+    expect(header.text()).not.toContain('Шаблон:')
+    expect(header.text()).not.toContain('Следующие выходные')
+    expect(
+      wrapper.get('[data-test="filter-close"]').text(),
+    ).toBe('Применить и закрыть')
   })
 
   it('пустая лента без фильтра зовёт создать поход, с фильтром — изменить', async () => {

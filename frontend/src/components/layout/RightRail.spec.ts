@@ -272,7 +272,7 @@ describe('RightRail — секции по походам', () => {
       'rail-section-personal',
     ])
     expect(rail.get('[data-test="rail-toggle-watch-f-1"]').text()).toContain(
-      'Фильтр: Следующие выходные',
+      'Следующие выходные',
     )
     expect(rail.get('[data-test="rail-count-watch-f-1"]').text()).toBe('6')
     expect(rail.get('[data-test="rail-watch-trip"]').text()).toContain('Витязь')
