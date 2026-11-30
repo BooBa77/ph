@@ -7,6 +7,7 @@ import {
   acceptFamilyUnion,
   addFamilyMember,
   cancelFamilyUnion,
+  cancelVirtualClaim,
   claimVirtualAccount,
   createVirtual,
   declineFamilyUnion,
@@ -610,6 +611,7 @@ const claimResults = ref<UserSearchResult[]>([])
 const claimSearching = ref(false)
 const claimError = ref<string | null>(null)
 const isSendingClaim = ref(false)
+const isWithdrawingClaim = ref(false)
 
 let claimTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -696,6 +698,35 @@ async function sendClaim(person: VirtualUser, target: UserSearchResult): Promise
     claimError.value = errorText(problem, 'Не удалось отправить запрос')
   } finally {
     isSendingClaim.value = false
+  }
+}
+
+/**
+ * Крестик рядом с «Запрос отправлен»: отозвать запрос до ответа (01.12.2026).
+ *
+ * Заказчик: «добавь крестик для отзыва запроса передачи аккаунта».
+ * Отзыв удаляет и запрос, и сообщение в личке; после него ссылка «Завёл
+ * аккаунт» снова доступна. Подтверждения не спрашиваем: действие
+ * обратимо — запрос отправляется заново, а человек, уже открывший
+ * переписку, увидит, что карточка исчезла.
+ */
+async function withdrawClaim(person: VirtualUser): Promise<void> {
+  const claim = pendingClaimOf(person.id)
+
+  if (claim === null || isWithdrawingClaim.value) return
+
+  isWithdrawingClaim.value = true
+  virtualError.value = null
+  notice.value = null
+
+  try {
+    await cancelVirtualClaim(claim.id)
+    await loadClaims()
+    notice.value = 'Запрос отозван'
+  } catch (problem) {
+    virtualError.value = errorText(problem, 'Не удалось отозвать запрос')
+  } finally {
+    isWithdrawingClaim.value = false
   }
 }
 
@@ -1285,10 +1316,21 @@ async function runAction(
               >
                 <span
                   v-if="pendingClaimOf(person.id)"
-                  class="text-xs text-muted"
+                  class="flex items-center gap-1 text-xs text-muted"
                   data-test="virtual-claim-pending"
                 >
                   Запрос отправлен: {{ pendingClaimOf(person.id)?.targetName }}
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-sm leading-none text-muted transition-colors hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    :disabled="isWithdrawingClaim"
+                    aria-label="Отозвать запрос передачи аккаунта"
+                    title="Отозвать запрос"
+                    data-test="virtual-claim-cancel"
+                    @click="withdrawClaim(person)"
+                  >
+                    ×
+                  </button>
                 </span>
 
                 <template v-else>

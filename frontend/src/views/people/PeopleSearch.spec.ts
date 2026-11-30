@@ -28,6 +28,7 @@ vi.mock('@/api/users', () => ({
   listMyVirtual: vi.fn(),
   listVirtualClaims: vi.fn(),
   claimVirtualAccount: vi.fn(),
+  cancelVirtualClaim: vi.fn(),
   searchUsers: vi.fn(),
   getFamilyUnionPreview: vi.fn(),
   addFamilyMember: vi.fn(),
@@ -615,8 +616,40 @@ describe('PeopleSearch (Контакты)', () => {
     expect(wrapper.find('[data-test="virtual-claim-open"]').exists()).toBe(false)
   })
 
-  it('отклонённый запрос разрешает выбрать другой аккаунт', async () => {
-    mocked.listVirtualClaims.mockResolvedValue([
+  /**
+   * Крестик у «Запрос отправлен» (01.12.2026): заказчик просил отозвать
+   * запрос, пока адресат не ответил. После отзыва возвращается ссылка,
+   * а сообщение с кнопками сервер удаляет — в личке оно не висит.
+   */
+  it('крестик отзывает запрос и возвращает «Завёл аккаунт»', async () => {
+    mocked.listVirtualClaims
+      .mockResolvedValueOnce([
+        {
+          id: 'claim-1',
+          virtualUserId: 'v-1',
+          virtualName: 'Дядя Витя',
+          targetUserId: 'u-9',
+          targetName: 'Виктор',
+          state: 'pending',
+          createdAt: '2026-12-01T00:00:00.000Z',
+        },
+      ])
+      .mockResolvedValueOnce([])
+    mocked.cancelVirtualClaim.mockResolvedValue(undefined)
+
+    const wrapper = mountSection()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="virtual-claim-pending"]').exists()).toBe(true)
+    await wrapper.find('[data-test="virtual-claim-cancel"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.cancelVirtualClaim).toHaveBeenCalledWith('claim-1')
+    expect(wrapper.find('[data-test="virtual-claim-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="virtual-claim-open"]').exists()).toBe(true)
+  })
+
+  it('отклонённый запрос разрешает выбрать другой аккаунт', async () => {    mocked.listVirtualClaims.mockResolvedValue([
       {
         id: 'claim-1',
         virtualUserId: 'v-1',

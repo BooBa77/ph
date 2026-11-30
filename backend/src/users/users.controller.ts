@@ -351,6 +351,25 @@ export class UsersController {
     return { claims: await this.virtualClaims.listMine(authUser.id) };
   }
 
+  /**
+   * Отозвать запрос, пока адресат не ответил (01.12.2026).
+   *
+   * Крестик рядом с подписью «Запрос отправлен» в «Контактах». Удаляются
+   * и строка запроса, и личное сообщение с кнопками: сообщение без кнопок
+   * осталось бы в переписке непонятной строкой. После отзыва можно снова
+   * выбрать аккаунт.
+   */
+  @Delete('me/virtual-claims/:claimId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Отозвать запрос на передачу истории' })
+  @ApiNoContentResponse({ description: 'Запрос и его сообщение удалены' })
+  async cancelVirtualClaim(
+    @CurrentUser() authUser: AuthUser,
+    @Param('claimId', ParseUUIDPipe) claimId: string,
+  ): Promise<void> {
+    return this.virtualClaims.cancelClaim(authUser.id, claimId);
+  }
+
   // ────────────────────── родные и объединение семей (10–11.11.2026) ──────────────────────
 
   /**

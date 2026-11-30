@@ -414,6 +414,45 @@ export class VirtualClaimService {
     await manager.save(claim);
   }
 
+  /**
+   * Крестик в «Контактах»: владелец отзывает запрос до ответа адресата.
+   *
+   * Запрос убирается целиком — и строка, и личное сообщение с кнопками,
+   * и действие: сообщение, у которого больше нет кнопок, осталось бы
+   * в переписке непонятной строкой, а строка запроса — «ждёт ответа»
+   * без действия. Отзыв — не отказ: после него ссылка «Завёл аккаунт»
+   * снова доступна, и человек может выбрать другой аккаунт.
+   *
+   * Повторный отзыв и чужой запрос — 404: для этого владельца запроса
+   * уже нет.
+   */
+  async cancelClaim(ownerUserId: string, claimId: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const claim = await manager.findOne(VirtualAccountClaim, {
+        where: { id: claimId, ownerUserId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!claim) throw new NotFoundException('Запрос не найден');
+      if (claim.state !== 'pending') {
+        throw new ConflictException('Запрос уже закрыт ответом');
+      }
+
+      if (claim.actionId !== null) {
+        await manager.query(
+          `DELETE FROM messages WHERE action_id = $1`,
+          [claim.actionId],
+        );
+        await manager.query(
+          `DELETE FROM message_actions WHERE id = $1`,
+          [claim.actionId],
+        );
+      }
+
+      await manager.delete(VirtualAccountClaim, { id: claim.id });
+    });
+  }
+
   // ─────────────────────────── слияние ───────────────────────────
 
   private async mergeTripHistory(

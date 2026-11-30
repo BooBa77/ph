@@ -459,4 +459,51 @@ describe('Завёл аккаунт: передача истории (e2e)', () 
     // После отказа можно предложить другой аккаунт — запрос не вечный.
     await claim(spareVirtualId, strangerId).expect(201);
   });
+
+  it('владелец отзывает запрос крестиком до ответа', async () => {
+    const pending = (await dataSource.query(
+      `SELECT id, action_id FROM virtual_account_claims
+        WHERE virtual_user_id = $1 AND state = 'pending'`,
+      [spareVirtualId],
+    )) as Array<{ id: string; action_id: string }>;
+
+    expect(pending[0]).toBeDefined();
+
+    // Чужой запрос для этого человека не существует — 404.
+    await request(app.getHttpServer())
+      .delete(`/api/users/me/virtual-claims/${pending[0].id}`)
+      .set('Authorization', `Bearer ${strangerToken}`)
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .delete(`/api/users/me/virtual-claims/${pending[0].id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(204);
+
+    // Строки запроса нет, сообщения и действия в личке тоже: карточка
+    // с кнопками не должна висеть без запроса.
+    const claims = (await dataSource.query(
+      `SELECT count(*)::int AS left FROM virtual_account_claims WHERE id = $1`,
+      [pending[0].id],
+    )) as Array<{ left: number }>;
+    expect(claims[0].left).toBe(0);
+
+    const messages = (await dataSource.query(
+      `SELECT count(*)::int AS left FROM messages WHERE action_id = $1`,
+      [pending[0].action_id],
+    )) as Array<{ left: number }>;
+    expect(messages[0].left).toBe(0);
+
+    const actions = (await dataSource.query(
+      `SELECT count(*)::int AS left FROM message_actions WHERE id = $1`,
+      [pending[0].action_id],
+    )) as Array<{ left: number }>;
+    expect(actions[0].left).toBe(0);
+
+    // Повторный отзыв — 404: отзывать уже нечего.
+    await request(app.getHttpServer())
+      .delete(`/api/users/me/virtual-claims/${pending[0].id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(404);
+  });
 });

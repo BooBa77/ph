@@ -442,7 +442,7 @@ function membersLabel(count: number): string {
               v-model="newName"
               type="text"
               maxlength="60"
-              placeholder="Например, Палаточники"
+              placeholder="например, Коллеги по работе"
               class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none md:text-sm"
               data-test="group-create-name"
             />

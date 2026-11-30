@@ -269,6 +269,19 @@ export async function listVirtualClaims(): Promise<VirtualAccountClaim[]> {
   return response.claims
 }
 
+/**
+ * DELETE /api/users/me/virtual-claims/:id — отозвать запрос до ответа.
+ *
+ * Крестик в «Контактах». Сервер удаляет и строку запроса, и личное
+ * сообщение с кнопками: сообщение без действия осталось бы в переписке
+ * непонятной строкой. После отзыва ссылка «Завёл аккаунт» снова доступна.
+ */
+export async function cancelVirtualClaim(claimId: string): Promise<void> {
+  await apiFetch<void>(`/users/me/virtual-claims/${claimId}`, {
+    method: 'DELETE',
+  })
+}
+
 // ──────────────────────────── родные (10.11.2026) ────────────────────────────
 
 /**
