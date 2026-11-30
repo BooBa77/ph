@@ -27,9 +27,9 @@ import {
  * возврат из похода и закрытие редактора показывают прежнюю ленту.
  *
  * **Фильтр живёт в адресе** — только применённый: ссылку можно отправить,
- * «назад» не сбрасывает. При входе без параметров применяется последний
- * применённый фильтр (память устройства), иначе первый сохранённый —
- * у нового человека это «Следующие выходные».
+ * «назад» не сбрасывает. При входе без параметров применяется **текущий
+ * фильтр из БД** — его же видит второе устройство (30.11.2026). Параметры
+ * в адресе сильнее: ссылка с фильтром должна открывать то, что в ней.
  */
 const route = useRoute()
 const router = useRouter()
@@ -48,7 +48,8 @@ const appliedName = computed(() => store.appliedName)
 /**
  * Разложить адрес в применённый фильтр. Если в адресе есть `filter`,
  * подтянуть имя шаблона; чужая или устаревшая ссылка остаётся без имени,
- * а значения из неё — работают.
+ * а значения из неё — работают. Без параметров ничего не делаем:
+ * применённое уже пришло из БД в `store.load()`.
  */
 function restoreFromUrl(): void {
   const fromUrl = valuesFromQuery(route.query)
@@ -66,14 +67,6 @@ function restoreFromUrl(): void {
 
   if (hasFilterValues(fromUrl)) {
     store.applyValues(fromUrl, template?.id ?? null, template?.notify ?? false)
-    return
-  }
-
-  // Без параметров: последний применённый шаблон или первый сохранённый.
-  if (!store.applyById(store.lastId())) {
-    const first = store.filters[0]
-    if (first) store.applyFilter(first)
-    else store.applyValues({ ...store.appliedValues }, null)
   }
 }
 

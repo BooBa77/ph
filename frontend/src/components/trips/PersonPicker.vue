@@ -17,7 +17,8 @@ import type { TripFilterPerson } from '@/types/trips'
  * не ходит за профилем каждого чипса.
  */
 const props = defineProps<{
-  label: string
+  /** Подпись поля; в секциях редактора её заменяет заголовок `<summary>`. */
+  label?: string
   hint?: string
   modelValue: string[]
   people: Record<string, TripFilterPerson>
@@ -91,7 +92,7 @@ function personName(id: string): string {
 
 <template>
   <div class="flex flex-col gap-2">
-    <span class="text-sm text-muted">{{ label }}</span>
+    <span v-if="label" class="text-sm text-muted">{{ label }}</span>
 
     <p v-if="hint" class="text-xs text-muted">{{ hint }}</p>
 

@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
@@ -23,7 +24,9 @@ import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import {
   CreateTripFilterDto,
   UpdateTripFilterDto,
+  UpdateTripFilterStateDto,
   type TripFilterDto,
+  type TripFilterStateDto,
 } from './dto/trip-filter.dto';
 import { TripFiltersService } from './trip-filters.service';
 
@@ -46,6 +49,25 @@ export class TripFiltersController {
     @CurrentUser() authUser: AuthUser,
   ): Promise<{ filters: TripFilterDto[] }> {
     return { filters: await this.filtersService.list(authUser.id) };
+  }
+
+  @Get('current')
+  @ApiOperation({ summary: 'Текущий фильтр человека' })
+  @ApiOkResponse({ description: 'TripFilterStateDto' })
+  async current(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<TripFilterStateDto> {
+    return this.filtersService.current(authUser.id);
+  }
+
+  @Put('current')
+  @ApiOperation({ summary: 'Сохранить текущий фильтр' })
+  @ApiOkResponse({ description: 'TripFilterStateDto' })
+  async updateCurrent(
+    @CurrentUser() authUser: AuthUser,
+    @Body() dto: UpdateTripFilterStateDto,
+  ): Promise<TripFilterStateDto> {
+    return this.filtersService.updateCurrent(authUser.id, dto);
   }
 
   @Post()

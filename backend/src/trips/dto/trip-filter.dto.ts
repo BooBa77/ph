@@ -4,6 +4,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
 } from 'class-validator';
 
@@ -61,6 +62,37 @@ export class UpdateTripFilterDto {
   notify?: boolean;
 }
 
+/**
+ * Тело сохранения текущего фильтра (30.11.2026).
+ *
+ * `values` — то, что применено к ленте; `baseFilterId` — шаблон-исходник
+ * или `null`, если значения собраны без шаблона. Сервер проверяет, что
+ * шаблон принадлежит этому человеку: ссылаться на чужой нельзя.
+ */
+export class UpdateTripFilterStateDto {
+  @ApiProperty({
+    description: 'Значения текущего фильтра',
+    type: Object,
+    example: { dates: [{ kind: 'weekend' }] },
+  })
+  @IsObject({ message: 'Значения фильтра должны быть объектом' })
+  values: Record<string, unknown>;
+
+  @ApiProperty({
+    description: 'Шаблон, из которого пришли значения',
+    required: false,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsUUID('4', { message: 'Шаблон-исходник должен быть id' })
+  baseFilterId?: string | null;
+
+  @ApiProperty({ description: 'Уведомлять о походах по фильтру', required: false })
+  @IsOptional()
+  @IsBoolean({ message: 'Флаг уведомлений должен быть true или false' })
+  notify?: boolean;
+}
+
 /** Человек в шаблоне фильтра: только то, что нужно чипсу. */
 export interface TripFilterPersonDto {
   id: string;
@@ -78,5 +110,21 @@ export interface TripFilterDto {
   interestingUsers: TripFilterPersonDto[];
   excludedUsers: TripFilterPersonDto[];
   createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Текущий фильтр в ответе API (30.11.2026).
+ *
+ * Те же значения и люди, что у шаблона: после перезагрузки чипсы людей
+ * должны показывать имена, а не «Человек». `baseFilterId` — шаблон,
+ * из которого пришли значения (или `null`).
+ */
+export interface TripFilterStateDto {
+  values: TripFilterValues;
+  baseFilterId: string | null;
+  notify: boolean;
+  interestingUsers: TripFilterPersonDto[];
+  excludedUsers: TripFilterPersonDto[];
   updatedAt: string;
 }

@@ -21,7 +21,7 @@ import { tripDatesText, tripStateLabel } from '@/utils/tripDisplay'
 import { valuesToTripQuery } from '@/utils/tripFilter'
 
 /**
- * Фильтр «Анонсов», раскрытый на месте ленты (29.11.2026).
+ * Фильтр «Анонсов», раскрытый на месте ленты (29.11.2026, доработка 30.11.2026).
  *
  * Заказчик с живой проверки: «Содержимое фильтра не в правой колонке,
  * как модалка. При нажатии на кнопку содержимое фильтра заменяет основной
@@ -32,6 +32,16 @@ import { valuesToTripQuery } from '@/utils/tripFilter'
  * Поэтому это **не панель поверх**, а режим страницы: пока редактор
  * открыт, плашек нет; предпросмотр — строки внутри; «Применить» и
  * «Закрыть» возвращают ленту.
+ *
+ * **Свойства — скрываемые секции** (30.11.2026): `<details open>`, то есть
+ * по умолчанию всё раскрыто, а длинный редактор можно свернуть по частям.
+ * Четыре селекта «Коммерция / Официальность / Ночёвка / Возможность
+ * участия» заказчик назвал хорошими — их содержимое не менялось, только
+ * появилась общая секция.
+ *
+ * **Диапазон дат — модалка** (30.11.2026): раньше было «выбрать начало →
+ * выбрать конец → Добавить» двумя полями в секции. Теперь одна кнопка
+ * «Добавить диапазон», в модалке две даты, выбранное уходит чипсом.
  *
  * Живой предпросмотр считается по **черновику** (`store.draftValues`),
  * а плашки под ним — по применённому: до «Применить» подборка на экране
@@ -47,12 +57,19 @@ const DATE_LABELS: Record<TripFilterDatePreset, string> = {
   ongoing: 'Сейчас',
 }
 
+const SUMMARY_CLASS =
+  'flex cursor-pointer list-none items-center justify-between text-sm font-medium text-text [&::-webkit-details-marker]:hidden'
+
 const types = ref<TripTypeOption[]>([])
 const goalNames = ref<Record<string, string>>({})
 const message = ref<string | null>(null)
 
+/** Модалка диапазона: два поля дат, а не два поля прямо в секции. */
+const rangeOpen = ref(false)
 const rangeFrom = ref('')
 const rangeTo = ref('')
+const rangeError = ref('')
+
 const deleteConfirm = ref(false)
 
 const previewTrips = ref<Trip[]>([])
@@ -71,6 +88,19 @@ const dateChips = computed(() =>
       ? [{ key: `${date.from}..${date.to}`, label: `${date.from} — ${date.to}` }]
       : [],
   ),
+)
+
+/** Есть ли что возвращать: правка значений или имени относительно шаблона. */
+const canReset = computed(() => {
+  const base = store.draftBaseFilter
+
+  if (!base) return store.hasDraftValues
+  return store.draftDirty || store.draftName !== base.name
+})
+
+/** «Сбросить к шаблону» — когда исходник есть; иначе просто очистка. */
+const resetLabel = computed(() =>
+  store.draftBaseFilter ? 'Сбросить к шаблону' : 'Очистить',
 )
 
 /** Что показывает выбор булева свойства: «любое / да / нет». */
@@ -94,15 +124,43 @@ function togglePreset(kind: TripFilterDatePreset): void {
     : [...store.draftValues.dates, { kind }]
 }
 
-function addRange(): void {
-  if (!rangeFrom.value || !rangeTo.value) return
-
-  store.draftValues.dates = [
-    ...store.draftValues.dates,
-    { kind: 'range', from: rangeFrom.value, to: rangeTo.value },
-  ]
+/** Открыть модалку диапазона: поля пустые, прошлая ошибка забыта. */
+function openRange(): void {
   rangeFrom.value = ''
   rangeTo.value = ''
+  rangeError.value = ''
+  rangeOpen.value = true
+}
+
+function closeRange(): void {
+  rangeOpen.value = false
+  rangeError.value = ''
+}
+
+/** «Добавить» в модалке: проверяем порядок дат и не плодим дубликат. */
+function confirmRange(): void {
+  if (!rangeFrom.value || !rangeTo.value) return
+
+  if (rangeTo.value < rangeFrom.value) {
+    rangeError.value = 'Конец диапазона раньше начала'
+    return
+  }
+
+  const exists = store.draftValues.dates.some(
+    (date) =>
+      date.kind === 'range' &&
+      date.from === rangeFrom.value &&
+      date.to === rangeTo.value,
+  )
+
+  if (!exists) {
+    store.draftValues.dates = [
+      ...store.draftValues.dates,
+      { kind: 'range', from: rangeFrom.value, to: rangeTo.value },
+    ]
+  }
+
+  closeRange()
 }
 
 function removeDate(key: string): void {
@@ -230,6 +288,7 @@ function onApply(): void {
 
 function onClose(): void {
   message.value = null
+  closeRange()
   store.closeEditor()
 }
 
@@ -250,10 +309,17 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && rangeOpen.value) closeRange()
+}
+
 watch(
   () => store.editorOpen,
   (open) => {
-    if (!open) return
+    if (!open) {
+      closeRange()
+      return
+    }
 
     message.value = null
     deleteConfirm.value = false
@@ -262,6 +328,11 @@ watch(
   },
   { immediate: true },
 )
+
+watch(rangeOpen, (open) => {
+  if (open) document.addEventListener('keydown', onKeydown)
+  else document.removeEventListener('keydown', onKeydown)
+})
 
 watch(
   () => store.currentKey,
@@ -278,6 +349,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
+  document.removeEventListener('keydown', onKeydown)
 })
 </script>
 
@@ -305,10 +377,6 @@ onBeforeUnmount(() => {
         class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors hover:border-primary focus:border-primary focus:outline-none"
         data-test="filter-name"
       />
-      <span class="text-xs text-muted">
-        Совпадёт с именем существующего — «Сохранить» обновит его; другое имя
-        создаст новый.
-      </span>
     </label>
 
     <!-- Живой предпросмотр: количество и строки «даты · цель · автор». -->
@@ -345,76 +413,78 @@ onBeforeUnmount(() => {
     </section>
 
     <!-- Даты: пресеты и произвольные диапазоны, значения по «ИЛИ». -->
-    <section class="flex flex-col gap-2">
-      <span class="text-sm text-muted">Даты</span>
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-dates"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Даты</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
 
-      <div class="flex flex-wrap gap-2">
-        <button
-          v-for="preset in TRIP_FILTER_DATE_PRESETS"
-          :key="preset"
-          type="button"
-          class="cursor-pointer rounded-full border px-3 py-1 text-sm transition-colors"
-          :class="
-            store.draftValues.dates.some((date) => date.kind === preset)
-              ? 'border-primary bg-primary/10 text-primary'
-              : 'border-border bg-field text-text hover:border-primary'
-          "
-          :data-test="`filter-date-${preset}`"
-          @click="togglePreset(preset)"
-        >
-          {{ DATE_LABELS[preset] }}
-        </button>
-      </div>
+      <div class="flex flex-col gap-2 pt-3">
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="preset in TRIP_FILTER_DATE_PRESETS"
+            :key="preset"
+            type="button"
+            class="cursor-pointer rounded-full border px-3 py-1 text-sm transition-colors"
+            :class="
+              store.draftValues.dates.some((date) => date.kind === preset)
+                ? 'border-primary bg-primary/10 text-primary'
+                : 'border-border bg-field text-text hover:border-primary'
+            "
+            :data-test="`filter-date-${preset}`"
+            @click="togglePreset(preset)"
+          >
+            {{ DATE_LABELS[preset] }}
+          </button>
+        </div>
 
-      <ul v-if="dateChips.length > 0" class="flex flex-wrap gap-2">
-        <li
-          v-for="chip in dateChips"
-          :key="chip.key"
-          class="flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-sm text-text"
-        >
-          <span>{{ chip.label }}</span>
+        <ul v-if="dateChips.length > 0" class="flex flex-wrap gap-2">
+          <li
+            v-for="chip in dateChips"
+            :key="chip.key"
+            class="flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-sm text-text"
+          >
+            <span>{{ chip.label }}</span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
+              aria-label="Убрать дату"
+              data-test="filter-date-remove"
+              @click="removeDate(chip.key)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+
+        <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
-            aria-label="Убрать дату"
-            data-test="filter-date-remove"
-            @click="removeDate(chip.key)"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1 text-sm text-text transition-colors hover:border-primary"
+            data-test="filter-range-add"
+            @click="openRange"
           >
-            ×
+            Добавить диапазон
           </button>
-        </li>
-      </ul>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <input
-          v-model="rangeFrom"
-          type="date"
-          aria-label="Начало диапазона"
-          class="rounded-xl border border-border bg-field px-2 py-1 text-sm text-text focus:border-primary focus:outline-none"
-          data-test="filter-range-from"
-        />
-        <span class="text-sm text-muted">—</span>
-        <input
-          v-model="rangeTo"
-          type="date"
-          aria-label="Конец диапазона"
-          class="rounded-xl border border-border bg-field px-2 py-1 text-sm text-text focus:border-primary focus:outline-none"
-          data-test="filter-range-to"
-        />
-        <button
-          type="button"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1 text-sm text-text transition-colors hover:border-primary"
-          data-test="filter-range-add"
-          @click="addRange"
-        >
-          Добавить диапазон
-        </button>
+        </div>
       </div>
-    </section>
+    </details>
 
-    <section class="flex flex-col gap-2">
-      <span class="text-sm text-muted">Готовность</span>
-      <div class="flex flex-wrap gap-3">
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-statuses"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Готовность</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <div class="flex flex-wrap gap-3 pt-3">
         <label
           v-for="status in TRIP_STATUSES"
           :key="status"
@@ -429,138 +499,273 @@ onBeforeUnmount(() => {
           {{ TRIP_STATUS_LABELS[status] }}
         </label>
       </div>
-    </section>
+    </details>
 
-    <section class="flex flex-col gap-2">
-      <span class="text-sm text-muted">Тип активности</span>
-      <div v-if="types.length > 0" class="flex flex-wrap gap-2">
-        <button
-          v-for="type in types"
-          :key="type.id"
-          type="button"
-          class="cursor-pointer rounded-full border px-3 py-1 text-sm transition-colors"
-          :class="
-            store.draftValues.activityTypeIds.includes(type.id)
-              ? 'border-primary bg-primary/10 text-primary'
-              : 'border-border bg-field text-text hover:border-primary'
-          "
-          :data-test="`filter-type-${type.id}`"
-          @click="toggleType(type.id)"
-        >
-          {{ type.label }}
-        </button>
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-types"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Тип активности</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <div class="flex flex-col gap-2 pt-3">
+        <div v-if="types.length > 0" class="flex flex-wrap gap-2">
+          <button
+            v-for="type in types"
+            :key="type.id"
+            type="button"
+            class="cursor-pointer rounded-full border px-3 py-1 text-sm transition-colors"
+            :class="
+              store.draftValues.activityTypeIds.includes(type.id)
+                ? 'border-primary bg-primary/10 text-primary'
+                : 'border-border bg-field text-text hover:border-primary'
+            "
+            :data-test="`filter-type-${type.id}`"
+            @click="toggleType(type.id)"
+          >
+            {{ type.label }}
+          </button>
+        </div>
+        <p v-else class="text-xs text-muted">Справочник типов не загрузился.</p>
       </div>
-      <p v-else class="text-xs text-muted">Справочник типов не загрузился.</p>
-    </section>
+    </details>
 
-    <section class="flex flex-col gap-2">
-      <span class="text-sm text-muted">Цель</span>
-      <GeoObjectPicker label="Найти объект" @select="chooseGoal" />
-      <p class="text-xs text-muted">Подходит и цель похода, и упоминание в маршруте.</p>
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-goal"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Цель</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
 
-      <ul v-if="store.draftValues.goalObjectIds.length > 0" class="flex flex-wrap gap-2">
-        <li
-          v-for="id in store.draftValues.goalObjectIds"
-          :key="id"
-          class="flex items-center gap-1 rounded-full border border-border bg-field px-2 py-1 text-sm text-text"
-        >
-          <span>{{ goalNames[id] ?? `Объект ${id}` }}</span>
+      <div class="flex flex-col gap-2 pt-3">
+        <GeoObjectPicker label="Найти объект" @select="chooseGoal" />
+        <p class="text-xs text-muted">Подходит и цель похода, и упоминание в маршруте.</p>
+
+        <ul v-if="store.draftValues.goalObjectIds.length > 0" class="flex flex-wrap gap-2">
+          <li
+            v-for="id in store.draftValues.goalObjectIds"
+            :key="id"
+            class="flex items-center gap-1 rounded-full border border-border bg-field px-2 py-1 text-sm text-text"
+          >
+            <span>{{ goalNames[id] ?? `Объект ${id}` }}</span>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
+              aria-label="Убрать цель"
+              data-test="filter-goal-remove"
+              @click="removeGoal(id)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+      </div>
+    </details>
+
+    <!-- Четыре селекта заказчик назвал хорошими: содержимое не менялось. -->
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-properties"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Свойства похода</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <div class="grid gap-3 pt-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">Коммерция</span>
+          <select
+            :value="booleanValue('isCommercial')"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-commercial"
+            @change="setBoolean('isCommercial', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Любая</option>
+            <option value="false">Некоммерческие</option>
+            <option value="true">Коммерческие</option>
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">Официальность</span>
+          <select
+            :value="booleanValue('isOfficial')"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-official"
+            @change="setBoolean('isOfficial', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Неважно</option>
+            <option value="true">Только официальные</option>
+            <option value="false">Без официальных</option>
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">Ночёвка</span>
+          <select
+            :value="booleanValue('hasOvernight')"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-overnight"
+            @change="setBoolean('hasOvernight', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Любая</option>
+            <option value="true">С ночёвкой</option>
+            <option value="false">Без ночёвки</option>
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">Возможность участия</span>
+          <select
+            :value="booleanValue('openParticipation')"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-participation"
+            @change="setBoolean('openParticipation', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Любая</option>
+            <option value="true">Открытое участие</option>
+            <option value="false">Участие закрыто</option>
+          </select>
+        </label>
+      </div>
+    </details>
+
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-interesting"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Интересные участники</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <div class="pt-3">
+        <PersonPicker
+          v-model="store.draftValues.interestingUserIds"
+          hint="Поход показывается, если кто-то из них идёт."
+          :people="store.people"
+          @picked="store.rememberPeople([$event])"
+        />
+      </div>
+    </details>
+
+    <!--
+      «Игнорлист» вместо длинного объяснения (заказчик, 30.11.2026):
+      «текст „Походы с ними скрываются; это сильнее интересных“ замени
+      на „Игнорлист“». Заголовок секции и есть это слово.
+    -->
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-ignored"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Игнорлист</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <div class="pt-3">
+        <PersonPicker
+          v-model="store.draftValues.excludedUserIds"
+          :people="store.people"
+          @picked="store.rememberPeople([$event])"
+        />
+      </div>
+    </details>
+
+    <details
+      open
+      class="group flex flex-col gap-2 border-b border-border pb-3"
+      data-test="filter-section-notify"
+    >
+      <summary :class="SUMMARY_CLASS">
+        <span>Уведомления</span>
+        <span class="text-muted transition-transform group-open:rotate-180">▾</span>
+      </summary>
+
+      <label class="flex items-start gap-2 pt-3 text-sm text-text">
+        <input v-model="store.draftNotify" type="checkbox" data-test="filter-notify" />
+        <span>
+          Уведомлять о походах по этому фильтру
+          <span class="block text-xs text-muted">
+            Появится позже: сейчас флаг только сохраняется в шаблоне.
+          </span>
+        </span>
+      </label>
+    </details>
+
+    <!-- Модалка диапазона: две даты, затем «Добавить». -->
+    <div
+      v-if="rangeOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      data-test="filter-range-modal"
+      @click.self="closeRange"
+    >
+      <div
+        class="flex w-full max-w-sm flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-lg"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Добавить диапазон дат"
+      >
+        <h3 class="text-base font-medium text-text">Диапазон дат</h3>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">С</span>
+          <input
+            v-model="rangeFrom"
+            type="date"
+            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-range-from"
+            @input="rangeError = ''"
+          />
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-sm text-muted">По</span>
+          <input
+            v-model="rangeTo"
+            type="date"
+            :min="rangeFrom || undefined"
+            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
+            data-test="filter-range-to"
+            @input="rangeError = ''"
+          />
+        </label>
+
+        <p v-if="rangeError" class="text-sm text-red-600" data-test="filter-range-error">
+          {{ rangeError }}
+        </p>
+
+        <div class="flex flex-wrap justify-end gap-2">
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
-            aria-label="Убрать цель"
-            data-test="filter-goal-remove"
-            @click="removeGoal(id)"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text"
+            data-test="filter-range-cancel"
+            @click="closeRange"
           >
-            ×
+            Отмена
           </button>
-        </li>
-      </ul>
-    </section>
-
-    <div class="grid gap-3 sm:grid-cols-2">
-      <label class="flex flex-col gap-1">
-        <span class="text-sm text-muted">Коммерция</span>
-        <select
-          :value="booleanValue('isCommercial')"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
-          data-test="filter-commercial"
-          @change="setBoolean('isCommercial', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Любая</option>
-          <option value="false">Некоммерческие</option>
-          <option value="true">Коммерческие</option>
-        </select>
-      </label>
-
-      <label class="flex flex-col gap-1">
-        <span class="text-sm text-muted">Официальность</span>
-        <select
-          :value="booleanValue('isOfficial')"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
-          data-test="filter-official"
-          @change="setBoolean('isOfficial', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Неважно</option>
-          <option value="true">Только официальные</option>
-          <option value="false">Без официальных</option>
-        </select>
-      </label>
-
-      <label class="flex flex-col gap-1">
-        <span class="text-sm text-muted">Ночёвка</span>
-        <select
-          :value="booleanValue('hasOvernight')"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
-          data-test="filter-overnight"
-          @change="setBoolean('hasOvernight', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Любая</option>
-          <option value="true">С ночёвкой</option>
-          <option value="false">Без ночёвки</option>
-        </select>
-      </label>
-
-      <label class="flex flex-col gap-1">
-        <span class="text-sm text-muted">Возможность участия</span>
-        <select
-          :value="booleanValue('openParticipation')"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
-          data-test="filter-participation"
-          @change="setBoolean('openParticipation', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Любая</option>
-          <option value="true">Открытое участие</option>
-          <option value="false">Участие закрыто</option>
-        </select>
-      </label>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-primary bg-primary px-4 py-2 text-sm text-white disabled:opacity-60"
+            :disabled="!rangeFrom || !rangeTo"
+            data-test="filter-range-confirm"
+            @click="confirmRange"
+          >
+            Добавить
+          </button>
+        </div>
+      </div>
     </div>
-
-    <PersonPicker
-      v-model="store.draftValues.interestingUserIds"
-      label="Интересные участники"
-      hint="Поход показывается, если кто-то из них идёт."
-      :people="store.people"
-      @picked="store.rememberPeople([$event])"
-    />
-
-    <PersonPicker
-      v-model="store.draftValues.excludedUserIds"
-      label="Участники, с которыми походы не рассматриваются"
-      hint="Походы с ними скрываются; это сильнее «интересных»."
-      :people="store.people"
-      @picked="store.rememberPeople([$event])"
-    />
-
-    <label class="flex items-start gap-2 text-sm text-text">
-      <input v-model="store.draftNotify" type="checkbox" data-test="filter-notify" />
-      <span>
-        Уведомлять о походах по этому фильтру
-        <span class="block text-xs text-muted">
-          Появится позже: сейчас флаг только сохраняется в шаблоне.
-        </span>
-      </span>
-    </label>
 
     <p v-if="store.error" class="text-sm text-red-600" data-test="filter-error">
       {{ store.error }}
@@ -621,13 +826,13 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-if="store.hasDraftValues"
+          v-if="canReset"
           type="button"
           class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors hover:border-primary"
           data-test="filter-reset"
           @click="store.resetDraft()"
         >
-          Сбросить значения
+          {{ resetLabel }}
         </button>
       </div>
     </footer>

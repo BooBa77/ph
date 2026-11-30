@@ -6,7 +6,7 @@ import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { useTripFilterStore } from '@/stores/tripFilter'
-import type { Trip, TripFilter, TripListResponse } from '@/types/trips'
+import type { Trip, TripFilter, TripFilterState, TripListResponse } from '@/types/trips'
 import TripAnnounces from '@/views/trips/TripAnnounces.vue'
 
 /**
@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   listObjectsByIds: vi.fn(),
   searchUsers: vi.fn(),
   listTripFilters: vi.fn(),
+  getTripFilterState: vi.fn(),
+  saveTripFilterState: vi.fn(),
   createTripFilter: vi.fn(),
   updateTripFilter: vi.fn(),
   removeTripFilter: vi.fn(),
@@ -36,6 +38,8 @@ vi.mock('@/api/trips', () => ({
 vi.mock('@/api/users', () => ({ searchUsers: mocks.searchUsers }))
 vi.mock('@/api/tripFilters', () => ({
   listTripFilters: mocks.listTripFilters,
+  getTripFilterState: mocks.getTripFilterState,
+  saveTripFilterState: mocks.saveTripFilterState,
   createTripFilter: mocks.createTripFilter,
   updateTripFilter: mocks.updateTripFilter,
   removeTripFilter: mocks.removeTripFilter,
@@ -65,6 +69,15 @@ const TEMPLATE: TripFilter = {
   excludedUsers: [],
   createdAt: '2026-11-28T10:00:00.000Z',
   updatedAt: '2026-11-28T10:00:00.000Z',
+}
+
+const STATE: TripFilterState = {
+  values: TEMPLATE.values,
+  baseFilterId: TEMPLATE.id,
+  notify: false,
+  interestingUsers: [],
+  excludedUsers: [],
+  updatedAt: TEMPLATE.updatedAt,
 }
 
 const BASE: Trip = {
@@ -148,6 +161,8 @@ describe('TripAnnounces', () => {
     mocks.listObjectsByIds.mockReset()
     mocks.searchUsers.mockReset()
     mocks.listTripFilters.mockReset()
+    mocks.getTripFilterState.mockReset()
+    mocks.saveTripFilterState.mockReset()
 
     mocks.listTrips.mockResolvedValue(page([trip()]))
     mocks.listTripTypes.mockResolvedValue({ types: [], defaultTypeId: null })
@@ -155,6 +170,13 @@ describe('TripAnnounces', () => {
     mocks.listObjectsByIds.mockResolvedValue([])
     mocks.searchUsers.mockResolvedValue([])
     mocks.listTripFilters.mockResolvedValue([TEMPLATE])
+    mocks.getTripFilterState.mockResolvedValue(STATE)
+    mocks.saveTripFilterState.mockImplementation(async (body) => ({
+      ...STATE,
+      values: body.values,
+      baseFilterId: body.baseFilterId,
+      notify: body.notify,
+    }))
   })
 
   afterEach(() => {
@@ -256,6 +278,11 @@ describe('TripAnnounces', () => {
   it('пустая лента без фильтра зовёт создать поход, с фильтром — изменить', async () => {
     mocks.listTrips.mockResolvedValue(page([]))
     mocks.listTripFilters.mockResolvedValue([])
+    mocks.getTripFilterState.mockResolvedValue({
+      ...STATE,
+      baseFilterId: null,
+      values: { ...TEMPLATE.values, dates: [] },
+    })
 
     const { wrapper } = await open()
     expect(wrapper.find('[data-test="announces-empty"]').text()).toContain('Анонсов пока нет')
@@ -294,5 +321,49 @@ describe('TripAnnounces', () => {
 
     expect(wrapper.find('[data-test="announces-error"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-test="trip-card"]')).toHaveLength(1)
+  })
+
+  it('свойства фильтра — раскрытые секции, без старых подсказок', async () => {
+    const { wrapper, pinia } = await open()
+    const store = useTripFilterStore(pinia)
+
+    store.openCurrent()
+    await settle()
+
+    const dates = wrapper.get('[data-test="filter-section-dates"]')
+    expect((dates.element as HTMLDetailsElement).open).toBe(true)
+    expect(wrapper.find('[data-test="filter-section-ignored"]').exists()).toBe(true)
+
+    const text = wrapper.get('[data-test="filter-editor"]').text()
+    expect(text).not.toContain('Совпадёт с именем')
+    expect(text).not.toContain('Походы с ними скрываются')
+    expect(text).toContain('Игнорлист')
+  })
+
+  it('диапазон дат добавляется модалкой, а не двумя полями в секции', async () => {
+    const { wrapper, pinia } = await open()
+    const store = useTripFilterStore(pinia)
+
+    store.openCurrent()
+    await settle()
+
+    expect(wrapper.find('[data-test="filter-range-from"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="filter-range-add"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test="filter-range-modal"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="filter-range-from"]').setValue('2027-07-01')
+    await wrapper.get('[data-test="filter-range-to"]').setValue('2027-07-08')
+    await wrapper.get('[data-test="filter-range-confirm"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-test="filter-range-modal"]').exists()).toBe(false)
+    expect(store.draftValues.dates).toContainEqual({
+      kind: 'range',
+      from: '2027-07-01',
+      to: '2027-07-08',
+    })
+    expect(wrapper.text()).toContain('2027-07-01 — 2027-07-08')
   })
 })

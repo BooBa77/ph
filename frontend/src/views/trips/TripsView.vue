@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useOfflineStore } from '@/stores/offline'
 import { useTripFilterStore } from '@/stores/tripFilter'
+import type { TripFilter } from '@/types/trips'
 
 /**
  * Раздел «Походы»: рамка и навигация.
@@ -42,6 +43,49 @@ const isAnnounces = computed(() => route.name === 'trips-announces')
 function toggleFilter(): void {
   if (filter.editorOpen) filter.closeEditor()
   else filter.openCurrent()
+}
+
+/**
+ * Выбор шаблона в списке.
+ *
+ * Если текущий фильтр отличается от своего шаблона-исходника, сначала
+ * спрашиваем: «сохранить изменения или сбросить» (заказчик, 30.11.2026).
+ * Иначе переключение молча теряло бы правку.
+ */
+const pending = ref<TripFilter | null>(null)
+
+function chooseFilter(item: TripFilter): void {
+  filter.menuOpen = false
+
+  if (!filter.switchDirty) {
+    filter.applyFilter(item)
+    return
+  }
+
+  pending.value = item
+}
+
+function cancelSwitch(): void {
+  pending.value = null
+}
+
+async function saveAndSwitch(): Promise<void> {
+  const target = pending.value
+  if (!target) return
+
+  const saved = await filter.saveToBase()
+  if (!saved) return
+
+  pending.value = null
+  filter.applyFilter(target)
+}
+
+function resetAndSwitch(): void {
+  const target = pending.value
+  if (!target) return
+
+  pending.value = null
+  filter.applyFilter(target)
 }
 
 const LINK_CLASS =
@@ -105,8 +149,9 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
     <!--
       Кнопка фильтра — отдельной строкой под разделами. Левая часть
       открывает и сворачивает редактор (он заменяет ленту), шеврон —
-      выпадающий список сохранённых фильтров. Применение любого пункта
-      сворачивает редактор и показывает плашки.
+      выпадающий список сохранённых шаблонов. Выбор пункта применяет
+      шаблон; если текущий фильтр изменён, сначала спрашиваем, сохранить
+      правку или сбросить (30.11.2026).
     -->
     <div v-if="isAnnounces && offline.isOnline" class="relative flex w-fit max-w-full" data-test="filter-bar">
       <div class="flex max-w-full items-stretch overflow-hidden rounded-xl border border-border bg-surface">
@@ -142,14 +187,12 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
         class="absolute left-0 top-full z-40 mt-1 max-h-80 w-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-lg"
         data-test="filter-menu"
       >
-        <li class="px-2 py-1 text-xs text-muted">Мои фильтры</li>
-
         <li v-for="item in filter.filters" :key="item.id">
           <button
             type="button"
             class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
             :data-test="`filter-menu-item-${item.id}`"
-            @click="filter.applyFilter(item)"
+            @click="chooseFilter(item)"
           >
             <span class="truncate">{{ item.name }}</span>
             <span
@@ -162,31 +205,77 @@ const ACTIVE_CLASS = 'border-primary font-medium text-primary'
         <li v-if="filter.filters.length === 0" class="px-2 py-1 text-sm text-muted">
           Сохранённых пока нет
         </li>
-
-        <li class="my-1 border-t border-border" />
-
-        <li>
-          <button
-            type="button"
-            class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
-            data-test="filter-menu-edit"
-            @click="filter.openCurrent()"
-          >
-            Настроить текущий
-          </button>
-        </li>
-
-        <li>
-          <button
-            type="button"
-            class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2 py-2 text-left text-sm text-text transition-colors hover:bg-field"
-            data-test="filter-menu-new"
-            @click="filter.openNew()"
-          >
-            Новый фильтр
-          </button>
-        </li>
       </ul>
+    </div>
+
+    <!--
+      Диалог переключения: правка текущего фильтра не сохранена в шаблон.
+      «Сохранить» пишет значения в шаблон-исходник (имя не меняется),
+      «Сбросить» выбрасывает правку. Без шаблона сохранять некуда —
+      остаётся только сбросить.
+    -->
+    <div
+      v-if="pending"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      data-test="filter-switch-dialog"
+      @click.self="cancelSwitch"
+    >
+      <div
+        class="flex w-full max-w-md flex-col gap-3 rounded-2xl border border-border bg-surface p-4 shadow-lg"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Несохранённые изменения фильтра"
+      >
+        <h3 class="text-base font-medium text-text">Несохранённые изменения</h3>
+
+        <p class="text-sm text-muted">
+          <template v-if="filter.switchBaseName">
+            Текущий фильтр изменён относительно шаблона
+            «{{ filter.switchBaseName }}». Сохранить изменения в шаблон
+            или сбросить?
+          </template>
+          <template v-else>
+            Текущий фильтр собран без шаблона — сохранить изменения некуда.
+            Переключиться и сбросить?
+          </template>
+        </p>
+
+        <p v-if="filter.error" class="text-sm text-red-600" data-test="filter-switch-error">
+          {{ filter.error }}
+        </p>
+
+        <div class="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text"
+            data-test="filter-switch-cancel"
+            @click="cancelSwitch"
+          >
+            Отмена
+          </button>
+
+          <button
+            v-if="filter.switchBaseName"
+            type="button"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
+            :disabled="filter.saving"
+            data-test="filter-switch-save"
+            @click="saveAndSwitch"
+          >
+            Сохранить и переключиться
+          </button>
+
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-primary bg-primary px-4 py-2 text-sm text-white disabled:opacity-60"
+            :disabled="filter.saving"
+            data-test="filter-switch-reset"
+            @click="resetAndSwitch"
+          >
+            Сбросить и переключиться
+          </button>
+        </div>
+      </div>
     </div>
 
     <p v-if="offline.isOffline" class="text-sm text-muted" data-test="trips-offline-note">

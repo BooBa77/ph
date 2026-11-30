@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { User } from '../users/entities/user.entity';
 import { TripFilter } from './entities/trip-filter.entity';
+import { TripFilterState } from './entities/trip-filter-state.entity';
 import { TripFiltersController } from './trip-filters.controller';
 import { TripFiltersService } from './trip-filters.service';
 
@@ -16,7 +17,7 @@ import { TripFiltersService } from './trip-filters.service';
  * имён людей.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([TripFilter, User])],
+  imports: [TypeOrmModule.forFeature([TripFilter, TripFilterState, User])],
   controllers: [TripFiltersController],
   providers: [TripFiltersService],
   exports: [TripFiltersService],

@@ -451,6 +451,22 @@ export interface TripFilter {
   updatedAt: string
 }
 
+/**
+ * Текущий фильтр человека (30.11.2026).
+ *
+ * Живёт в БД, а не в памяти устройства: одна строка на человека, поэтому
+ * правка, применённая на одном устройстве, видна на другом. `baseFilterId` —
+ * шаблон, из которого пришли значения; `null` — фильтр собран без шаблона.
+ */
+export interface TripFilterState {
+  values: TripFilterValues
+  baseFilterId: string | null
+  notify: boolean
+  interestingUsers: TripFilterPerson[]
+  excludedUsers: TripFilterPerson[]
+  updatedAt: string
+}
+
 /** Курсор свежести одного чата: id последнего сообщения. */
 export interface TripChatCursor {
   kind: ChatKind

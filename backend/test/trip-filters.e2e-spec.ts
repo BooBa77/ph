@@ -104,6 +104,21 @@ describe('Шаблоны фильтра походов (e2e)', () => {
     }>;
   }
 
+  async function myState() {
+    const response = await request(app.getHttpServer())
+      .get('/api/trip-filters/current')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    return response.body as {
+      baseFilterId: string | null;
+      notify: boolean;
+      values: Record<string, any>;
+      interestingUsers: Array<{ id: string; displayName: string }>;
+      excludedUsers: Array<{ id: string; displayName: string }>;
+    };
+  }
+
   it('у нового человека есть «Следующие выходные», остальное — любое', async () => {
     const filters = await myFilters();
 
@@ -160,6 +175,70 @@ describe('Шаблоны фильтра походов (e2e)', () => {
     ]);
   });
 
+  it('текущий фильтр по умолчанию — «Следующие выходные»', async () => {
+    const filters = await myFilters();
+    const state = await myState();
+
+    expect(state.baseFilterId).toBe(filters[0].id);
+    expect(state.values.dates).toEqual([{ kind: 'weekend' }]);
+    expect(state.notify).toBe(false);
+  });
+
+  it('текущий фильтр хранится в БД и виден второму устройству', async () => {
+    const filters = await myFilters();
+    const base = filters.find((filter) => filter.name === 'Следующие выходные')!;
+
+    const response = await request(app.getHttpServer())
+      .put('/api/trip-filters/current')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        baseFilterId: base.id,
+        notify: false,
+        values: {
+          statuses: ['decided'],
+          dates: [
+            { kind: 'weekend' },
+            { kind: 'range', from: '2027-07-01', to: '2027-07-08' },
+          ],
+        },
+      })
+      .expect(200);
+
+    expect(response.body.baseFilterId).toBe(base.id);
+    expect(response.body.values.statuses).toEqual(['decided']);
+    expect(response.body.values.dates).toHaveLength(2);
+
+    // Второй запрос — «другое устройство»: состояние то же, без памяти клиента.
+    const again = await myState();
+    expect(again.baseFilterId).toBe(base.id);
+    expect(again.values.statuses).toEqual(['decided']);
+  });
+
+  it('текущий фильтр не может ссылаться на чужой шаблон', async () => {
+    const strangerList = await request(app.getHttpServer())
+      .get('/api/trip-filters')
+      .set('Authorization', `Bearer ${strangerToken}`)
+      .expect(200);
+
+    const response = await request(app.getHttpServer())
+      .put('/api/trip-filters/current')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ baseFilterId: strangerList.body.filters[0].id, values: {} })
+      .expect(400);
+
+    expect(response.body.message).toContain('Исходный шаблон');
+  });
+
+  it('мусор в текущем фильтре — 400 с русским текстом', async () => {
+    const response = await request(app.getHttpServer())
+      .put('/api/trip-filters/current')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ baseFilterId: null, values: { statuses: ['going'] } })
+      .expect(400);
+
+    expect(response.body.message).toContain('готовность');
+  });
+
   it('имя уникально без учёта регистра', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/trip-filters')
@@ -207,6 +286,21 @@ describe('Шаблоны фильтра походов (e2e)', () => {
       })
       .expect(400);
     expect(badDate.body.message).toContain('несуществующую');
+  });
+
+  it('удаление шаблона оставляет текущий фильтр без исходника', async () => {
+    const before = await myState();
+    expect(before.baseFilterId).toBeTruthy();
+
+    await request(app.getHttpServer())
+      .delete(`/api/trip-filters/${before.baseFilterId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+
+    const after = await myState();
+    // Значения не потеряны, но исходного шаблона больше нет.
+    expect(after.baseFilterId).toBeNull();
+    expect(after.values.statuses).toEqual(['decided']);
   });
 
   it('чужие шаблоны не видны и не правятся', async () => {
