@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
-import { getPublicUser, type PublicUser } from '@/api/users'
+import { getPublicUser } from '@/api/users'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { useViewedPersonStore } from '@/stores/viewedPerson'
 
 /**
  * Публичный профиль человека: имя, город и «на сайте с».
@@ -15,11 +16,12 @@ import UserAvatar from '@/components/ui/UserAvatar.vue'
  * Чужой профиль отвечает на вопрос «кто это», а не «что у него со
  * здоровьем».
  *
- * **«Написать»** (23.11.2026) показывается, только когда у смотрящего
- * с этим человеком есть общий поход: писать незнакомому человеку «из
- * ниоткуда» в проекте нечем сдерживать — ни модерации, ни блокировок,
- * а личный диалог заводится одной кнопкой. Признак считает сервер
- * (`hasSharedTrip`), потому что для него нужен состав обоих.
+ * **«Написать сообщение»** (01.12.2026). Раньше кнопка была только при
+ * общем походе (23.11.2026): писать незнакомому человеку «из ниоткуда»
+ * в проекте нечем сдерживать. Заказчик попросил кнопку в профиле —
+ * ограничение снято, кнопка есть у любого настоящего человека, кроме
+ * себя. Сервер личные диалоги и раньше открывал любому (`openDirect`
+ * проверяет только «не себе»), так что это фронтовая правка.
  *
  * Для себя (`isSelf`) показываем ссылку в свой профиль: человек часто
  * попадает сюда из участников похода и хочет поправить, что видно другим.
@@ -27,7 +29,14 @@ import UserAvatar from '@/components/ui/UserAvatar.vue'
 const route = useRoute()
 const router = useRouter()
 
-const person = ref<PublicUser | null>(null)
+/**
+ * Человек — в общем сторе, а не в локальном `ref`: тот же ответ нужен
+ * сайдбару и мобильному меню, которые живут в каркасе (01.12.2026).
+ * Второй запрос из каркаса был бы лишним, а расхождение данных — заметным.
+ */
+const viewed = useViewedPersonStore()
+const person = computed(() => viewed.person)
+
 const isLoading = ref(true)
 const isOpening = ref(false)
 const error = ref<string | null>(null)
@@ -48,14 +57,17 @@ async function load(id: string) {
   error.value = null
   writeError.value = null
 
+  // Сбрасываем предыдущего человека до запроса: при переходе от Анны
+  // к Борису сайдбар не должен показывать Анну, пока грузится Борис.
+  viewed.setPerson(null)
+
   try {
-    person.value = await getPublicUser(id)
+    viewed.setPerson(await getPublicUser(id))
   } catch (problem) {
     error.value =
       problem instanceof ApiError && problem.status === 404
         ? 'Человек не найден'
         : 'Не удалось загрузить профиль'
-    person.value = null
   } finally {
     isLoading.value = false
   }
@@ -92,6 +104,13 @@ watch(
   },
   { immediate: true },
 )
+
+/**
+ * Страница ушла — каркас не должен хранить «того, кого смотрели»:
+ * иначе следующий заход на `/people/:id` до ответа сервера показал бы
+ * в сайдбаре предыдущего человека.
+ */
+onUnmounted(() => viewed.setPerson(null))
 </script>
 
 <template>
@@ -129,7 +148,7 @@ watch(
         </div>
       </div>
 
-      <div v-if="person.hasSharedTrip" class="flex flex-col gap-1">
+      <div v-if="!person.isSelf" class="flex flex-col gap-1">
         <button
           type="button"
           class="self-start cursor-pointer rounded-xl bg-primary px-3 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
@@ -137,7 +156,7 @@ watch(
           data-test="person-write"
           @click="startDialog"
         >
-          Написать
+          Написать сообщение
         </button>
 
         <p v-if="writeError" class="text-xs text-muted" data-test="person-write-error">

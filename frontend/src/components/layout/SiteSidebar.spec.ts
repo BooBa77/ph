@@ -6,7 +6,9 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import SiteSidebar from '@/components/layout/SiteSidebar.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useViewedPersonStore } from '@/stores/viewedPerson'
 import type { User } from '@/api/types'
+import type { PublicUser } from '@/api/users'
 
 /**
  * Тесты колонки меню на десктопе.
@@ -57,6 +59,13 @@ function makeRouter(): Router {
           { path: 'gear', name: 'admin-gear', component: { template: '<div />' } },
         ],
       },
+      {
+        // Чужой профиль: режим колонки объявлен маршрутом (01.12.2026).
+        path: '/people/:id',
+        name: 'person',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person' },
+      },
     ],
   })
 }
@@ -78,8 +87,22 @@ function makeUser(isAdmin: boolean): User {
   }
 }
 
-async function mountSidebar(router: Router = makeRouter()) {
-  await router.push('/')
+/** Публичный профиль человека: как его отдаёт `GET /users/:id`. */
+function makePerson(overrides: Partial<PublicUser> = {}): PublicUser {
+  return {
+    id: 'u-1',
+    displayName: 'Анна',
+    avatarUrl: null,
+    location: 'Иркутск',
+    createdAt: '2026-03-01T10:00:00.000Z',
+    isSelf: false,
+    hasSharedTrip: false,
+    ...overrides,
+  }
+}
+
+async function mountSidebar(router: Router = makeRouter(), path = '/') {
+  await router.push(path)
   await router.isReady()
 
   const wrapper = mount(SiteSidebar, {
@@ -214,6 +237,43 @@ describe('SiteSidebar', () => {
     // место в потоке узкого экрана.
     expect(wrapper.get('nav').classes()).toContain('hidden')
     expect(wrapper.get('nav').classes()).toContain('md:flex')
+  })
+
+  /**
+   * Чужой профиль (01.12.2026): колонка показывает публичные разделы
+   * человека, а не мои. Главное, что проверяем: она называет, чья она,
+   * даёт вернуться к себе и не тащит мои личные разделы.
+   */
+  it('на странице чужого профиля показывает его разделы, а не мои', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson())
+    useAppStore().setLastProfilePath('/profile/settings')
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1')
+
+    expect(wrapper.get('nav').attributes('aria-label')).toBe('Разделы профиля: Анна')
+    expect(wrapper.get('[data-test="sidebar-person-name"]').text()).toBe('Анна')
+    expect(wrapper.get('[data-test="sidebar-person-caption"]').text()).toBe('Смотрите профиль')
+
+    const profile = wrapper.get('[data-test="sidebar-person-profile"]')
+    expect(profile.attributes('href')).toBe('/people/u-1')
+    expect(profile.classes()).toContain('text-primary')
+
+    const back = wrapper.get('[data-test="sidebar-person-back"]')
+    expect(back.attributes('href')).toBe('/profile/settings')
+
+    expect(wrapper.text()).not.toContain('Чек-листы')
+    expect(wrapper.text()).not.toContain('Настройки')
+  })
+
+  it('в своём же публичном профиле не предлагает «вернуться»', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson({ isSelf: true }))
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1')
+
+    expect(wrapper.get('[data-test="sidebar-person-caption"]').text()).toBe('Мой профиль')
+    expect(wrapper.find('[data-test="sidebar-person-back"]').exists()).toBe(false)
   })
 
   it('спрашивает подтверждение перед выходом', async () => {

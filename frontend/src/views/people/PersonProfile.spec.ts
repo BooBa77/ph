@@ -1,3 +1,4 @@
+import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,8 +15,9 @@ import PersonProfile from '@/views/people/PersonProfile.vue'
  * «на сайте с») и что удалённый или несуществующий человек не превращается
  * в пустую страницу — 404 объясняется словами.
  *
- * Плюс «Написать» (23.11.2026): кнопка есть только при общем походе
- * и ведёт в личный диалог, который заводит сервер.
+ * Плюс «Написать сообщение» (01.12.2026): кнопка есть у любого чужого
+ * профиля — прежнее условие «есть общий поход» снято заказчиком — и ведёт
+ * в личный диалог, который заводит сервер.
  */
 vi.mock('@/api/users', () => ({ getPublicUser: vi.fn() }))
 vi.mock('@/api/conversations', () => ({ openDirectConversation: vi.fn() }))
@@ -52,7 +54,9 @@ async function open(): Promise<{ wrapper: ReturnType<typeof mount>; router: Rout
   await router.push('/people/u-1')
   await router.isReady()
 
-  const wrapper = mount(PersonProfile, { global: { plugins: [router] } })
+  const wrapper = mount(PersonProfile, {
+    global: { plugins: [router, createPinia()] },
+  })
   await flushPromises()
 
   return { wrapper, router }
@@ -110,23 +114,28 @@ describe('PersonProfile', () => {
     expect(wrapper.find('[data-test="person-self-link"]').exists()).toBe(false)
   })
 
-  it('без общего похода кнопки «Написать» нет', async () => {
-    const { wrapper } = await open()
-
-    expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
-    expect(mockedConversations.openDirectConversation).not.toHaveBeenCalled()
-  })
-
-  it('при общем походе «Написать» открывает диалог и ведёт в него', async () => {
-    mocked.getPublicUser.mockResolvedValue(makePerson({ hasSharedTrip: true }))
-
+  it('у чужого профиля есть «Написать сообщение» и ведёт в диалог', async () => {
+    // Общего похода нет (makePerson по умолчанию), но кнопка теперь есть:
+    // прежнее ограничение снято, сервер личные диалоги открывал и раньше.
     const { wrapper, router } = await open()
 
-    await wrapper.find('[data-test="person-write"]').trigger('click')
+    const button = wrapper.get('[data-test="person-write"]')
+    expect(button.text()).toBe('Написать сообщение')
+
+    await button.trigger('click')
     await flushPromises()
 
     expect(mockedConversations.openDirectConversation).toHaveBeenCalledWith('u-1')
     expect(router.currentRoute.value.path).toBe('/messages/42')
+  })
+
+  it('у своего профиля кнопки «Написать сообщение» нет', async () => {
+    mocked.getPublicUser.mockResolvedValue(makePerson({ isSelf: true }))
+
+    const { wrapper } = await open()
+
+    expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
+    expect(mockedConversations.openDirectConversation).not.toHaveBeenCalled()
   })
 
   it('404 объясняется словами, а не пустой страницей', async () => {

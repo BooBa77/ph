@@ -10,6 +10,7 @@ import { useAppStore } from '@/stores/app'
 import { useMobileMenuStore, type MobileMenuEntry } from '@/stores/mobileMenu'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
+import { useViewedPersonStore } from '@/stores/viewedPerson'
 import type { TripTabCode } from '@/types/trips'
 
 /**
@@ -29,6 +30,7 @@ const auth = useAuthStore()
 const offline = useOfflineStore()
 const app = useAppStore()
 const route = useRoute()
+const viewed = useViewedPersonStore()
 const { isConfirming, isLoggingOut, ask, cancel, confirm } = useLogout()
 
 /** Панель: нужен фокус после открытия. */
@@ -37,9 +39,23 @@ const panel = ref<HTMLElement | null>(null)
 /** Какое меню открыто: за ним и содержимое. */
 const isSiteMenu = computed(() => menu.mode === 'site')
 
-const title = computed(() =>
-  isSiteMenu.value ? 'Разделы сайта' : (menu.context?.title ?? 'Разделы похода'),
-)
+/**
+ * Чужой профиль (01.12.2026): на `/people/:id` гамбургер показывает
+ * публичные разделы человека, как и колонка на десктопе. Режим берётся
+ * из маршрута, а не из загруженных данных — списки не мигают и совпадают
+ * с колонкой.
+ */
+const isPersonRoute = computed(() => route.meta.sidebar === 'person')
+
+const title = computed(() => {
+  if (isPersonRoute.value) {
+    if (viewed.isSelf) return 'Мой профиль'
+
+    return viewed.displayName ? `Профиль: ${viewed.displayName}` : 'Профиль'
+  }
+
+  return isSiteMenu.value ? 'Разделы сайта' : (menu.context?.title ?? 'Разделы похода')
+})
 
 /**
  * Разделы сайта: их отдаёт `siteSections`, тот же список кормит колонку
@@ -53,8 +69,32 @@ const siteEntries = computed(() => {
   return offline.isOnline ? all : all.filter((section) => section.to === '/trips')
 })
 
+/**
+ * Пункты чужого профиля: пока публичный раздел только один — «Профиль».
+ * Пункт ведёт на текущую страницу: это не переход, а подтверждение, что
+ * раздел открыт. «Мой профиль» возвращает к себе тем же путём, что и
+ * аватарка в шапке.
+ */
+const personEntries = computed<MobileMenuEntry[]>(() => {
+  const items: MobileMenuEntry[] = [
+    { key: 'person-profile', label: 'Профиль', icon: 'profile', to: route.fullPath },
+  ]
+
+  if (!viewed.isSelf) {
+    items.push({
+      key: 'person-back',
+      label: '← Мой профиль',
+      icon: 'profile',
+      to: app.lastProfilePath,
+    })
+  }
+
+  return items
+})
+
 /** Разделы сайта или вкладки похода — что открыли, то и показываем. */
 const entries = computed<MobileMenuEntry[]>(() => {
+  if (isPersonRoute.value) return personEntries.value
   if (!isSiteMenu.value) return menu.context?.items ?? []
   return siteEntries.value.map((section) => ({
     key: section.to,
@@ -193,6 +233,7 @@ onUnmounted(() => {
               class="flex min-h-11 items-center gap-3 rounded px-2.5 text-base text-muted no-underline transition-colors hover:bg-bg hover:text-text"
               active-class="bg-bg font-medium text-primary"
               data-test="mobile-menu-link"
+              @click="menu.close()"
             >
               <span class="h-5 w-5 shrink-0"><SidebarIcon :name="asSiteIcon(entry.icon)" /></span>
               <span class="truncate">{{ entry.label }}</span>

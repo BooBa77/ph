@@ -3,11 +3,13 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { siteSections } from '@/components/layout/site-sections'
 import { useLogout } from '@/composables/useLogout'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
+import { useViewedPersonStore } from '@/stores/viewedPerson'
 
 /**
  * Меню сайта — колонка на десктопе.
@@ -31,6 +33,7 @@ const offline = useOfflineStore()
 const app = useAppStore()
 const route = useRoute()
 const { isConfirming, isLoggingOut, ask, cancel, confirm } = useLogout()
+const viewed = useViewedPersonStore()
 
 /**
  * В офлайне в меню остаётся только «Походы».
@@ -64,6 +67,30 @@ function sectionTarget(section: { to: string }): string {
 function isTripsSection(section: { to: string }): boolean {
   return section.to === '/trips' && (route.path === '/trips' || route.path.startsWith('/trips/'))
 }
+
+/**
+ * Режим колонки (01.12.2026).
+ *
+ * На `/people/:id` — публичные разделы посещаемого человека, на остальных
+ * адресах — мои разделы сайта и кабинета. Режим берётся из маршрута
+ * (`meta.sidebar`), а не из загруженного человека: иначе при медленной сети
+ * колонка успела бы показаться «моей» и перерисоваться. Один и тот же
+ * признак читает и мобильное меню — списки не разъедутся.
+ */
+const isPersonMode = computed(() => route.meta.sidebar === 'person')
+
+/** id человека из адреса: ссылка «Профиль» ведёт на текущую страницу. */
+const personId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
+
+/** Имя в шапке блока: пока профиль грузится — нейтральное «Профиль». */
+const personName = computed(() => viewed.displayName || 'Профиль')
+
+/** Подпись колонки для скринридера: она тоже должна называть режим. */
+const navLabel = computed(() => {
+  if (!isPersonMode.value) return 'Разделы сайта'
+
+  return viewed.displayName ? `Разделы профиля: ${viewed.displayName}` : 'Разделы профиля'
+})
 </script>
 
 <template>
@@ -75,20 +102,68 @@ function isTripsSection(section: { to: string }): boolean {
   -->
   <nav
     class="hidden md:sticky md:top-[100px] md:flex md:max-h-[calc(100vh-7.5rem)] md:flex-col md:self-start md:overflow-y-auto"
-    aria-label="Разделы сайта"
+    :aria-label="navLabel"
+    data-test="site-sidebar"
   >
-    <RouterLink
-      v-for="section in sections"
-      :key="section.to"
-      :to="sectionTarget(section)"
-      class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
-      active-class="bg-surface font-medium text-primary"
-      :class="{ 'bg-surface font-medium text-primary': isTripsSection(section) }"
-      :aria-label="section.label"
-    >
-      <span class="h-5 w-5 shrink-0"><SidebarIcon :name="section.icon" /></span>
-      <span>{{ section.label }}</span>
-    </RouterLink>
+    <!--
+      Чужой профиль (01.12.2026): в колонке — публичные разделы человека,
+      чей профиль открыт. Шапка блока говорит, чьи это разделы, и как
+      вернуться к себе. Без неё режим был бы невидим: человек не помнит,
+      был ли тут «Чек-листы», и читает пропавшие пункты как поломку меню.
+      Пока профиль грузится, имя нейтральное — «Профиль».
+    -->
+    <template v-if="isPersonMode">
+      <div class="px-2 py-2" data-test="sidebar-person">
+        <div class="flex items-center gap-2 px-2 py-1">
+          <UserAvatar :src="viewed.avatarUrl" :alt="personName" :size="36" />
+
+          <div class="min-w-0">
+            <p class="truncate text-sm font-medium text-text" data-test="sidebar-person-name">
+              {{ personName }}
+            </p>
+            <p class="text-xs text-muted" data-test="sidebar-person-caption">
+              {{ viewed.isSelf ? 'Мой профиль' : 'Смотрите профиль' }}
+            </p>
+          </div>
+        </div>
+
+        <RouterLink
+          :to="{ name: 'person', params: { id: personId } }"
+          class="mt-1 flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
+          active-class="bg-surface font-medium text-primary"
+          aria-label="Профиль"
+          data-test="sidebar-person-profile"
+        >
+          <span class="h-5 w-5 shrink-0"><SidebarIcon name="profile" /></span>
+          <span>Профиль</span>
+        </RouterLink>
+
+        <RouterLink
+          v-if="!viewed.isSelf"
+          :to="app.lastProfilePath"
+          class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
+          aria-label="Мой профиль"
+          data-test="sidebar-person-back"
+        >
+          <span>← Мой профиль</span>
+        </RouterLink>
+      </div>
+    </template>
+
+    <template v-else>
+      <RouterLink
+        v-for="section in sections"
+        :key="section.to"
+        :to="sectionTarget(section)"
+        class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
+        active-class="bg-surface font-medium text-primary"
+        :class="{ 'bg-surface font-medium text-primary': isTripsSection(section) }"
+        :aria-label="section.label"
+      >
+        <span class="h-5 w-5 shrink-0"><SidebarIcon :name="section.icon" /></span>
+        <span>{{ section.label }}</span>
+      </RouterLink>
+    </template>
 
     <!-- Выход: отделён чертой, живёт внизу списка -->
     <div class="mt-3 border-t border-border pt-3">

@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import MobileMenu from '@/components/layout/MobileMenu.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
+import { useViewedPersonStore } from '@/stores/viewedPerson'
 import type { User } from '@/api/types'
 
 /**
@@ -36,6 +37,18 @@ function makeRouter(): Router {
         name: 'profile-calendar',
         component: { template: '<div />' },
       },
+      {
+        path: '/profile/personal',
+        name: 'profile-personal',
+        component: { template: '<div />' },
+      },
+      {
+        // Чужой профиль: режим меню объявлен маршрутом (01.12.2026).
+        path: '/people/:id',
+        name: 'person',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person' },
+      },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
     ],
   })
@@ -57,8 +70,8 @@ function makeUser(): User {
   }
 }
 
-async function mountMenu(router: Router = makeRouter()) {
-  await router.push('/')
+async function mountMenu(router: Router = makeRouter(), path = '/') {
+  await router.push(path)
   await router.isReady()
 
   const wrapper = mount(MobileMenu, {
@@ -255,6 +268,34 @@ describe('MobileMenu', () => {
     await flushPromises()
 
     expect(useMobileMenuStore().isOpen).toBe(false)
+  })
+
+  /**
+   * Чужой профиль (01.12.2026): гамбургер показывает те же публичные
+   * разделы человека, что и колонка на десктопе, а не мои.
+   */
+  it('на странице чужого профиля показывает его меню, а не мои разделы', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson({
+      id: 'u-1',
+      displayName: 'Анна',
+      avatarUrl: null,
+      location: 'Иркутск',
+      createdAt: '2026-03-01T10:00:00.000Z',
+      isSelf: false,
+      hasSharedTrip: false,
+    })
+
+    const { wrapper } = await mountMenu(router, '/people/u-1')
+    await openMenu(wrapper)
+
+    expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Профиль: Анна')
+
+    const links = wrapper.findAll('[data-test="mobile-menu-link"]')
+    expect(links.map((link) => link.text())).toEqual(['Профиль', '← Мой профиль'])
+    expect(links[0]?.attributes('href')).toBe('/people/u-1')
+    expect(links[1]?.attributes('href')).toBe('/profile/personal')
+    expect(wrapper.text()).not.toContain('Чек-листы')
   })
 
   it('не даёт прокручивать страницу под открытой панелью', async () => {
