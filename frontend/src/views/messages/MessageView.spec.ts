@@ -44,6 +44,7 @@ vi.mock('@/api/conversations', () => ({
   markConversationRead: mocks.markConversationRead,
   sendConversationMessage: mocks.sendConversationMessage,
   setConversationMuted: mocks.setConversationMuted,
+  openDirectConversation: vi.fn(),
   editConversationMessage: mocks.editConversationMessage,
   deleteConversationMessage: mocks.deleteConversationMessage,
 }))

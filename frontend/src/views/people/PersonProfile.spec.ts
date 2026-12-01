@@ -15,18 +15,31 @@ import PersonProfile from '@/views/people/PersonProfile.vue'
  * «на сайте с») и что удалённый или несуществующий человек не превращается
  * в пустую страницу — 404 объясняется словами.
  *
- * Плюс «Написать сообщение» (01.12.2026): кнопка есть у любого чужого
- * профиля — прежнее условие «есть общий поход» снято заказчиком — и ведёт
- * в личный диалог, который заводит сервер.
+ * Плюс переписка (01.12.2026): под карточкой стоит общий
+ * `ConversationThread`, кнопки «Написать сообщение» больше нет, у своего
+ * профиля переписки нет, а ссылка «Открыть переписку» появляется, когда
+ * компонент нашёл диалог. Сам компонент подменён заглушкой: его поведение
+ * проверяет `ConversationThread.spec.ts`, здесь важно место и режим.
  */
 vi.mock('@/api/users', () => ({ getPublicUser: vi.fn() }))
-vi.mock('@/api/conversations', () => ({ openDirectConversation: vi.fn() }))
+
+vi.mock('@/components/messages/ConversationThread.vue', () => ({
+  default: {
+    name: 'ConversationThread',
+    props: {
+      conversationId: { type: String, default: null },
+      peerUserId: { type: String, default: null },
+      readOnVisible: { type: Boolean, default: false },
+      listClass: { type: String, default: '' },
+    },
+    emits: ['update:conversation'],
+    template: '<div data-test="conversation-thread-stub" />',
+  },
+}))
 
 import * as api from '@/api/users'
-import * as conversations from '@/api/conversations'
 
 const mocked = vi.mocked(api)
-const mockedConversations = vi.mocked(conversations)
 
 function makePerson(overrides: Partial<PublicUser> = {}): PublicUser {
   return {
@@ -68,19 +81,6 @@ describe('PersonProfile', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocked.getPublicUser.mockResolvedValue(makePerson())
-    mockedConversations.openDirectConversation.mockResolvedValue({
-      id: '42',
-      kind: 'direct',
-      tripId: null,
-      title: 'Иван',
-      tripTitle: null,
-      peer: { id: 'u-1', displayName: 'Иван', avatarUrl: null },
-      lastMessage: null,
-      unreadCount: 0,
-      muted: false,
-      peerLastReadAt: null,
-      myLastReadAt: null,
-    })
   })
 
   it('показывает имя, город и «на сайте с»', async () => {
@@ -114,28 +114,41 @@ describe('PersonProfile', () => {
     expect(wrapper.find('[data-test="person-self-link"]').exists()).toBe(false)
   })
 
-  it('у чужого профиля есть «Написать сообщение» и ведёт в диалог', async () => {
-    // Общего похода нет (makePerson по умолчанию), но кнопка теперь есть:
-    // прежнее ограничение снято, сервер личные диалоги открывал и раньше.
-    const { wrapper, router } = await open()
+  it('под карточкой — переписка с этим человеком, без кнопки «Написать»', async () => {
+    const { wrapper } = await open()
 
-    const button = wrapper.get('[data-test="person-write"]')
-    expect(button.text()).toBe('Написать сообщение')
+    const thread = wrapper.getComponent({ name: 'ConversationThread' })
 
-    await button.trigger('click')
-    await flushPromises()
-
-    expect(mockedConversations.openDirectConversation).toHaveBeenCalledWith('u-1')
-    expect(router.currentRoute.value.path).toBe('/messages/42')
+    expect(thread.props('peerUserId')).toBe('u-1')
+    // Прочтение — только когда блок виден: на 390 чат ниже карточки.
+    expect(thread.props('readOnVisible')).toBe(true)
+    // Кнопка убрана решением заказчика: поле ввода уже здесь.
+    expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
   })
 
-  it('у своего профиля кнопки «Написать сообщение» нет', async () => {
+  it('у своего профиля переписки нет', async () => {
     mocked.getPublicUser.mockResolvedValue(makePerson({ isSelf: true }))
 
     const { wrapper } = await open()
 
-    expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
-    expect(mockedConversations.openDirectConversation).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="person-chat"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ConversationThread' }).exists()).toBe(false)
+  })
+
+  it('ссылка «Открыть переписку» появляется, когда диалог найден', async () => {
+    const { wrapper } = await open()
+
+    expect(wrapper.find('[data-test="person-chat-open"]').exists()).toBe(false)
+
+    wrapper.getComponent({ name: 'ConversationThread' }).vm.$emit('update:conversation', {
+      id: '42',
+    })
+    await flushPromises()
+
+    const link = wrapper.get('[data-test="person-chat-open"]')
+
+    expect(link.text()).toBe('Открыть переписку')
+    expect(link.attributes('href')).toBe('/messages/42')
   })
 
   it('404 объясняется словами, а не пустой страницей', async () => {

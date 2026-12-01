@@ -1,0 +1,1119 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+
+import {
+  deleteConversationMessage,
+  editConversationMessage,
+  getConversation,
+  listConversationMessages,
+  listConversations,
+  markConversationRead,
+  openDirectConversation,
+  sendConversationMessage,
+} from '@/api/conversations'
+import { ApiError } from '@/api/errors'
+import { respondAction, respondToAction } from '@/api/message-actions'
+import { useAuthStore } from '@/stores/auth'
+import { useConversationsStore } from '@/stores/conversations'
+import type { Conversation } from '@/types/conversations'
+import type { TripMessage } from '@/types/trips'
+import {
+  conversationHeading,
+  firstUnreadIndex,
+  isPaymentRequest,
+  rowAction,
+} from '@/utils/conversations'
+import { markdownToHtml } from '@/utils/markdown'
+
+/**
+ * Переписка диалога: лента, поле ввода, правка/удаление, «Прочитано»
+ * и карточка действия (01.12.2026).
+ *
+ * **Зачем отдельный компонент.** До этого вся переписка жила в
+ * `MessageView.vue` — экране `/messages/:id`. Заказчик попросил чат прямо
+ * в профиле человека, и второй экземпляр той же логики означал бы второй
+ * мессенджер: разъехались бы правка, удаление, «Прочитано», действия и
+ * живость. Поэтому тело переписки вынесено сюда, а хозяева (`MessageView`
+ * и `PersonProfile`) дают ему место, шапку и ссылку. Экран `/messages/:id`
+ * остаётся полным вариантом того же диалога.
+ *
+ * **Два режима адресации.** `conversationId` — диалог уже известен (экран
+ * `/messages/:id`). `peerUserId` — известен человек (профиль): компонент
+ * ищет **свой** личный диалог с ним в `GET /api/conversations` и не создаёт
+ * пустой диалог от простого просмотра профиля. Если переписки ещё не было,
+ * показывается пустое состояние и поле ввода; первое отправленное сообщение
+ * открывает диалог идемпотентным `POST /api/conversations/direct`.
+ *
+ * **Прочтение** (заказчик, 01.12.2026). На экране диалога оно ставится при
+ * открытии, как раньше. В профиле — только когда блок реально виден на
+ * экране (`IntersectionObserver`): на 1440 чат виден сразу, на 390 он ниже
+ * карточки, и заход в профиль не должен гасить непрочитанное, которое
+ * человек ещё не видел. Отметка идёт через стор ленты, поэтому счётчики
+ * правой колонки и мобильной панели не расходятся с перепиской.
+ *
+ * **Живость.** Пока компонент смонтирован, он держит поток переписки через
+ * `stores/conversations.ts` (`hold()`), а событие применяет к открытой
+ * ленте. Второе соединение не открывается: поток на человека один на всё
+ * приложение.
+ *
+ * **История** — та же, что была на экране: первая страница 50 сообщений,
+ * дальше «Показать более ранние» по курсору `before`. Курсор — id, а не
+ * дата: две записи с одинаковым `created_at` — обычное дело.
+ */
+const props = withDefaults(
+  defineProps<{
+    /** Диалог известен (экран `/messages/:id`). */
+    conversationId?: string | null
+    /** Человек известен (профиль): искать свой личный диалог с ним. */
+    peerUserId?: string | null
+    /** Не отмечать прочитанным, пока блок не попал в видимую область. */
+    readOnVisible?: boolean
+    /** Классы высоты списка: у профиля блок ниже, чем полный экран. */
+    listClass?: string
+  }>(),
+  {
+    conversationId: null,
+    peerUserId: null,
+    readOnVisible: false,
+    listClass: 'max-h-[60vh]',
+  },
+)
+
+const emit = defineEmits<{
+  'update:conversation': [conversation: Conversation | null]
+}>()
+
+const router = useRouter()
+const auth = useAuthStore()
+
+/** Размер страницы: столько же, сколько у чатов похода по умолчанию. */
+const PAGE_SIZE = 50
+
+const conversation = ref<Conversation | null>(null)
+const messages = ref<TripMessage[]>([])
+const hasMore = ref(false)
+const isLoading = ref(true)
+const isLoadingMore = ref(false)
+const isSending = ref(false)
+const error = ref<string | null>(null)
+const draft = ref('')
+
+/**
+ * «Сообщение отправителю» к ответу на перевод (24.11.2026) — отдельно от
+ * `draft`: это поле живёт в карточке действия и уходит либо вместе
+ * с «Подтверждаю», либо само по себе обычным сообщением.
+ */
+const replyDraft = ref('')
+const isAnswering = ref(false)
+const actionError = ref<string | null>(null)
+
+const listEl = ref<HTMLElement | null>(null)
+const rootEl = ref<HTMLElement | null>(null)
+
+/** Правка и удаление своего сообщения (25.11.2026). */
+const editingId = ref<string | null>(null)
+const editDraft = ref('')
+const isSavingEdit = ref(false)
+const deletingId = ref<string | null>(null)
+const isDeleting = ref(false)
+
+/**
+ * Граница прочтения, снятая из диалога при открытии (25.11.2026):
+ * разделитель «Новые сообщения» относится к моменту входа, а не к текущему
+ * `last_read_at`, который после отметки уже сдвинут.
+ */
+const readBoundary = ref<string | null>(null)
+const hasUnread = ref(false)
+
+/** Наблюдатель видимости блока в профиле (только при `readOnVisible`). */
+let observer: IntersectionObserver | null = null
+
+/** Мой id: по нему отличаем свои сообщения от чужих. */
+const myId = computed(() => auth.user?.id ?? null)
+
+/** Заголовок для aria-подписи поля ввода. */
+const heading = computed(
+  () => conversation.value?.peer?.displayName ?? conversation.value?.title ?? 'диалог',
+)
+
+/** Действие диалога — одно, и какое именно, решает сервер (24.11.2026). */
+const action = computed(() =>
+  conversation.value ? rowAction(conversation.value) : null,
+)
+
+const isConfirmable = computed(() => action.value?.canRespond === true)
+
+const isClaimAction = computed(
+  () => action.value?.kind === 'virtual_claim' && action.value.canRespond === true,
+)
+
+const isPaymentRequestAction = computed(
+  () => conversation.value !== null && isPaymentRequest(conversation.value),
+)
+
+const actionTitle = computed(() => {
+  const row = conversation.value
+
+  if (!row) return ''
+
+  if (isClaimAction.value) return 'Передача аккаунта'
+
+  return isConfirmable.value ? conversationHeading(row) : 'Организатор запросил платёж'
+})
+
+function isOwn(message: TripMessage): boolean {
+  return message.senderId !== null && message.senderId === myId.value
+}
+
+/**
+ * Можно ли править и удалять это сообщение: только своё и только реплику.
+ * Системное — история событий, у неё нет автора; сообщение с денежным
+ * действием принадлежит серверу.
+ */
+function canModify(message: TripMessage): boolean {
+  if (message.isSystem || !isOwn(message)) return false
+
+  return message.action === null || message.action === undefined
+}
+
+function startEdit(message: TripMessage): void {
+  if (!canModify(message) || isSavingEdit.value) return
+
+  editingId.value = message.id
+  editDraft.value = message.body
+  deletingId.value = null
+  error.value = null
+}
+
+function cancelEdit(): void {
+  editingId.value = null
+  editDraft.value = ''
+}
+
+async function saveEdit(): Promise<void> {
+  const row = conversation.value
+  const messageId = editingId.value
+  const body = editDraft.value.trim()
+
+  if (!row || !messageId || !body || isSavingEdit.value) return
+
+  isSavingEdit.value = true
+  error.value = null
+
+  try {
+    const updated = await editConversationMessage(row.id, messageId, body)
+
+    messages.value = messages.value.map((message) =>
+      message.id === updated.id ? updated : message,
+    )
+    editingId.value = null
+    editDraft.value = ''
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось изменить сообщение'
+  } finally {
+    isSavingEdit.value = false
+  }
+}
+
+function askDelete(message: TripMessage): void {
+  if (!canModify(message) || isDeleting.value) return
+
+  deletingId.value = message.id
+  editingId.value = null
+  error.value = null
+}
+
+function cancelDelete(): void {
+  deletingId.value = null
+}
+
+async function confirmDelete(): Promise<void> {
+  const row = conversation.value
+  const messageId = deletingId.value
+
+  if (!row || !messageId || isDeleting.value) return
+
+  isDeleting.value = true
+  error.value = null
+
+  try {
+    await deleteConversationMessage(row.id, messageId)
+
+    messages.value = messages.value.filter((message) => message.id !== messageId)
+    deletingId.value = null
+    await feed.refresh()
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось удалить сообщение'
+  } finally {
+    isDeleting.value = false
+  }
+}
+
+const unreadFromIndex = computed<number | null>(() => {
+  if (!hasUnread.value) return null
+
+  return firstUnreadIndex(messages.value, readBoundary.value, myId.value)
+})
+
+const lastOwnId = computed(() => {
+  for (let index = messages.value.length - 1; index >= 0; index -= 1) {
+    const message = messages.value[index]
+
+    if (!message) continue
+    if (!message.isSystem && isOwn(message)) return message.id
+  }
+
+  return null
+})
+
+function isRead(message: TripMessage): boolean {
+  const readAt = conversation.value?.peerLastReadAt
+
+  return readAt !== null && readAt !== undefined && message.createdAt <= readAt
+}
+
+function showReadMark(message: TripMessage): boolean {
+  return (
+    conversation.value?.kind === 'direct' &&
+    message.id === lastOwnId.value &&
+    isRead(message)
+  )
+}
+
+function time(iso: string): string {
+  return new Date(iso).toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function day(iso: string): string {
+  return new Date(iso).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  })
+}
+
+function startsDay(index: number): boolean {
+  if (index === 0) return true
+
+  const current = messages.value[index]
+  const previous = messages.value[index - 1]
+
+  if (!current || !previous) return true
+
+  return day(current.createdAt) !== day(previous.createdAt)
+}
+
+function bodyHtml(message: TripMessage): string {
+  return markdownToHtml(message.body, {}, {})
+}
+
+async function scrollToBottom(): Promise<void> {
+  await nextTick()
+
+  if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
+}
+
+async function scrollToFirstUnread(): Promise<boolean> {
+  await nextTick()
+
+  const list = listEl.value
+  const divider = list?.querySelector<HTMLElement>('[data-test="message-unread"]')
+
+  if (!list || !divider) return false
+
+  const gap = 8
+  const top =
+    divider.getBoundingClientRect().top -
+    list.getBoundingClientRect().top +
+    list.scrollTop -
+    gap
+
+  list.scrollTop = Math.max(0, top)
+
+  return true
+}
+
+/** Сбросить состояние перед новым диалогом или человеком. */
+function reset(): void {
+  observer?.disconnect()
+  observer = null
+
+  conversation.value = null
+  emit('update:conversation', null)
+
+  messages.value = []
+  hasMore.value = false
+  isLoading.value = true
+  isLoadingMore.value = false
+  isSending.value = false
+  error.value = null
+  draft.value = ''
+  replyDraft.value = ''
+  actionError.value = null
+  isAnswering.value = false
+  editingId.value = null
+  editDraft.value = ''
+  deletingId.value = null
+  readBoundary.value = null
+  hasUnread.value = false
+}
+
+/** Блок переписки виден на экране хотя бы частично. */
+function isOnScreen(): boolean {
+  const el = rootEl.value
+
+  if (!el) return false
+
+  const rect = el.getBoundingClientRect()
+  const height = window.innerHeight || document.documentElement.clientHeight
+
+  return rect.bottom > 0 && rect.top < height
+}
+
+/**
+ * Отметить диалог прочитанным.
+ *
+ * `force` — пришло новое сообщение, пока блок на экране: отметку нужно
+ * повторить, хотя первая уже была. Без `force` повторный показ блока
+ * запрос не дублирует.
+ */
+async function markReadNow(force = false): Promise<void> {
+  const row = conversation.value
+
+  if (!row) return
+  if (!force && row.unreadCount === 0) return
+
+  try {
+    await markConversationRead(row.id)
+    conversation.value = { ...row, unreadCount: 0 }
+    feed.clearUnread(row.id)
+  } catch {
+    // Счётчик в колонке промолчит до следующего обновления — не беда.
+  }
+}
+
+/**
+ * Отметка прочтения, когда блок виден.
+ *
+ * В профиле отметка идёт через стор (`feed.markRead`), чтобы строка ленты
+ * и бейдж обнулились там же; если строки ещё нет — обычным запросом.
+ */
+async function markVisibleRead(row: Conversation | null): Promise<void> {
+  if (row) {
+    await feed.markRead(row)
+    conversation.value = { ...conversation.value!, unreadCount: 0 }
+    return
+  }
+
+  await markReadNow()
+}
+
+/**
+ * Наблюдать за видимостью блока (профиль).
+ *
+ * Без `IntersectionObserver` (старый браузер, jsdom) считаем блок видимым:
+ * иначе непрочитанное не гасло бы никогда. В обычном браузере наблюдатель
+ * есть, и на 390 чат ниже карточки остаётся непрочитанным до прокрутки.
+ */
+function setupVisibility(): void {
+  observer?.disconnect()
+
+  if (typeof IntersectionObserver === 'undefined') {
+    void markReadNow()
+    return
+  }
+
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void markReadNow()
+    },
+    { threshold: 0.2 },
+  )
+
+  if (rootEl.value) observer.observe(rootEl.value)
+}
+
+/**
+ * Открыть диалог по id: диалог, первая страница, прокрутка и прочтение.
+ *
+ * Отметку ставим последней и молча: непрочитанное — счётчик, а не условие
+ * показа переписки. Ошибка отметки не должна прятать чат.
+ */
+async function open(id: string): Promise<void> {
+  reset()
+
+  try {
+    const fresh = await getConversation(id)
+
+    conversation.value = fresh
+    emit('update:conversation', fresh)
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError && (problem.status === 403 || problem.status === 404)
+        ? 'Диалог не найден или недоступен'
+        : 'Не удалось открыть диалог'
+    isLoading.value = false
+    return
+  }
+
+  /**
+   * Границу прочтения запоминаем сразу, до отметки: после `POST /read`
+   * первое непрочитанное уже не вычислить.
+   */
+  readBoundary.value = conversation.value.myLastReadAt ?? null
+  hasUnread.value = conversation.value.unreadCount > 0
+
+  try {
+    const page = await listConversationMessages(id, { limit: PAGE_SIZE })
+
+    messages.value = page.messages
+    hasMore.value = page.hasMore
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось загрузить сообщения'
+  } finally {
+    isLoading.value = false
+  }
+
+  const moved = await scrollToFirstUnread()
+
+  if (!moved) await scrollToBottom()
+
+  if (props.readOnVisible) setupVisibility()
+  else void markReadNow(true)
+}
+
+/**
+ * Найти свой личный диалог с человеком (профиль).
+ *
+ * Пустой диалог от просмотра профиля не создаём: `GET /conversations`
+ * показывает только то, что уже есть. Создастся он первым сообщением.
+ */
+async function findByPeer(peerUserId: string): Promise<void> {
+  try {
+    const data = await listConversations()
+    const found = data.conversations.find(
+      (row) => row.kind === 'direct' && row.peer?.id === peerUserId,
+    )
+
+    if (!found) {
+      isLoading.value = false
+      return
+    }
+
+    await open(found.id)
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось открыть диалог'
+    isLoading.value = false
+  }
+}
+
+async function start(): Promise<void> {
+  const id = props.conversationId
+
+  if (id) {
+    await open(id)
+    return
+  }
+
+  const peerUserId = props.peerUserId
+
+  if (!peerUserId) {
+    reset()
+    isLoading.value = false
+    error.value = 'Диалог не найден'
+    return
+  }
+
+  reset()
+  await findByPeer(peerUserId)
+}
+
+/**
+ * Страница истории выше — по курсору `before`. Прокрутку держим на месте:
+ * после вставки сообщений сверху компенсируем высоту.
+ */
+async function loadOlder(): Promise<void> {
+  const first = messages.value[0]
+
+  if (!first || !hasMore.value || isLoadingMore.value) return
+
+  isLoadingMore.value = true
+  const list = listEl.value
+
+  const before = list ? list.scrollHeight : 0
+  const keepTop = list ? list.scrollTop : 0
+
+  try {
+    const page = await listConversationMessages(conversation.value?.id ?? '', {
+      before: first.id,
+      limit: PAGE_SIZE,
+    })
+
+    messages.value = [...page.messages, ...messages.value]
+    hasMore.value = page.hasMore
+
+    await nextTick()
+
+    if (listEl.value && list) {
+      listEl.value.scrollTop = listEl.value.scrollHeight - before + keepTop
+    }
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось загрузить историю'
+  } finally {
+    isLoadingMore.value = false
+  }
+}
+
+function onScroll(): void {
+  const list = listEl.value
+
+  if (list && list.scrollTop <= 24) void loadOlder()
+}
+
+/** Диалог, к которому можно отправлять: существующий или только что созданный. */
+async function ensureConversation(): Promise<Conversation | null> {
+  if (conversation.value) return conversation.value
+
+  if (!props.peerUserId) return null
+
+  const created = await openDirectConversation(props.peerUserId)
+
+  conversation.value = created
+  emit('update:conversation', created)
+
+  return created
+}
+
+async function send(): Promise<void> {
+  const body = draft.value.trim()
+
+  if (!body || isSending.value) return
+
+  isSending.value = true
+  error.value = null
+
+  try {
+    const row = await ensureConversation()
+
+    if (!row) return
+
+    const message = await sendConversationMessage(row.id, body)
+
+    messages.value = [...messages.value, message]
+    draft.value = ''
+    // Строка ленты должна показать это же сообщение: событие своего автора
+    // стор не применяет, а ответ ручки уже всё принёс.
+    feed.rememberMessage(row.id, message)
+    await scrollToBottom()
+
+    // Человек только что писал в чате — переписка прочитана.
+    if (props.readOnVisible) await markReadNow(true)
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось отправить сообщение'
+  } finally {
+    isSending.value = false
+  }
+}
+
+/** Перечитать диалог и строку ленты после ответа на действие (24.11.2026). */
+async function reloadAfterAnswer(): Promise<void> {
+  const row = conversation.value
+
+  if (!row) return
+
+  try {
+    const fresh = await getConversation(row.id)
+
+    conversation.value = fresh
+    emit('update:conversation', fresh)
+
+    const incoming = fresh.lastMessage
+
+    if (incoming && !messages.value.some((message) => message.id === incoming.id)) {
+      messages.value = [...messages.value, incoming]
+      await scrollToBottom()
+    }
+  } catch {
+    // Ответ уже прошёл; следующий опрос догонит.
+  }
+
+  await feed.refresh()
+}
+
+async function answerClaim(result: 'confirmed' | 'disputed'): Promise<void> {
+  const current = action.value
+
+  if (!current || isAnswering.value) return
+
+  isAnswering.value = true
+  actionError.value = null
+
+  try {
+    await respondAction(current.id, result)
+    await reloadAfterAnswer()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось ответить'
+  } finally {
+    isAnswering.value = false
+  }
+}
+
+async function answer(): Promise<void> {
+  const current = action.value
+
+  if (!current || isAnswering.value) return
+
+  isAnswering.value = true
+  actionError.value = null
+
+  try {
+    await respondToAction(current.id, replyDraft.value)
+    replyDraft.value = ''
+    await reloadAfterAnswer()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось ответить'
+  } finally {
+    isAnswering.value = false
+  }
+}
+
+async function replyToSender(): Promise<void> {
+  const row = conversation.value
+  const body = replyDraft.value.trim()
+
+  if (!row || !body || isAnswering.value) return
+
+  isAnswering.value = true
+  actionError.value = null
+
+  try {
+    const message = await sendConversationMessage(row.id, body)
+
+    messages.value = [...messages.value, message]
+    replyDraft.value = ''
+    feed.rememberMessage(row.id, message)
+    await scrollToBottom()
+    await reloadAfterAnswer()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось отправить сообщение'
+  } finally {
+    isAnswering.value = false
+  }
+}
+
+/** «Перейти» из просьбы организатора о платеже (24.11.2026). */
+function openFinance(): void {
+  const tripId = action.value?.payload?.tripId
+
+  if (typeof tripId !== 'string') return
+
+  void router.push({ path: `/trips/${tripId}`, query: { tab: 'finance' } })
+}
+
+/** Лента диалогов: через неё приходят события и уходит отметка прочтения. */
+const feed = useConversationsStore()
+
+/**
+ * Держать поток, пока блок на странице (25.11.2026). Второго соединения
+ * не будет: `hold()` стор считает подписчиков, а поток на человека один.
+ */
+const releaseFeed = feed.hold()
+
+const stopEvents = feed.onEvent((event, row) => {
+  const openId = conversation.value?.id
+
+  if (!openId || String(event.conversationId) !== openId) return
+  if (event.actorId === myId.value) return
+
+  if (event.kind === 'read') {
+    if (!conversation.value) return
+    conversation.value = { ...conversation.value, peerLastReadAt: event.at }
+    return
+  }
+
+  if (event.kind === 'message_updated') {
+    const { messageId, body } = event
+
+    if (messageId === undefined || body === undefined) return
+
+    messages.value = messages.value.map((message) =>
+      message.id === messageId ? { ...message, body } : message,
+    )
+    return
+  }
+
+  if (event.kind === 'message_deleted') {
+    const { messageId } = event
+
+    if (messageId === undefined) return
+
+    messages.value = messages.value.filter((message) => message.id !== messageId)
+
+    if (editingId.value === messageId) cancelEdit()
+    if (deletingId.value === messageId) deletingId.value = null
+
+    return
+  }
+
+  const incoming = row?.lastMessage
+  const list = listEl.value
+  /**
+   * Прокрутку догоняем, только если человек читал последние сообщения:
+   * иначе приход нового выдернул бы его из истории, которую он листает.
+   */
+  const atBottom = !list || list.scrollHeight - list.scrollTop - list.clientHeight < 120
+
+  if (incoming && !messages.value.some((message) => message.id === incoming.id)) {
+    messages.value = [...messages.value, incoming]
+    if (atBottom) void scrollToBottom()
+  }
+
+  /**
+   * Локальный счётчик тоже растёт. Без этого профиль, до чата которого
+   * ещё не долистали, не отметил бы его прочитанным позже: `markReadNow`
+   * смотрит на `unreadCount` диалога, а он приходит только при открытии.
+   */
+  if (conversation.value) {
+    conversation.value = {
+      ...conversation.value,
+      unreadCount: conversation.value.unreadCount + 1,
+    }
+  }
+
+  // Диалог виден — пришедшее сообщение прочитано сразу: бейдж не растёт.
+  if (!props.readOnVisible || isOnScreen()) {
+    void markVisibleRead(row)
+  }
+})
+
+onUnmounted(() => {
+  observer?.disconnect()
+  observer = null
+  stopEvents()
+  releaseFeed()
+})
+
+watch(
+  () => [props.conversationId, props.peerUserId] as const,
+  () => {
+    void start()
+  },
+  { immediate: true },
+)
+</script>
+
+<template>
+  <div ref="rootEl" class="flex flex-col gap-3" data-test="conversation-thread">
+    <p v-if="isLoading" class="text-sm text-muted" data-test="message-loading">
+      Загружаем переписку…
+    </p>
+
+    <template v-else-if="conversation || peerUserId">
+      <!--
+        Действие диалога (24.11.2026). Та же карточка, что в правой колонке
+        и мобильной панели, но здесь: человек, открывший переписку по прямой
+        ссылке или в профиле, должен подтвердить перевод на месте. Действие
+        одно — его выбрал сервер (`Conversation.action`).
+      -->
+      <section
+        v-if="action"
+        class="flex flex-col gap-2 rounded-xl border border-border bg-surface px-4 py-3"
+        data-test="message-action"
+      >
+        <p class="text-sm font-medium text-text" data-test="message-action-title">
+          {{ actionTitle }}
+        </p>
+
+        <p
+          v-if="actionError"
+          class="text-xs text-muted"
+          data-test="message-action-error"
+        >
+          {{ actionError }}
+        </p>
+
+        <template v-if="isClaimAction">
+          <p class="text-xs text-muted">
+            Этот аккаунт раньше вёл человек без аккаунта. Подтверди, что запись
+            твоя, — история походов перейдёт к тебе, а запись исчезнет.
+          </p>
+
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isAnswering"
+              data-test="message-claim-confirm"
+              @click="answerClaim('confirmed')"
+            >
+              ОК
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl border border-border px-4 py-2 text-sm text-text disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isAnswering"
+              data-test="message-claim-decline"
+              @click="answerClaim('disputed')"
+            >
+              Не знаю такого
+            </button>
+          </div>
+        </template>
+
+        <template v-else-if="isConfirmable">
+          <div class="flex gap-2">
+            <input
+              v-model="replyDraft"
+              type="text"
+              class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+              placeholder="Сообщение отправителю:"
+              aria-label="Сообщение отправителю"
+              data-test="message-reply-input"
+            />
+            <button
+              type="button"
+              class="shrink-0 cursor-pointer rounded-xl border border-border px-3 py-2 text-sm text-text disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!replyDraft.trim() || isAnswering"
+              data-test="message-reply-send"
+              @click="replyToSender"
+            >
+              →
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="w-full cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isAnswering"
+            data-test="message-confirm"
+            @click="answer"
+          >
+            Подтверждаю
+          </button>
+        </template>
+
+        <!-- Просьба организатора о платеже: отвечать нечем, только «Перейти». -->
+        <button
+          v-else-if="isPaymentRequestAction"
+          type="button"
+          class="w-full cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white"
+          data-test="message-go-finance"
+          @click="openFinance"
+        >
+          Перейти
+        </button>
+      </section>
+
+      <p v-if="error" class="text-sm text-muted" data-test="message-error">{{ error }}</p>
+
+      <p
+        v-if="messages.length === 0"
+        class="text-sm text-muted"
+        data-test="message-empty"
+      >
+        Пока пусто — напиши первым.
+      </p>
+
+      <ol
+        v-else
+        ref="listEl"
+        :class="[
+          'flex flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-surface p-3',
+          listClass,
+        ]"
+        data-test="message-list"
+        @scroll.passive="onScroll"
+      >
+        <li v-if="hasMore" class="text-center">
+          <button
+            type="button"
+            class="cursor-pointer text-xs text-primary hover:underline disabled:opacity-50"
+            :disabled="isLoadingMore"
+            data-test="message-more"
+            @click="loadOlder"
+          >
+            {{ isLoadingMore ? 'Загружаем…' : 'Показать более ранние' }}
+          </button>
+        </li>
+
+        <li v-for="(message, index) in messages" :key="message.id" class="flex flex-col gap-1">
+          <p
+            v-if="startsDay(index)"
+            class="text-center text-xs text-muted"
+            :data-test="`message-day-${index}`"
+          >
+            {{ day(message.createdAt) }}
+          </p>
+
+          <!--
+            Разделитель «Новые сообщения» (25.11.2026): перед первым
+            непрочитанным; граница снята до `POST /read` и не двигается,
+            пока блок открыт.
+          -->
+          <p
+            v-if="index === unreadFromIndex"
+            class="flex items-center gap-2 text-center text-xs text-primary"
+            data-test="message-unread"
+          >
+            <span class="h-px flex-1 bg-primary/40" />
+            Новые сообщения
+            <span class="h-px flex-1 bg-primary/40" />
+          </p>
+
+          <div v-if="message.isSystem" class="text-center text-xs text-muted">
+            {{ message.body }}
+          </div>
+
+          <div
+            v-else
+            class="max-w-[85%] rounded-xl px-3 py-2"
+            :class="[
+              // Форма правки — на всю ширину: в узком пузыре текст
+              // обрезался бы, а править его вслепую нельзя.
+              editingId === message.id ? 'w-full max-w-full' : '',
+              isOwn(message)
+                ? 'self-end border border-primary/40 bg-primary/10'
+                : 'self-start bg-field',
+            ]"
+            :data-test="`message-${message.id}`"
+          >
+            <div
+              v-if="!isOwn(message) && conversation?.kind !== 'direct'"
+              class="mb-1 text-xs font-medium text-text"
+            >
+              {{ message.senderName ?? 'Кто-то' }}
+            </div>
+
+            <div
+              v-if="editingId === message.id"
+              class="flex flex-col gap-2"
+              data-test="message-edit-form"
+            >
+              <textarea
+                v-model="editDraft"
+                rows="2"
+                class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+                aria-label="Новый текст сообщения"
+                data-test="message-edit-input"
+                @keydown.enter.exact.prevent="saveEdit"
+              />
+              <div class="flex justify-end gap-3 text-xs">
+                <button
+                  type="button"
+                  class="cursor-pointer text-muted"
+                  data-test="message-edit-cancel"
+                  @click="cancelEdit"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                  :disabled="!editDraft.trim() || isSavingEdit"
+                  data-test="message-edit-save"
+                  @click="saveEdit"
+                >
+                  Сохранить
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-else
+              class="chat-message text-sm leading-relaxed text-text"
+              v-html="bodyHtml(message)"
+            />
+
+            <div
+              v-if="deletingId === message.id"
+              class="mt-1 flex flex-wrap items-center justify-end gap-2 text-xs"
+              data-test="message-delete-row"
+            >
+              <span class="text-muted">Удалить сообщение?</span>
+              <button
+                type="button"
+                class="cursor-pointer text-muted"
+                data-test="message-delete-cancel"
+                @click="cancelDelete"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                :disabled="isDeleting"
+                data-test="message-delete-confirm"
+                @click="confirmDelete"
+              >
+                Удалить
+              </button>
+            </div>
+
+            <div
+              v-else-if="canModify(message) && editingId !== message.id"
+              class="mt-1 flex items-center justify-end gap-3 text-xs text-muted"
+            >
+              <button
+                type="button"
+                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                data-test="message-edit"
+                @click="startEdit(message)"
+              >
+                Изменить
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                data-test="message-delete"
+                @click="askDelete(message)"
+              >
+                Удалить
+              </button>
+            </div>
+
+            <div class="mt-1 flex items-baseline justify-end gap-2 text-xs text-muted">
+              <span v-if="showReadMark(message)" data-test="message-read">Прочитано</span>
+              <span>{{ time(message.createdAt) }}</span>
+            </div>
+          </div>
+        </li>
+      </ol>
+
+      <form class="flex flex-col gap-2" @submit.prevent="send">
+        <textarea
+          v-model="draft"
+          rows="2"
+          class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+          placeholder="Написать…"
+          :aria-label="`Написать в ${heading}`"
+          data-test="message-input"
+          @keydown.enter.exact.prevent="send"
+        />
+
+        <button
+          type="submit"
+          class="self-end cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!draft.trim() || isSending"
+          data-test="message-send"
+        >
+          Отправить
+        </button>
+      </form>
+    </template>
+
+    <p v-else-if="error" class="text-sm text-muted" data-test="message-error">{{ error }}</p>
+  </div>
+</template>
