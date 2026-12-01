@@ -61,9 +61,12 @@ import { markdownToHtml } from '@/utils/markdown'
  * ленте. Второе соединение не открывается: поток на человека один на всё
  * приложение.
  *
- * **История** — та же, что была на экране: первая страница 50 сообщений,
- * дальше «Показать более ранние» по курсору `before`. Курсор — id, а не
- * дата: две записи с одинаковым `created_at` — обычное дело.
+ * **Две длины переписки** (02.12.2026). Полный экран `/messages/:id` —
+ * первая страница 50 сообщений и «Показать более ранние» по курсору
+ * `before` (курсор — id, а не дата: две записи с одинаковым `created_at` —
+ * обычное дело). Короткая версия в профиле — только последние 5 без
+ * истории: `pageSize = 5` и `showHistory = false`; поле ввода остаётся,
+ * а за полной историей ведёт ссылка «Вся переписка».
  */
 const props = withDefaults(
   defineProps<{
@@ -75,12 +78,18 @@ const props = withDefaults(
     readOnVisible?: boolean
     /** Классы высоты списка: у профиля блок ниже, чем полный экран. */
     listClass?: string
+    /** Сколько сообщений грузить за раз: 50 на полном экране, 5 в профиле. */
+    pageSize?: number
+    /** Показывать ли историю и кнопку «Показать более ранние». */
+    showHistory?: boolean
   }>(),
   {
     conversationId: null,
     peerUserId: null,
     readOnVisible: false,
     listClass: 'max-h-[60vh]',
+    pageSize: 50,
+    showHistory: true,
   },
 )
 
@@ -90,9 +99,6 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const auth = useAuthStore()
-
-/** Размер страницы: столько же, сколько у чатов похода по умолчанию. */
-const PAGE_SIZE = 50
 
 const conversation = ref<Conversation | null>(null)
 const messages = ref<TripMessage[]>([])
@@ -469,7 +475,7 @@ async function open(id: string): Promise<void> {
   hasUnread.value = conversation.value.unreadCount > 0
 
   try {
-    const page = await listConversationMessages(id, { limit: PAGE_SIZE })
+    const page = await listConversationMessages(id, { limit: props.pageSize })
 
     messages.value = page.messages
     hasMore.value = page.hasMore
@@ -540,6 +546,8 @@ async function start(): Promise<void> {
  * после вставки сообщений сверху компенсируем высоту.
  */
 async function loadOlder(): Promise<void> {
+  if (!props.showHistory) return
+
   const first = messages.value[0]
 
   if (!first || !hasMore.value || isLoadingMore.value) return
@@ -553,7 +561,7 @@ async function loadOlder(): Promise<void> {
   try {
     const page = await listConversationMessages(conversation.value?.id ?? '', {
       before: first.id,
-      limit: PAGE_SIZE,
+      limit: props.pageSize,
     })
 
     messages.value = [...page.messages, ...messages.value]
@@ -573,6 +581,8 @@ async function loadOlder(): Promise<void> {
 }
 
 function onScroll(): void {
+  if (!props.showHistory) return
+
   const list = listEl.value
 
   if (list && list.scrollTop <= 24) void loadOlder()
@@ -946,7 +956,7 @@ watch(
         data-test="message-list"
         @scroll.passive="onScroll"
       >
-        <li v-if="hasMore" class="text-center">
+        <li v-if="showHistory && hasMore" class="text-center">
           <button
             type="button"
             class="cursor-pointer text-xs text-primary hover:underline disabled:opacity-50"

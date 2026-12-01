@@ -26,6 +26,12 @@ import type { Conversation } from '@/types/conversations'
  * Кнопка «Написать сообщение» убрана по решению заказчика: чат и так
  * виден, дублировать действие незачем. У своего профиля переписки нет.
  *
+ * **Короткая версия — последние 5 сообщений** (02.12.2026). Профиль не
+ * история: показываем пять последних, без «Показать более ранние» и без
+ * догрузки при прокрутке. Поле ввода остаётся — быстрое сообщение прямо
+ * здесь; полная история открывается ссылкой **«Вся переписка»** →
+ * `/messages/:id`, каноническим экраном для мобильника.
+ *
  * **Пустой диалог не создаётся просмотром.** `ConversationThread` ищет
  * существующий диалог в `GET /api/conversations`; если его не было,
  * показывает пустое состояние и поле ввода, а диалог заводится первым
@@ -51,7 +57,7 @@ const person = computed(() => viewed.person)
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 
-/** id найденного диалога — для ссылки «Открыть переписку». */
+/** id найденного диалога — для ссылки «Вся переписка». */
 const chatId = ref<string | null>(null)
 
 const MONTH_YEAR = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' })
@@ -151,9 +157,9 @@ onUnmounted(() => viewed.setPerson(null))
       </RouterLink>
 
       <!--
-        Переписка — тот же диалог, что на `/messages/:id` (01.12.2026).
-        Кнопки «Написать сообщение» больше нет: поле ввода уже здесь.
-        Ссылка на полный экран — чтобы открыть переписку отдельно.
+        Короткая переписка — последние 5 сообщений без истории
+        (02.12.2026). Кнопки «Написать сообщение» нет: поле ввода уже
+        здесь. Ссылка «Вся переписка» ведёт на полный экран `/messages/:id`.
       -->
       <section
         v-if="!person.isSelf"
@@ -169,12 +175,14 @@ onUnmounted(() => viewed.setPerson(null))
             class="text-sm text-muted underline underline-offset-2 transition-colors hover:text-text"
             data-test="person-chat-open"
           >
-            Открыть переписку
+            Вся переписка
           </RouterLink>
         </div>
 
         <ConversationThread
           :peer-user-id="person.id"
+          :page-size="5"
+          :show-history="false"
           read-on-visible
           list-class="max-h-[50vh] md:max-h-[420px]"
           @update:conversation="onChat"

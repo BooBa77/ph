@@ -15,7 +15,8 @@ import MessageView from '@/views/messages/MessageView.vue'
  *
  * Проверяем то, ради чего он заведён: шапку (собеседник или чат с походом),
  * переписку, «Прочитано» на последнем своём сообщении, галочку «Уведомлять»
- * и историю вверх по курсору `before`. С 24.11.2026 — ещё и то, что чужое
+ * у групповых чатов (с 02.12.2026 у личного диалога её нет) и историю
+ * вверх по курсору `before`. С 24.11.2026 — ещё и то, что чужое
  * сообщение из событий дописывается в открытую переписку, а действие
  * диалога («Подтверждаю», поле «Сообщение отправителю», «Перейти») живёт
  * на экране, а не только в ленте.
@@ -340,7 +341,23 @@ describe('MessageView', () => {
     ).toBe('')
   })
 
-  it('галочка «Уведомлять» глушит уведомления по диалогу', async () => {
+  it('у личного диалога галочки «Уведомлять» нет', async () => {
+    const { wrapper } = await openScreen()
+
+    expect(wrapper.find('[data-test="message-mute"]').exists()).toBe(false)
+  })
+
+  it('галочка «Уведомлять» у группового чата глушит уведомления', async () => {
+    mocks.getConversation.mockResolvedValue(
+      conversation({
+        kind: 'trip_members',
+        tripId: '3',
+        tripTitle: 'Витязь',
+        peer: null,
+        title: 'Участники',
+      }),
+    )
+
     const { wrapper } = await openScreen()
 
     const input = wrapper.find('[data-test="message-mute"]')
@@ -352,8 +369,17 @@ describe('MessageView', () => {
     expect(mocks.setConversationMuted).toHaveBeenCalledWith('7', true)
   })
 
-  it('заглушённый диалог открывается со снятой галочкой', async () => {
-    mocks.getConversation.mockResolvedValue(conversation({ muted: true }))
+  it('заглушённый групповой чат открывается со снятой галочкой', async () => {
+    mocks.getConversation.mockResolvedValue(
+      conversation({
+        kind: 'trip_members',
+        tripId: '3',
+        tripTitle: 'Витязь',
+        peer: null,
+        title: 'Участники',
+        muted: true,
+      }),
+    )
 
     const { wrapper } = await openScreen()
 

@@ -19,8 +19,11 @@ import ConversationThread from '@/components/messages/ConversationThread.vue'
  * пока блок не виден в профиле.
  *
  * `MessageView.spec.ts` остаётся проверкой полного экрана: шапка,
- * «Назад», галочка «Уведомлять» и то, что диалог по id открывается
- * компонентом.
+ * «Назад», галочка «Уведомлять» у групповых чатов и то, что диалог
+ * по id открывается компонентом.
+ *
+ * С 02.12.2026 у компонента две длины: полный экран — страница 50
+ * с историей, профиль — последние 5 без «Показать более ранние».
  */
 const mocks = vi.hoisted(() => ({
   getConversation: vi.fn(),
@@ -92,6 +95,8 @@ async function openThread(
     conversationId?: string
     peerUserId?: string
     readOnVisible?: boolean
+    pageSize?: number
+    showHistory?: boolean
   },
 ) {
   const pinia = createPinia()
@@ -177,6 +182,33 @@ describe('ConversationThread', () => {
     expect(mocks.openDirectConversation).toHaveBeenCalledWith('u-9')
     expect(mocks.sendConversationMessage).toHaveBeenCalledWith('42', 'Первое сообщение')
     expect(wrapper.find('[data-test="message-list"]').text()).toContain('Первое сообщение')
+  })
+
+  it('короткий режим грузит пять сообщений и не предлагает историю', async () => {
+    mocks.listConversations.mockResolvedValue({ conversations: [conversation({ id: '7' })] })
+    mocks.listConversationMessages.mockResolvedValue({
+      messages: [
+        message({ id: '1', body: 'Первое' }),
+        message({ id: '2', body: 'Второе' }),
+        message({ id: '3', body: 'Третье' }),
+        message({ id: '4', body: 'Четвёртое' }),
+        message({ id: '5', body: 'Пятое' }),
+      ],
+      // История на сервере есть, но в профиле её не показываем и не грузим.
+      hasMore: true,
+    })
+
+    const { wrapper } = await openThread({
+      peerUserId: 'peer',
+      pageSize: 5,
+      showHistory: false,
+    })
+
+    expect(mocks.listConversationMessages).toHaveBeenCalledWith('7', { limit: 5 })
+    expect(wrapper.find('[data-test="message-more"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-list"]').text()).toContain('Пятое')
+    // Поле быстрого сообщения остаётся — писать из профиля можно.
+    expect(wrapper.find('[data-test="message-input"]').exists()).toBe(true)
   })
 
   it('на экране диалога отмечает прочитанным сразу при открытии', async () => {

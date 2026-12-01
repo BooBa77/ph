@@ -17,9 +17,13 @@ import PersonProfile from '@/views/people/PersonProfile.vue'
  *
  * Плюс переписка (01.12.2026): под карточкой стоит общий
  * `ConversationThread`, кнопки «Написать сообщение» больше нет, у своего
- * профиля переписки нет, а ссылка «Открыть переписку» появляется, когда
+ * профиля переписки нет, а ссылка «Вся переписка» появляется, когда
  * компонент нашёл диалог. Сам компонент подменён заглушкой: его поведение
  * проверяет `ConversationThread.spec.ts`, здесь важно место и режим.
+ *
+ * С 02.12.2026 профиль — короткая версия: последние 5 сообщений без
+ * истории (`pageSize = 5`, `showHistory = false`), поле ввода остаётся,
+ * за полной историей ведёт «Вся переписка» → `/messages/:id`.
  */
 vi.mock('@/api/users', () => ({ getPublicUser: vi.fn() }))
 
@@ -31,6 +35,8 @@ vi.mock('@/components/messages/ConversationThread.vue', () => ({
       peerUserId: { type: String, default: null },
       readOnVisible: { type: Boolean, default: false },
       listClass: { type: String, default: '' },
+      pageSize: { type: Number, default: 50 },
+      showHistory: { type: Boolean, default: true },
     },
     emits: ['update:conversation'],
     template: '<div data-test="conversation-thread-stub" />',
@@ -114,7 +120,7 @@ describe('PersonProfile', () => {
     expect(wrapper.find('[data-test="person-self-link"]').exists()).toBe(false)
   })
 
-  it('под карточкой — переписка с этим человеком, без кнопки «Написать»', async () => {
+  it('под карточкой — короткая переписка с этим человеком, без кнопки «Написать»', async () => {
     const { wrapper } = await open()
 
     const thread = wrapper.getComponent({ name: 'ConversationThread' })
@@ -122,6 +128,9 @@ describe('PersonProfile', () => {
     expect(thread.props('peerUserId')).toBe('u-1')
     // Прочтение — только когда блок виден: на 390 чат ниже карточки.
     expect(thread.props('readOnVisible')).toBe(true)
+    // Последние пять без истории: полная переписка — на `/messages/:id`.
+    expect(thread.props('pageSize')).toBe(5)
+    expect(thread.props('showHistory')).toBe(false)
     // Кнопка убрана решением заказчика: поле ввода уже здесь.
     expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
   })
@@ -135,7 +144,7 @@ describe('PersonProfile', () => {
     expect(wrapper.findComponent({ name: 'ConversationThread' }).exists()).toBe(false)
   })
 
-  it('ссылка «Открыть переписку» появляется, когда диалог найден', async () => {
+  it('ссылка «Вся переписка» появляется, когда диалог найден', async () => {
     const { wrapper } = await open()
 
     expect(wrapper.find('[data-test="person-chat-open"]').exists()).toBe(false)
@@ -147,7 +156,7 @@ describe('PersonProfile', () => {
 
     const link = wrapper.get('[data-test="person-chat-open"]')
 
-    expect(link.text()).toBe('Открыть переписку')
+    expect(link.text()).toBe('Вся переписка')
     expect(link.attributes('href')).toBe('/messages/42')
   })
 
