@@ -81,9 +81,25 @@ function isOwn(message: TripMessage): boolean {
   return message.senderId !== null && message.senderId === myId.value
 }
 
-/** Можно ли править и удалять: только своё и только реплику. */
+/**
+ * Зафиксировано ли сообщение (02.12.2026).
+ *
+ * Правило заказчика: править и удалять можно только непрочитанное.
+ * «Прочитано» здесь — всё, что создано не позже последней отметки другого
+ * участника (`othersLastReadAt` из `GET /trips/:id/chats`): автор читателем
+ * не считается. Метка обновляется кадром `read` — без него карандаш у автора
+ * исчезал бы только после F5.
+ */
+function isFixed(message: TripMessage): boolean {
+  const readAt = chat.value?.othersLastReadAt
+
+  return readAt !== null && readAt !== undefined && message.createdAt <= readAt
+}
+
+/** Можно ли править и удалять: только своё, непрочитанное и только реплику. */
 function canModify(message: TripMessage): boolean {
   if (message.isSystem || !isOwn(message)) return false
+  if (isFixed(message)) return false
 
   return message.action === null || message.action === undefined
 }
@@ -417,6 +433,15 @@ const stopEvents = feed.onEvent((event) => {
     return
   }
 
+  if (event.kind === 'read') {
+    // Другой участник прочитал чат — мои сообщения до этой минуты
+    // зафиксированы, карандаш и жирный уходят без F5. Свою же отметку
+    // пропускаем: иначе она зафиксировала бы только что отправленное.
+    if (event.actorId === myId.value || chat.value === null) return
+    chat.value = { ...chat.value, othersLastReadAt: event.at }
+    return
+  }
+
   if (event.kind !== 'message_updated' && event.kind !== 'message_deleted') {
     return
   }
@@ -617,6 +642,7 @@ async function toggleMuted(): Promise<void> {
             <div
               v-else
               class="chat-message text-sm leading-relaxed text-text"
+              :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
               v-html="bodyHtml(message)"
             />
 
@@ -645,25 +671,60 @@ async function toggleMuted(): Promise<void> {
               </button>
             </div>
 
+            <!--
+              Карандаш и крестик (02.12.2026) — тот же подвал, что в личной
+              переписке: у своих непрочитанных, всегда, без наведения.
+              Прочитали — остаётся только время.
+            -->
             <div
               v-else-if="canModify(message) && editingId !== message.id"
-              class="mt-1 flex items-center justify-end gap-3 text-xs text-muted"
+              class="mt-1 flex items-center justify-end gap-1"
             >
               <button
                 type="button"
-                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
+                title="Изменить сообщение"
+                aria-label="Изменить сообщение"
                 data-test="chat-edit"
                 @click="startEdit(message)"
               >
-                Изменить
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
               </button>
               <button
                 type="button"
-                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
+                title="Удалить сообщение"
+                aria-label="Удалить сообщение"
                 data-test="chat-delete"
                 @click="askDelete(message)"
               >
-                Удалить
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
               </button>
             </div>
           </div>

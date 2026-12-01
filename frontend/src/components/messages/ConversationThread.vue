@@ -27,16 +27,20 @@ import {
 import { markdownToHtml } from '@/utils/markdown'
 
 /**
- * Переписка диалога: лента, поле ввода, правка/удаление, «Прочитано»
- * и карточка действия (01.12.2026).
+ * Переписка диалога: лента, поле ввода, правка/удаление, карточка действия
+ * и живость (01.12.2026).
  *
  * **Зачем отдельный компонент.** До этого вся переписка жила в
  * `MessageView.vue` — экране `/messages/:id`. Заказчик попросил чат прямо
  * в профиле человека, и второй экземпляр той же логики означал бы второй
- * мессенджер: разъехались бы правка, удаление, «Прочитано», действия и
- * живость. Поэтому тело переписки вынесено сюда, а хозяева (`MessageView`
- * и `PersonProfile`) дают ему место, шапку и ссылку. Экран `/messages/:id`
- * остаётся полным вариантом того же диалога.
+ * мессенджер: разъехались бы правка, удаление, действия и живость. Поэтому
+ * тело переписки вынесено сюда, а хозяева (`MessageView` и `PersonProfile`)
+ * дают ему место, шапку и ссылку. Экран `/messages/:id` остаётся полным
+ * вариантом того же диалога.
+ *
+ * **Подвал сообщения** (02.12.2026). У своего непрочитанного — карандаш и
+ * крестик, и текст полужирным; у зафиксированного — только время. Подписи
+ * «Прочитано» и «изменено» нет: состояние читается самим подвалом.
  *
  * **Два режима адресации.** `conversationId` — диалог уже известен (экран
  * `/messages/:id`). `peerUserId` — известен человек (профиль): компонент
@@ -167,12 +171,14 @@ function isOwn(message: TripMessage): boolean {
 }
 
 /**
- * Можно ли править и удалять это сообщение: только своё и только реплику.
+ * Можно ли править и удалять это сообщение: только своё, только реплику
+ * и только пока его не прочитал никто другой (02.12.2026).
  * Системное — история событий, у неё нет автора; сообщение с денежным
  * действием принадлежит серверу.
  */
 function canModify(message: TripMessage): boolean {
   if (message.isSystem || !isOwn(message)) return false
+  if (isFixed(message)) return false
 
   return message.action === null || message.action === undefined
 }
@@ -258,29 +264,22 @@ const unreadFromIndex = computed<number | null>(() => {
   return firstUnreadIndex(messages.value, readBoundary.value, myId.value)
 })
 
-const lastOwnId = computed(() => {
-  for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-    const message = messages.value[index]
-
-    if (!message) continue
-    if (!message.isSystem && isOwn(message)) return message.id
-  }
-
-  return null
-})
-
-function isRead(message: TripMessage): boolean {
-  const readAt = conversation.value?.peerLastReadAt
+/**
+ * Зафиксировано ли сообщение (02.12.2026).
+ *
+ * Правило заказчика: править и удалять можно только непрочитанное;
+ * прочитал хоть один человек — текст зафиксирован навсегда. Метка одна на
+ * диалог, поэтому «прочитано» — всё, что создано не позже последнего
+ * прочтения другим участником. Автор читателем не считается: сервер считает
+ * `othersLastReadAt` без него. У личного диалога метка та же, что
+ * `peerLastReadAt`; старое поле оставлено запасным путём для ответов,
+ * пришедших до 02.12.2026.
+ */
+function isFixed(message: TripMessage): boolean {
+  const readAt =
+    conversation.value?.othersLastReadAt ?? conversation.value?.peerLastReadAt
 
   return readAt !== null && readAt !== undefined && message.createdAt <= readAt
-}
-
-function showReadMark(message: TripMessage): boolean {
-  return (
-    conversation.value?.kind === 'direct' &&
-    message.id === lastOwnId.value &&
-    isRead(message)
-  )
 }
 
 function time(iso: string): string {
@@ -740,7 +739,17 @@ const stopEvents = feed.onEvent((event, row) => {
 
   if (event.kind === 'read') {
     if (!conversation.value) return
-    conversation.value = { ...conversation.value, peerLastReadAt: event.at }
+    // Прочитал другой человек — мои сообщения до этой минуты зафиксированы:
+    // карандаш и крестик у них исчезают без F5. У личного диалога метка
+    // одна, поэтому двигаем и `peerLastReadAt`.
+    conversation.value = {
+      ...conversation.value,
+      othersLastReadAt: event.at,
+      peerLastReadAt:
+        conversation.value.kind === 'direct'
+          ? event.at
+          : conversation.value.peerLastReadAt,
+    }
     return
   }
 
@@ -1034,6 +1043,7 @@ watch(
             <div
               v-else
               class="chat-message text-sm leading-relaxed text-text"
+              :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
               v-html="bodyHtml(message)"
             />
 
@@ -1062,30 +1072,66 @@ watch(
               </button>
             </div>
 
+            <!--
+              Карандаш и крестик (02.12.2026) вместо «Изменить · Удалить».
+              Живут только у своих непрочитанных: пока сообщение не прочитал
+              никто, текст можно поправить; прочитали — остаётся время.
+              Иконки видны всегда, без наведения: подвал не должен прятать
+              действие, которое ещё доступно.
+            -->
             <div
               v-else-if="canModify(message) && editingId !== message.id"
-              class="mt-1 flex items-center justify-end gap-3 text-xs text-muted"
+              class="mt-1 flex items-center justify-end gap-1"
             >
               <button
                 type="button"
-                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
+                title="Изменить сообщение"
+                aria-label="Изменить сообщение"
                 data-test="message-edit"
                 @click="startEdit(message)"
               >
-                Изменить
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
               </button>
               <button
                 type="button"
-                class="cursor-pointer underline-offset-2 hover:text-text hover:underline"
+                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
+                title="Удалить сообщение"
+                aria-label="Удалить сообщение"
                 data-test="message-delete"
                 @click="askDelete(message)"
               >
-                Удалить
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
               </button>
             </div>
 
             <div class="mt-1 flex items-baseline justify-end gap-2 text-xs text-muted">
-              <span v-if="showReadMark(message)" data-test="message-read">Прочитано</span>
               <span>{{ time(message.createdAt) }}</span>
             </div>
           </div>

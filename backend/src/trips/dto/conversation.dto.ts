@@ -130,6 +130,24 @@ export class ConversationDto {
   peerLastReadAt: string | null;
 
   /**
+   * Когда диалог последний раз читал кто-то, кроме смотрящего (02.12.2026).
+   *
+   * По этой метке клиент решает, зафиксировано ли сообщение: «прочитал хоть
+   * один человек — текст зафиксирован навсегда», поэтому править и удалять
+   * можно только строки новее неё. У личного диалога читатель один, и здесь
+   * то же значение, что `peerLastReadAt`; у группового — максимум
+   * `last_read_at` по остальным участникам. Автор читателем не считается,
+   * участник без строки состава просто не читал, а системные строки метку
+   * не двигают вовсе. `null` — диалог никто, кроме меня, не читал.
+   */
+  @ApiProperty({
+    description:
+      'Когда диалог читал кто-то, кроме смотрящего. null — не читали',
+    nullable: true,
+  })
+  othersLastReadAt: string | null;
+
+  /**
    * Моя граница прочтения — та же, по которой считается `unreadCount`.
    *
    * Экран `/messages/:id` ставит разделитель «Новые сообщения» и
@@ -181,6 +199,8 @@ export class ConversationDto {
       muted?: boolean;
       /** Когда собеседник последний раз читал диалог. */
       peerLastReadAt?: Date | null;
+      /** Когда диалог читал кто-то, кроме смотрящего (02.12.2026). */
+      othersLastReadAt?: Date | null;
       /** Моя граница прочтения — от неё отсчитан `unreadCount`. */
       myLastReadAt?: Date | null;
     },
@@ -199,6 +219,7 @@ export class ConversationDto {
       tripTitle: options.tripTitle ?? null,
       muted: options.muted === true,
       peerLastReadAt: options.peerLastReadAt?.toISOString() ?? null,
+      othersLastReadAt: options.othersLastReadAt?.toISOString() ?? null,
       myLastReadAt: options.myLastReadAt?.toISOString() ?? null,
     };
   }

@@ -92,6 +92,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     unreadCount: 1,
     muted: false,
     peerLastReadAt: null,
+    othersLastReadAt: null,
     myLastReadAt: null,
     ...overrides,
   }

@@ -70,6 +70,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     unreadCount: 0,
     muted: false,
     peerLastReadAt: null,
+    othersLastReadAt: null,
     myLastReadAt: null,
     ...overrides,
   }
@@ -246,37 +247,56 @@ describe('MessageView', () => {
     )
   })
 
-  it('«Прочитано» стоит на последнем своём сообщении, если собеседник прочитал', async () => {
-    mocks.listConversationMessages.mockResolvedValue({
-      messages: [
-        message({ id: '1', senderId: 'me', body: 'Привет', createdAt: '2026-11-23T09:00:00.000Z' }),
-        message({ id: '2', senderId: 'me', body: 'Ты тут?', createdAt: '2026-11-23T09:05:00.000Z' }),
-      ],
-      hasMore: false,
+    it('у прочитанного своего сообщения нет карандаша и крестика', async () => {
+      mocks.listConversationMessages.mockResolvedValue({
+        messages: [
+          message({ id: '1', senderId: 'me', body: 'Привет', createdAt: '2026-11-23T09:00:00.000Z' }),
+          message({ id: '2', senderId: 'me', body: 'Ты тут?', createdAt: '2026-11-23T09:05:00.000Z' }),
+        ],
+        hasMore: false,
+      })
+      mocks.getConversation.mockResolvedValue(
+        conversation({
+          peerLastReadAt: '2026-11-23T09:10:00.000Z',
+          othersLastReadAt: '2026-11-23T09:10:00.000Z',
+        }),
+      )
+
+      const { wrapper } = await openScreen()
+
+      // Прочитал собеседник — текст зафиксирован: подвал пуст, только время.
+      expect(wrapper.find('[data-test="message-edit"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="message-delete"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="message-read"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="message-2"]').text()).not.toContain('Прочитано')
+      // Зафиксированное — не полужирным.
+      expect(
+        wrapper.find('[data-test="message-2"] .chat-message').classes(),
+      ).not.toContain('font-semibold')
     })
-    mocks.getConversation.mockResolvedValue(
-      conversation({ peerLastReadAt: '2026-11-23T09:10:00.000Z' }),
-    )
 
-    const { wrapper } = await openScreen()
+    it('своё непрочитанное — с карандашом, крестиком и полужирным', async () => {
+      mocks.listConversationMessages.mockResolvedValue({
+        messages: [message({ id: '1', senderId: 'me', body: 'Привет' })],
+        hasMore: false,
+      })
 
-    // Метка одна на диалог, поэтому рисуется только на последнем — «до этого
-    // места прочитано»; на первом её нет.
-    expect(wrapper.findAll('[data-test="message-read"]')).toHaveLength(1)
-    expect(wrapper.find('[data-test="message-2"]').text()).toContain('Прочитано')
-    expect(wrapper.find('[data-test="message-1"]').text()).not.toContain('Прочитано')
-  })
+      const { wrapper } = await openScreen()
 
-  it('без метки собеседника «Прочитано» не рисуется', async () => {
-    mocks.listConversationMessages.mockResolvedValue({
-      messages: [message({ id: '1', senderId: 'me', body: 'Привет' })],
-      hasMore: false,
+      expect(wrapper.find('[data-test="message-edit"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="message-delete"]').exists()).toBe(true)
+      // Кнопки-иконки: 24×24, `currentColor`, с подписью для скринридера.
+      const button = wrapper.find('[data-test="message-edit"]')
+      expect(button.attributes('title')).toBe('Изменить сообщение')
+      expect(button.attributes('aria-label')).toBe('Изменить сообщение')
+      expect(wrapper.find('[data-test="message-edit"] svg').attributes('width')).toBe('24')
+      expect(wrapper.find('[data-test="message-edit"] svg').attributes('stroke')).toBe(
+        'currentColor',
+      )
+      expect(
+        wrapper.find('[data-test="message-1"] .chat-message').classes(),
+      ).toContain('font-semibold')
     })
-
-    const { wrapper } = await openScreen()
-
-    expect(wrapper.find('[data-test="message-read"]').exists()).toBe(false)
-  })
 
   it('история вверх листается по курсору before', async () => {
     mocks.listConversationMessages.mockResolvedValueOnce({
@@ -428,7 +448,7 @@ describe('MessageView', () => {
     expect(mocks.listConversationMessages).toHaveBeenCalledTimes(1)
   })
 
-  it('отметка прочтения собеседника из события рисует «Прочитано»', async () => {
+  it('прочтение собеседником убирает иконки и жирный без перезагрузки', async () => {
     mocks.listConversationMessages.mockResolvedValue({
       messages: [message({ id: '5', senderId: 'me', body: 'Ты тут?' })],
       hasMore: false,
@@ -436,7 +456,11 @@ describe('MessageView', () => {
 
     const { wrapper } = await openScreen()
 
-    expect(wrapper.find('[data-test="message-read"]').exists()).toBe(false)
+    // До прочтения своё можно править, и оно полужирное.
+    expect(wrapper.find('[data-test="message-edit"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-test="message-5"] .chat-message').classes(),
+    ).toContain('font-semibold')
 
     const feed = useConversationsStore()
     feed.rows = [conversation({ id: '7', peerLastReadAt: null, lastMessage: null })]
@@ -449,7 +473,13 @@ describe('MessageView', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-test="message-read"]').text()).toBe('Прочитано')
+    // Текст зафиксирован: иконок и «Прочитано» нет, жирный снят.
+    expect(wrapper.find('[data-test="message-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-delete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-read"]').exists()).toBe(false)
+    expect(
+      wrapper.find('[data-test="message-5"] .chat-message').classes(),
+    ).not.toContain('font-semibold')
   })
 
   /**

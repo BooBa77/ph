@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -298,9 +299,13 @@ export class ConversationsService {
    * обновление — вместо «прочитай и вставь», которое на двух вкладках
    * ловило бы конфликт уникального ключа.
    *
-   * Событие `read` намеренно не шлём: у чатов похода нет подписи
-   * «Прочитано», а лишний кадр всему составу на каждое открытие вкладки
-   * стоит дороже, чем даёт.
+   * **Событие `read` теперь шлём** (02.12.2026). Решение 27.11.2026 «у чатов
+   * похода подписи „Прочитано“ нет, кадр лишний» отменено: от прочтения
+   * зависит, зафиксировано ли сообщение, и без кадра карандаш у автора
+   * исчезал бы только после F5. Кадр — сигнал без DTO, цена — один кадр
+   * на открытие чата; у публичного гостевого чата состав диалога не равен
+   * читателям (гость не в составе), поэтому он рассылается всем, как
+   * и сообщения в нём (`messageAudience`).
    */
   async markChatRead(conversationId: string, userId: string): Promise<void> {
     const manager = this.dataSource.manager;
@@ -319,6 +324,20 @@ export class ConversationsService {
       { conversationId, userId },
       { lastReadAt: at },
     );
+
+    const conversation = await manager.findOne(Conversation, {
+      where: { id: conversationId },
+    });
+
+    if (conversation) {
+      const audience = await this.messageAudience(manager, conversation);
+
+      if (audience.tripId !== null) {
+        this.events.emitPublicRead(conversation.id, audience.tripId, userId);
+      } else {
+        this.events.emitRead(audience.recipientIds, conversation.id, userId);
+      }
+    }
 
     await this.notifications.closeForConversation(conversationId, userId);
   }
@@ -742,6 +761,15 @@ export class ConversationsService {
    * превращаться в «не найдено» только потому, что его автор другой.
    * Системное сообщение — тоже 403: у него нет автора, и разрешать его
    * править некому.
+   *
+   * **Правило фиксации (02.12.2026).** Править и удалять можно только
+   * непрочитанное: прочитал хоть один человек — текст зафиксирован навсегда.
+   * Отметка прочтения живёт на диалог, поэтому «прочитано» — это всё, что
+   * создано не позже последнего `last_read_at` другого участника. Автор
+   * читателем не считается: иначе своё сообщение фиксировалось бы в момент
+   * отправки. Проверка стоит **на сервере** и на обоих входах
+   * (`/conversations/...` и `/trips/...`) — иначе правило обходится запросом.
+   * Отказ `409`, а не `403`: сообщение своё, но момент упущен.
    */
   private async ownMessage(
     manager: EntityManager,
@@ -768,6 +796,16 @@ export class ConversationsService {
 
     if (message.actionId !== null) {
       throw new ForbiddenException('Денежное сообщение менять нельзя');
+    }
+
+    const readByOthers = await this.lastReadByOthers(
+      manager,
+      conversation.id,
+      userId,
+    );
+
+    if (readByOthers !== null && message.createdAt <= readByOthers) {
+      throw new ConflictException('Сообщение уже прочитано — изменить нельзя');
     }
 
     return message;
@@ -878,6 +916,19 @@ export class ConversationsService {
         ? await this.peerReadAt(manager, conversation, peer?.id ?? null)
         : null;
 
+    /**
+     * Метка «читал кто-то, кроме меня» (02.12.2026).
+     *
+     * У личного диалога читатель один — это `peerLastReadAt`; у группового
+     * берём максимум по остальным участникам. По ней клиент решает, можно ли
+     * ещё править своё сообщение, поэтому второго расчёта нет: та же метка
+     * проверяется в `ownMessage` на сервере.
+     */
+    const othersLastReadAt =
+      conversation.kind === 'direct'
+        ? peerLastReadAt
+        : await this.lastReadByOthers(manager, conversation.id, context.viewerId);
+
     const dto = ConversationDto.from(conversation, {
       peer,
       lastMessage,
@@ -888,6 +939,7 @@ export class ConversationsService {
         : null,
       muted: Boolean(context.member?.mutedAt),
       peerLastReadAt,
+      othersLastReadAt,
       myLastReadAt: since,
     });
 
@@ -1005,6 +1057,37 @@ export class ConversationsService {
     });
 
     return row?.lastReadAt ?? null;
+  }
+
+  /**
+   * Когда диалог последний раз читал кто-то, кроме этого человека
+   * (02.12.2026).
+   *
+   * Правило фиксации: «прочитал хоть один человек — текст зафиксирован».
+   * Поэтому у личного диалога это метка собеседника, у группового — самая
+   * свежая метка среди остальных участников. Автор читателем не считается,
+   * иначе своё сообщение фиксировалось бы в момент отправки. Участник без
+   * строки состава просто не читал; системные строки `last_read_at`
+   * не двигают вовсе, поэтому появившаяся ниже системная запись сообщение
+   * не фиксирует.
+   */
+  private async lastReadByOthers(
+    manager: EntityManager,
+    conversationId: string,
+    userId: string,
+  ): Promise<Date | null> {
+    const rows = await manager.find(ConversationMember, {
+      where: { conversationId, userId: Not(userId) },
+    });
+
+    let latest: Date | null = null;
+
+    for (const row of rows) {
+      if (!row.lastReadAt) continue;
+      if (latest === null || row.lastReadAt > latest) latest = row.lastReadAt;
+    }
+
+    return latest;
   }
 
   /** Сколько новых сообщений в диалоге для этого человека. */

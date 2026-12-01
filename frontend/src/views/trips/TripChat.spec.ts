@@ -68,6 +68,7 @@ function chat(overrides: Partial<ChatInfo> = {}): ChatInfo {
     canWrite: true,
     lastMessage: null,
     muted: false,
+    othersLastReadAt: null,
     ...overrides,
   }
 }
@@ -366,6 +367,78 @@ describe('TripChat', () => {
     )
     expect(wrapper.find('[data-test="chat-message-1"]').text()).toContain('Исправлено')
     expect(wrapper.find('[data-test="chat-edit-input"]').exists()).toBe(false)
+  })
+
+  it('у прочитанного своего сообщения нет иконок, а жирный снят', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [message({ id: '1', body: 'Уже прочитали' })],
+      hasMore: false,
+    })
+    mocks.listTripChats.mockResolvedValue([
+      chat({ othersLastReadAt: '2026-10-21T11:00:00.000Z' }),
+    ])
+
+    const wrapper = await mountChat()
+
+    // Сообщение создано в 10:00, другой участник прочитал в 11:00 —
+    // текст зафиксирован: подвал пуст, жирного нет.
+    expect(wrapper.find('[data-test="chat-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="chat-delete"]').exists()).toBe(false)
+    expect(
+      wrapper.find('[data-test="chat-message-1"] .chat-message').classes(),
+    ).not.toContain('font-semibold')
+  })
+
+  it('кадр «прочитано» от другого убирает иконки и жирный без F5', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [message({ id: '1', body: 'Только отправил' })],
+      hasMore: false,
+    })
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    const wrapper = await mountChat()
+
+    expect(wrapper.find('[data-test="chat-edit"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-test="chat-message-1"] .chat-message').classes(),
+    ).toContain('font-semibold')
+
+    const feed = useConversationsStore()
+    await feed.applyEvent({
+      conversationId: '44',
+      kind: 'read',
+      actorId: 'u-2',
+      at: '2026-10-21T11:00:00.000Z',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="chat-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="chat-delete"]').exists()).toBe(false)
+    expect(
+      wrapper.find('[data-test="chat-message-1"] .chat-message').classes(),
+    ).not.toContain('font-semibold')
+  })
+
+  it('своя отметка прочтения чужим прочтением не считается', async () => {
+    mocks.listTripMessages.mockResolvedValue({
+      messages: [message({ id: '1', body: 'Только отправил' })],
+      hasMore: false,
+    })
+    mocks.listTripChats.mockResolvedValue([chat()])
+
+    const wrapper = await mountChat()
+
+    const feed = useConversationsStore()
+    await feed.applyEvent({
+      conversationId: '44',
+      kind: 'read',
+      actorId: 'u-1',
+      at: '2026-10-21T11:00:00.000Z',
+    })
+    await flushPromises()
+
+    // Я прочитал свой же чат — мои сообщения от этого не фиксируются.
+    expect(wrapper.find('[data-test="chat-edit"]').exists()).toBe(true)
   })
 
   it('у чужого сообщения нет «Изменить» и «Удалить»', async () => {

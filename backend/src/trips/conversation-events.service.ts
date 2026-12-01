@@ -210,9 +210,27 @@ export class ConversationEventsService {
   /**
    * Диалог прочитан — участникам, чтобы «Прочитано» появилось у автора
    * сообщения сразу, а не после следующего обновления ленты.
+   *
+   * С 02.12.2026 от кадра зависит и более важное: пока сообщение не прочитал
+   * никто, его можно править и удалять, а после — текст зафиксирован.
+   * Поэтому кадр шлётся и у чатов похода (`markChatRead`).
    */
   emitRead(recipientIds: string[], conversationId: string, actorId: string): void {
     this.send(recipientIds, { kind: 'read', conversationId, actorId });
+  }
+
+  /**
+   * Гостевой чат публичного похода прочитан — **всем подписчикам**
+   * (02.12.2026).
+   *
+   * Состав диалога здесь не равен читателям: гость публичного похода пишет
+   * и читает без строки состава, а фиксация сообщения касается и его.
+   * Поэтому кадр, как и `emitPublicMessage`, летит всем подключённым
+   * и несёт `tripId`; персонального в нём нет — вид, id диалога, автор
+   * и время.
+   */
+  emitPublicRead(conversationId: string, tripId: string, actorId: string): void {
+    this.broadcast({ kind: 'read', conversationId, tripId, actorId });
   }
 
   /**

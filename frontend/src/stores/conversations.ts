@@ -147,9 +147,18 @@ export const useConversationsStore = defineStore('conversations', () => {
     }
 
     if (event.kind === 'read') {
-      // Метка прочтения собеседника: по ней экран рисует «Прочитано».
-      if (!row) return
-      row.peerLastReadAt = event.at
+      // Метка прочтения другого участника (02.12.2026): по ней подвал
+      // сообщения решает, зафиксировано ли моё. У личного диалога читатель
+      // один, поэтому двигаем и `peerLastReadAt`.
+      //
+      // Наблюдателю отдаём событие и без строки ленты: открытый чат похода
+      // живёт по паре «поход + вид», и его строки в списке может не быть
+      // (правая колонка ещё не загрузилась, мобильный экран), а карандаш
+      // у автора обязан исчезнуть без F5.
+      if (row) {
+        row.othersLastReadAt = event.at
+        if (row.kind === 'direct') row.peerLastReadAt = event.at
+      }
       notify(event, row)
       return
     }

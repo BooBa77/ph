@@ -4656,6 +4656,36 @@ export class TripsService {
           })
         : [];
 
+    /**
+     * Метки прочтения **других** участников — по всем чатам похода сразу
+     * (02.12.2026).
+     *
+     * По ним подвал сообщения решает, зафиксировано ли своё: прочитал хоть
+     * один, кроме автора, — править и удалять нельзя. Отдельный запрос на
+     * чат был бы восемью кругами на открытие вкладки; строк немного, поэтому
+     * максимум считаем в памяти.
+     */
+    const othersRows =
+      chats.length > 0
+        ? await manager.find(ConversationMember, {
+            where: {
+              conversationId: In(chats.map((chat) => chat.id)),
+              userId: Not(userId),
+            },
+          })
+        : [];
+
+    const latestReadByOthers = (chatId: string): Date | null => {
+      let latest: Date | null = null;
+
+      for (const row of othersRows) {
+        if (row.conversationId !== chatId || !row.lastReadAt) continue;
+        if (latest === null || row.lastReadAt > latest) latest = row.lastReadAt;
+      }
+
+      return latest;
+    };
+
     const visible: TripChatDto[] = [];
 
     for (const chat of chats) {
@@ -4683,6 +4713,7 @@ export class TripsService {
                 (row) => row.conversationId === chat.id && row.mutedAt !== null,
               )
             : null,
+          latestReadByOthers(chat.id),
         ),
       );
     }

@@ -2073,6 +2073,75 @@ describe('Походы (e2e)', () => {
     });
 
     /**
+     * «Прочитал — зафиксировано» (02.12.2026).
+     *
+     * Правило заказчика: править и удалять можно только непрочитанное;
+     * прочитал хоть один человек — текст зафиксирован навсегда. Проверка
+     * на сервере, на обоих входах, поэтому запросом правило не обойти.
+     * Отказ — 409: сообщение своё, но момент упущен.
+     */
+    it('прочитанное сообщение не правится и не удаляется — 409', async () => {
+      const own = await request(app.getHttpServer())
+        .post('/api/conversations/direct')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ userId: strangerId })
+        .expect(200);
+
+      const conversationId = own.body.id as string;
+
+      const sent = await request(app.getHttpServer())
+        .post(`/api/conversations/${conversationId}/messages`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ body: 'ещё не читали' })
+        .expect(201);
+
+      const messageId = sent.body.id as string;
+      const createdAt = sent.body.createdAt as string;
+
+      try {
+        // Пока не прочитано — правится.
+        await request(app.getHttpServer())
+          .patch(`/api/conversations/${conversationId}/messages/${messageId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ body: 'поправил до прочтения' })
+          .expect(200);
+
+        await request(app.getHttpServer())
+          .post(`/api/conversations/${conversationId}/read`)
+          .set('Authorization', `Bearer ${strangerToken}`)
+          .expect(204);
+
+        const seen = await request(app.getHttpServer())
+          .get(`/api/conversations/${conversationId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(200);
+
+        // Метка «читал кто-то, кроме меня» — есть и не раньше сообщения.
+        expect(seen.body.othersLastReadAt).toEqual(expect.any(String));
+        expect(Date.parse(seen.body.othersLastReadAt as string)).toBeGreaterThanOrEqual(
+          Date.parse(createdAt),
+        );
+
+        const conflict = await request(app.getHttpServer())
+          .patch(`/api/conversations/${conversationId}/messages/${messageId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ body: 'поздно' })
+          .expect(409);
+
+        expect(conflict.body.message).toContain('Сообщение уже прочитано');
+
+        await request(app.getHttpServer())
+          .delete(`/api/conversations/${conversationId}/messages/${messageId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(409);
+      } finally {
+        await dataSource
+          .query(`DELETE FROM messages WHERE id = $1`, [messageId])
+          .catch(() => undefined);
+      }
+    });
+
+    /**
      * Контракт ленты: действие диалога выбирает сервер (24.11.2026).
      *
      * Просьба о платеже пришла последней, но перевод ещё ждёт ответа —
@@ -3087,6 +3156,114 @@ describe('Походы (e2e)', () => {
           .expect(403);
       } finally {
         subscription.unsubscribe();
+      }
+    });
+
+    /**
+     * Фиксация в чате похода и кадр `read` (02.12.2026).
+     *
+     * Решение 27.11.2026 «в походных чатах `read` не шлём» отменено: без
+     * кадра карандаш у автора не исчезнет без F5. Состав диалога и метка
+     * прочтения приходят в `GET /trips/:id/chats` (`othersLastReadAt`), а
+     * правило фиксации — то же, что в личке: прочитал хоть один, кроме
+     * автора, — текст зафиксирован.
+     */
+    it('чат похода: прочтение другого участника фиксирует и шлёт кадр read', async () => {
+      const created = await createTrip({ announcement: 'Фиксация в чате' });
+      const tripId = created.body.id as string;
+
+      await inviteGoing(tripId, applicantId, applicantToken);
+
+      const chatsAsAuthor = await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}/chats`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const memberChatId = (
+        chatsAsAuthor.body.chats as Array<{ id: string; kind: string }>
+      ).find((chat) => chat.kind === 'trip_members')?.id as string;
+
+      const sent = await send(
+        tripId,
+        accessToken,
+        'trip_members',
+        'до прочтения',
+      ).expect(201);
+      const messageId = sent.body.id as string;
+
+      const events = app.get(ConversationEventsService);
+      const received: Array<{
+        kind: string;
+        conversationId: string;
+        actorId: string;
+        at: string;
+      }> = [];
+      const subscription = events
+        .stream(userId)
+        .subscribe((event) => received.push(event));
+
+      try {
+        // Пока никто не читал — правится.
+        await request(app.getHttpServer())
+          .patch(`/api/trips/${tripId}/messages/${messageId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ kind: 'trip_members', body: 'поправил до прочтения' })
+          .expect(200);
+
+        await request(app.getHttpServer())
+          .post(`/api/trips/${tripId}/messages/read`)
+          .set('Authorization', `Bearer ${applicantToken}`)
+          .send({ kind: 'trip_members' })
+          .expect(204);
+
+        // Автор узнаёт о прочтении кадром — без перезагрузки.
+        await vi.waitFor(() =>
+          expect(
+            received.some(
+              (event) =>
+                event.kind === 'read' &&
+                event.conversationId === memberChatId &&
+                event.actorId === applicantId,
+            ),
+          ).toBe(true),
+        );
+
+        const chatsAfter = await request(app.getHttpServer())
+          .get(`/api/trips/${tripId}/chats`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(200);
+
+        const chatAfter = (
+          chatsAfter.body.chats as Array<{
+            kind: string;
+            othersLastReadAt: string | null;
+          }>
+        ).find((chat) => chat.kind === 'trip_members');
+
+        expect(chatAfter?.othersLastReadAt).toEqual(expect.any(String));
+        expect(
+          Date.parse(chatAfter?.othersLastReadAt as string),
+        ).toBeGreaterThanOrEqual(Date.parse(sent.body.createdAt as string));
+
+        const conflict = await request(app.getHttpServer())
+          .patch(`/api/trips/${tripId}/messages/${messageId}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send({ kind: 'trip_members', body: 'поздно' })
+          .expect(409);
+
+        expect(conflict.body.message).toContain('Сообщение уже прочитано');
+
+        await request(app.getHttpServer())
+          .delete(
+            `/api/trips/${tripId}/messages/${messageId}?kind=trip_members`,
+          )
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(409);
+      } finally {
+        subscription.unsubscribe();
+        await dataSource
+          .query(`DELETE FROM messages WHERE id = $1`, [messageId])
+          .catch(() => undefined);
       }
     });
 

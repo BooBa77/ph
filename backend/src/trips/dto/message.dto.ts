@@ -200,10 +200,26 @@ export class TripChatDto {
   })
   muted: boolean | null;
 
+  /**
+   * Когда чат последний раз читал кто-то, кроме смотрящего (02.12.2026).
+   *
+   * Нужен подвалу сообщения: править и удалять можно только непрочитанное.
+   * У чата похода нет `ConversationDto` на экране (диалог открыт по паре
+   * «поход + вид»), поэтому метка приходит вместе с чатом — иначе первый
+   * показ рисовал бы карандаш у уже зафиксированных строк до перезагрузки.
+   * `null` — не читал никто, кроме меня.
+   */
+  @ApiProperty({
+    description: 'Когда чат читал кто-то, кроме смотрящего. null — не читали',
+    nullable: true,
+  })
+  othersLastReadAt: string | null;
+
   static from(
     chat: { id: string; kind: ChatKind },
     lastMessage: TripMessageDto | null,
     muted: boolean | null = null,
+    othersLastReadAt: Date | null = null,
   ): TripChatDto {
     return {
       id: chat.id,
@@ -212,6 +228,7 @@ export class TripChatDto {
       canWrite: true,
       lastMessage,
       muted,
+      othersLastReadAt: othersLastReadAt?.toISOString() ?? null,
     };
   }
 }

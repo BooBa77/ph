@@ -284,6 +284,38 @@ describe('ConversationEventsService', () => {
     subscription.unsubscribe();
   });
 
+  /**
+   * Прочтение гостевого чата публичного похода (02.12.2026).
+   *
+   * Состав диалога не равен читателям: гость пишет и читает без строки
+   * состава, а фиксация сообщения касается и его. Поэтому кадр летит всем
+   * подписчикам и несёт `tripId` — как сообщение в этом чате.
+   */
+  it('рассылает «прочитано» гостевого чата всем и с tripId', () => {
+    const service = new ConversationEventsService();
+    const first: ConversationEvent[] = [];
+    const stranger: ConversationEvent[] = [];
+
+    const a = service.stream('user-1').subscribe((event) => first.push(event));
+    const b = service.stream('user-3').subscribe((event) => stranger.push(event));
+
+    service.emitPublicRead('77', '1674', 'user-2');
+
+    expect(first).toEqual([
+      {
+        conversationId: '77',
+        kind: 'read',
+        actorId: 'user-2',
+        at: expect.any(String),
+        tripId: '1674',
+      },
+    ]);
+    expect(stranger).toHaveLength(1);
+
+    a.unsubscribe();
+    b.unsubscribe();
+  });
+
   it('после отписки последнего подписчика событие никуда не идёт', () => {
     const service = new ConversationEventsService();
     const received: ConversationEvent[] = [];
