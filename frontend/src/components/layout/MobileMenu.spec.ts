@@ -292,9 +292,9 @@ describe('MobileMenu', () => {
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Профиль: Анна')
 
     const links = wrapper.findAll('[data-test="mobile-menu-link"]')
-    expect(links.map((link) => link.text())).toEqual(['Профиль', '← Мой профиль'])
+    expect(links.map((link) => link.text())).toEqual(['Профиль'])
     expect(links[0]?.attributes('href')).toBe('/people/u-1')
-    expect(links[1]?.attributes('href')).toBe('/profile/personal')
+    expect(wrapper.text()).not.toContain('← Мой профиль')
     expect(wrapper.text()).not.toContain('Чек-листы')
   })
 

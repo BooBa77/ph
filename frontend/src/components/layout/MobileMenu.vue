@@ -72,25 +72,12 @@ const siteEntries = computed(() => {
 /**
  * Пункты чужого профиля: пока публичный раздел только один — «Профиль».
  * Пункт ведёт на текущую страницу: это не переход, а подтверждение, что
- * раздел открыт. «Мой профиль» возвращает к себе тем же путём, что и
- * аватарка в шапке.
+ * раздел открыт. Возврат к себе — аватар в шапке; отдельного пункта в
+ * меню нет (заказчик, 01.12.2026).
  */
-const personEntries = computed<MobileMenuEntry[]>(() => {
-  const items: MobileMenuEntry[] = [
-    { key: 'person-profile', label: 'Профиль', icon: 'profile', to: route.fullPath },
-  ]
-
-  if (!viewed.isSelf) {
-    items.push({
-      key: 'person-back',
-      label: '← Мой профиль',
-      icon: 'profile',
-      to: app.lastProfilePath,
-    })
-  }
-
-  return items
-})
+const personEntries = computed<MobileMenuEntry[]>(() => [
+  { key: 'person-profile', label: 'Профиль', icon: 'profile', to: route.fullPath },
+])
 
 /** Разделы сайта или вкладки похода — что открыли, то и показываем. */
 const entries = computed<MobileMenuEntry[]>(() => {

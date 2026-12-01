@@ -107,9 +107,10 @@ const navLabel = computed(() => {
   >
     <!--
       Чужой профиль (01.12.2026): в колонке — публичные разделы человека,
-      чей профиль открыт. Шапка блока говорит, чьи это разделы, и как
-      вернуться к себе. Без неё режим был бы невидим: человек не помнит,
-      был ли тут «Чек-листы», и читает пропавшие пункты как поломку меню.
+      чей профиль открыт. Блок с аватаром и именем говорит, чьи это
+      разделы; возврат к себе — аватар в шапке (и логотип «домой»).
+      Без имени режим был бы невидим: человек не помнит, был ли тут
+      «Чек-листы», и читает пропавшие пункты как поломку меню.
       Пока профиль грузится, имя нейтральное — «Профиль».
     -->
     <template v-if="isPersonMode">
@@ -117,14 +118,9 @@ const navLabel = computed(() => {
         <div class="flex items-center gap-2 px-2 py-1">
           <UserAvatar :src="viewed.avatarUrl" :alt="personName" :size="36" />
 
-          <div class="min-w-0">
-            <p class="truncate text-sm font-medium text-text" data-test="sidebar-person-name">
-              {{ personName }}
-            </p>
-            <p class="text-xs text-muted" data-test="sidebar-person-caption">
-              {{ viewed.isSelf ? 'Мой профиль' : 'Смотрите профиль' }}
-            </p>
-          </div>
+          <p class="min-w-0 truncate text-sm font-medium text-text" data-test="sidebar-person-name">
+            {{ personName }}
+          </p>
         </div>
 
         <RouterLink
@@ -136,16 +132,6 @@ const navLabel = computed(() => {
         >
           <span class="h-5 w-5 shrink-0"><SidebarIcon name="profile" /></span>
           <span>Профиль</span>
-        </RouterLink>
-
-        <RouterLink
-          v-if="!viewed.isSelf"
-          :to="app.lastProfilePath"
-          class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
-          aria-label="Мой профиль"
-          data-test="sidebar-person-back"
-        >
-          <span>← Мой профиль</span>
         </RouterLink>
       </div>
     </template>

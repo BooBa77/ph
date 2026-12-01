@@ -242,38 +242,26 @@ describe('SiteSidebar', () => {
   /**
    * Чужой профиль (01.12.2026): колонка показывает публичные разделы
    * человека, а не мои. Главное, что проверяем: она называет, чья она,
-   * даёт вернуться к себе и не тащит мои личные разделы.
+   * и не тащит мои личные разделы. Подписи и «← Мой профиль» в колонке
+   * больше нет: возврат — аватар в шапке (заказчик, 01.12.2026).
    */
   it('на странице чужого профиля показывает его разделы, а не мои', async () => {
     const router = makeRouter()
     useViewedPersonStore().setPerson(makePerson())
-    useAppStore().setLastProfilePath('/profile/settings')
 
     const { wrapper } = await mountSidebar(router, '/people/u-1')
 
     expect(wrapper.get('nav').attributes('aria-label')).toBe('Разделы профиля: Анна')
     expect(wrapper.get('[data-test="sidebar-person-name"]').text()).toBe('Анна')
-    expect(wrapper.get('[data-test="sidebar-person-caption"]').text()).toBe('Смотрите профиль')
+    expect(wrapper.find('[data-test="sidebar-person-caption"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="sidebar-person-back"]').exists()).toBe(false)
 
     const profile = wrapper.get('[data-test="sidebar-person-profile"]')
     expect(profile.attributes('href')).toBe('/people/u-1')
     expect(profile.classes()).toContain('text-primary')
 
-    const back = wrapper.get('[data-test="sidebar-person-back"]')
-    expect(back.attributes('href')).toBe('/profile/settings')
-
     expect(wrapper.text()).not.toContain('Чек-листы')
     expect(wrapper.text()).not.toContain('Настройки')
-  })
-
-  it('в своём же публичном профиле не предлагает «вернуться»', async () => {
-    const router = makeRouter()
-    useViewedPersonStore().setPerson(makePerson({ isSelf: true }))
-
-    const { wrapper } = await mountSidebar(router, '/people/u-1')
-
-    expect(wrapper.get('[data-test="sidebar-person-caption"]').text()).toBe('Мой профиль')
-    expect(wrapper.find('[data-test="sidebar-person-back"]').exists()).toBe(false)
   })
 
   it('спрашивает подтверждение перед выходом', async () => {
