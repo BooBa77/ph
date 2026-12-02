@@ -10,6 +10,7 @@ import { VirtualAccountClaim } from './entities/virtual-account-claim.entity';
 import { UsersService } from './users.service';
 import { FamilyUnionService } from './family-union.service';
 import { VirtualClaimService } from './virtual-claim.service';
+import { PublicSectionsService } from './public-sections.service';
 import { AvatarService } from './avatar.service';
 import { UsersController } from './users.controller';
 import { StorageModule } from '../storage/storage.module';
@@ -46,6 +47,9 @@ import { StorageModule } from '../storage/storage.module';
     // потому что это про `users` и `message_actions`, а не про походы;
     // ответ на кнопку зовёт `MessageActionsService` (модуль походов).
     VirtualClaimService,
+    // Публичные разделы чужого профиля (02.12.2026): походы, общие походы
+    // и одногруппники. Считает по таблицам походов, своего хранения нет.
+    PublicSectionsService,
   ],
   exports: [UsersService, VirtualClaimService],
 })

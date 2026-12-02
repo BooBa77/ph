@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import TripTabIcon from '@/components/trips/TripTabIcon.vue'
+import { personSections } from '@/components/layout/person-sections'
 import { siteSections, type SiteIconName } from '@/components/layout/site-sections'
 import { useLogout } from '@/composables/useLogout'
 import { useAppStore } from '@/stores/app'
@@ -30,6 +31,7 @@ const auth = useAuthStore()
 const offline = useOfflineStore()
 const app = useAppStore()
 const route = useRoute()
+const router = useRouter()
 const viewed = useViewedPersonStore()
 const { isConfirming, isLoggingOut, ask, cancel, confirm } = useLogout()
 
@@ -70,14 +72,27 @@ const siteEntries = computed(() => {
 })
 
 /**
- * Пункты чужого профиля: пока публичный раздел только один — «Профиль».
- * Пункт ведёт на текущую страницу: это не переход, а подтверждение, что
- * раздел открыт. Возврат к себе — аватар в шапке; отдельного пункта в
- * меню нет (заказчик, 01.12.2026).
+ * Пункты чужого профиля (02.12.2026): те же публичные разделы, что и в
+ * колонке на десктопе, — «Профиль», «Походы», «Общие походы»,
+ * «Одногруппники». Список берётся из `personSections`, а адрес собирает
+ * роутер: путь раздела объявлен в одном месте — в маршрутах.
+ *
+ * `active` считается по ключу маршрута: «Профиль» — не префикс остальных
+ * разделов, это отдельный адрес, и подсвечен должен быть ровно один пункт.
+ * Возврат к себе — аватар в шапке; отдельного пункта в меню нет (заказчик,
+ * 01.12.2026).
  */
-const personEntries = computed<MobileMenuEntry[]>(() => [
-  { key: 'person-profile', label: 'Профиль', icon: 'profile', to: route.fullPath },
-])
+const personEntries = computed<MobileMenuEntry[]>(() => {
+  const id = typeof route.params.id === 'string' ? route.params.id : ''
+
+  return personSections().map((section) => ({
+    key: `person-${section.key}`,
+    label: section.label,
+    icon: section.icon,
+    to: router.resolve({ name: section.routeName, params: { id } }).fullPath,
+    active: (route.meta.personSection ?? 'profile') === section.key,
+  }))
+})
 
 /** Разделы сайта или вкладки похода — что открыли, то и показываем. */
 const entries = computed<MobileMenuEntry[]>(() => {
@@ -218,7 +233,8 @@ onUnmounted(() => {
               v-if="entry.to"
               :to="entry.to"
               class="flex min-h-11 items-center gap-3 rounded px-2.5 text-base text-muted no-underline transition-colors hover:bg-bg hover:text-text"
-              active-class="bg-bg font-medium text-primary"
+              :active-class="entry.active === undefined ? 'bg-bg font-medium text-primary' : ''"
+              :class="{ 'bg-bg font-medium text-primary': entry.active }"
               data-test="mobile-menu-link"
               @click="menu.close()"
             >

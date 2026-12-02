@@ -44,10 +44,30 @@ function makeRouter(): Router {
       },
       {
         // Чужой профиль: режим меню объявлен маршрутом (01.12.2026).
+        // С 02.12.2026 разделов четыре, у каждого свой адрес и ключ
+        // `meta.personSection` для подсветки.
+        path: '/people/:id/trips',
+        name: 'person-trips',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'trips' },
+      },
+      {
+        path: '/people/:id/shared-trips',
+        name: 'person-shared-trips',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'shared-trips' },
+      },
+      {
+        path: '/people/:id/trip-mates',
+        name: 'person-trip-mates',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'trip-mates' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
-        meta: { sidebar: 'person' },
+        meta: { sidebar: 'person', personSection: 'profile' },
       },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
     ],
@@ -292,8 +312,18 @@ describe('MobileMenu', () => {
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Профиль: Анна')
 
     const links = wrapper.findAll('[data-test="mobile-menu-link"]')
-    expect(links.map((link) => link.text())).toEqual(['Профиль'])
-    expect(links[0]?.attributes('href')).toBe('/people/u-1')
+    expect(links.map((link) => link.text())).toEqual([
+      'Профиль',
+      'Походы',
+      'Общие походы',
+      'Одногруппники',
+    ])
+    expect(links.map((link) => link.attributes('href'))).toEqual([
+      '/people/u-1',
+      '/people/u-1/trips',
+      '/people/u-1/shared-trips',
+      '/people/u-1/trip-mates',
+    ])
     expect(wrapper.text()).not.toContain('← Мой профиль')
     expect(wrapper.text()).not.toContain('Чек-листы')
   })

@@ -29,11 +29,20 @@ describe('Публичный профиль (e2e)', () => {
   let ownerToken: string;
   let otherId: string;
   let otherToken: string;
+  let mateId: string;
+  let mateToken: string;
+
+  /** Походы для публичных разделов профиля: общий, завершённый, закрытый. */
+  let sharedTripId: string;
+  let completedTripId: string;
+  let privateTripId: string;
+  let goalObjectId: string | null = null;
 
   let lastCode: string | null = null;
 
   const ownerEmail = `people-e2e-${Date.now()}@example.com`;
   const otherEmail = `people-e2e-other-${Date.now()}@example.com`;
+  const mateEmail = `people-e2e-mate-${Date.now()}@example.com`;
 
   async function login(mail: string): Promise<{ token: string; id: string }> {
     await request(app.getHttpServer())
@@ -50,6 +59,45 @@ describe('Публичный профиль (e2e)', () => {
       token: verified.body.accessToken as string,
       id: verified.body.user.id as string,
     };
+  }
+
+  /**
+   * Поход прямо в базе: разделу нужны только строки `trips` и
+   * `trip_participants`, а полный `POST /trips` тянет чаты, роли и прочее,
+   * что к проверке разделов отношения не имеет.
+   */
+  async function insertTrip(input: {
+    visibility: 'public' | 'private';
+    startsAt: string;
+    endsAt: string;
+    completedAt?: string | null;
+    participants: Array<{ userId: string; status?: string }>;
+  }): Promise<string> {
+    const [row] = (await dataSource.query(
+      `INSERT INTO trips
+         (organizer_user_id, goal_object_id, visibility, status,
+          starts_at, ends_at, completed_at)
+       VALUES ($1, $2, $3, 'decided', $4, $5, $6)
+       RETURNING id`,
+      [
+        ownerId,
+        goalObjectId,
+        input.visibility,
+        input.startsAt,
+        input.endsAt,
+        input.completedAt ?? null,
+      ],
+    )) as Array<{ id: string }>;
+
+    for (const person of input.participants) {
+      await dataSource.query(
+        `INSERT INTO trip_participants (trip_id, user_id, status)
+         VALUES ($1, $2, $3)`,
+        [row.id, person.userId, person.status ?? 'going'],
+      );
+    }
+
+    return String(row.id);
   }
 
   beforeAll(async () => {
@@ -81,17 +129,63 @@ describe('Публичный профиль (e2e)', () => {
     otherToken = other.token;
     otherId = other.id;
 
+    const mate = await login(mateEmail);
+    mateToken = mate.token;
+    mateId = mate.id;
+
     // Город — чтобы проверить, что он виден в чужом профиле.
     await dataSource.query(
       `UPDATE users SET location = 'Иркутск' WHERE id = $1`,
       [ownerId],
     );
+
+    const goal = (await dataSource.query(
+      `SELECT id FROM objects ORDER BY id LIMIT 1`,
+    )) as Array<{ id: string }>;
+
+    if (!goal[0]) throw new Error('В базе нет объектов справочника для e2e');
+    goalObjectId = String(goal[0].id);
+
+    // Общий с `other` поход: оба идут, поход впереди.
+    sharedTripId = await insertTrip({
+      visibility: 'public',
+      startsAt: '2027-07-10T01:00:00.000Z',
+      endsAt: '2027-07-12T10:00:00.000Z',
+      participants: [{ userId: ownerId }, { userId: otherId }],
+    });
+
+    // Завершённый поход с `mate`: из него считаются одногруппники.
+    completedTripId = await insertTrip({
+      visibility: 'public',
+      startsAt: '2026-09-12T01:00:00.000Z',
+      endsAt: '2026-09-14T10:00:00.000Z',
+      completedAt: '2026-09-14T12:00:00.000Z',
+      participants: [{ userId: ownerId }, { userId: mateId }],
+    });
+
+    // Закрытый поход с `mate`: постороннему (`other`) его не видно.
+    privateTripId = await insertTrip({
+      visibility: 'private',
+      startsAt: '2027-08-01T01:00:00.000Z',
+      endsAt: '2027-08-03T10:00:00.000Z',
+      participants: [{ userId: ownerId }, { userId: mateId }],
+    });
   });
 
   afterAll(async () => {
     if (dataSource?.isInitialized) {
+      // Походы — раньше людей: организатор в `trips` держит пользователя
+      // внешним ключом, и удаление человека первым упало бы.
+      const trips = [sharedTripId, completedTripId, privateTripId].filter(Boolean);
+
+      if (trips.length > 0) {
+        await dataSource.query('DELETE FROM trips WHERE id = ANY($1::bigint[])', [
+          trips,
+        ]);
+      }
+
       await dataSource.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
-        [ownerId, otherId],
+        [ownerId, otherId, mateId].filter(Boolean),
       ]);
     }
     await app?.close();
@@ -120,7 +214,7 @@ describe('Публичный профиль (e2e)', () => {
     // Точечно по ключам: аллергии, диета, спортивный опыт и служебные
     // поля — не для чужих глаз.
     expect(Object.keys(response.body).sort()).toEqual(
-      ['avatarUrl', 'createdAt', 'displayName', 'id', 'isSelf', 'location'].sort(),
+      ['avatarUrl', 'createdAt', 'displayName', 'hasSharedTrip', 'id', 'isSelf', 'location'].sort(),
     );
     expect(response.body).not.toHaveProperty('allergies');
     expect(response.body).not.toHaveProperty('isVegetarian');
@@ -166,6 +260,117 @@ describe('Публичный профиль (e2e)', () => {
     } finally {
       await dataSource.query('DELETE FROM users WHERE id = $1', [deleted]);
     }
+  });
+
+  /**
+   * Публичные разделы чужого профиля (02.12.2026).
+   *
+   * Главное — граница видимости: личный поход не всплывает через чужой
+   * профиль, но участнику он виден; «Одногруппники» считаются только по
+   * завершённым совместным походам; в карточке нет ни залога, ни цены,
+   * ни маршрута.
+   */
+  it('публичные разделы: походы, общие походы и одногруппники', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+
+    const body = response.body;
+
+    // Будущий общий поход выше завершённого; закрытый чужой — не виден.
+    expect(body.trips.map((trip: { id: string }) => trip.id)).toEqual([
+      sharedTripId,
+      completedTripId,
+    ]);
+    expect(body.trips[0].isOrganizer).toBe(true);
+
+    expect(body.sharedTrips.map((trip: { id: string }) => trip.id)).toEqual([
+      sharedTripId,
+    ]);
+
+    expect(body.tripMates.map((mate: { userId: string }) => mate.userId)).toEqual([
+      mateId,
+    ]);
+    expect(body.tripMates[0].tripsCount).toBe(1);
+    expect(body.tripMates[0].displayName).toBeTruthy();
+
+    // В карточке только публичная выжимка: сумм и залога нет.
+    expect(Object.keys(body.trips[0]).sort()).toEqual(
+      [
+        'completedAt',
+        'endsAt',
+        'goalName',
+        'goalObjectId',
+        'goalType',
+        'id',
+        'isCommercial',
+        'isOrganizer',
+        'startsAt',
+        'status',
+      ].sort(),
+    );
+
+    for (const card of body.trips) {
+      expect(card).not.toHaveProperty('depositRub');
+      expect(card).not.toHaveProperty('priceRub');
+      expect(card).not.toHaveProperty('routeText');
+      expect(card).not.toHaveProperty('requirementsText');
+    }
+  });
+
+  it('участнику закрытый поход виден: видимость считается на смотрящего', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${mateToken}`)
+      .expect(200);
+
+    const body = response.body;
+
+    // Публичные походы видны всем, закрытый — только участнику: у `mate`
+    // в списке появляется `privateTripId`, у `other` его нет.
+    expect(body.trips.map((trip: { id: string }) => trip.id)).toEqual([
+      sharedTripId,
+      privateTripId,
+      completedTripId,
+    ]);
+    expect(body.sharedTrips.map((trip: { id: string }) => trip.id)).toEqual([
+      privateTripId,
+      completedTripId,
+    ]);
+  });
+
+  it('у своего профиля «Общие походы» пусты', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    expect(response.body.sharedTrips).toEqual([]);
+    expect(response.body.trips).toHaveLength(3);
+  });
+
+  it('публичные разделы удалённого человека — 404', async () => {
+    const deleted = (
+      await dataSource.query(
+        `INSERT INTO users (display_name, deleted_at) VALUES ('Удалённый e2e', now()) RETURNING id`,
+      )
+    )[0].id as string;
+
+    try {
+      await request(app.getHttpServer())
+        .get(`/api/users/${deleted}/public-sections`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(404);
+    } finally {
+      await dataSource.query('DELETE FROM users WHERE id = $1', [deleted]);
+    }
+  });
+
+  it('публичные разделы без токена закрыты', async () => {
+    await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .expect(401);
   });
 
   it('без токена профиль закрыт', async () => {

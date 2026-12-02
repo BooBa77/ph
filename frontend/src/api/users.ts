@@ -2,6 +2,7 @@
 
 import { apiFetch } from '@/api/client'
 import type { Gender, UpdateUserRequest, User } from '@/api/types'
+import type { TripStatus } from '@/types/trips'
 
 /**
  * GET /api/users/me
@@ -57,6 +58,64 @@ export interface PublicUser {
  */
 export async function getPublicUser(id: string): Promise<PublicUser> {
   return apiFetch<PublicUser>(`/users/${id}`)
+}
+
+// ─────────────────── публичные разделы чужого профиля (02.12.2026) ───────────────────
+
+/**
+ * Поход в публичном разделе чужого профиля.
+ *
+ * Это **не** `Trip`: в карточке нет залога, цены, маршрута и требований.
+ * Раздел отвечает на вопрос «куда человек ходил и когда», а не «сколько
+ * он заплатил»; сервер отдаёт только эту выжимку, и лишнего здесь просто
+ * нет — нечего случайно показать.
+ */
+export interface PublicProfileTrip {
+  id: string
+  goalObjectId: string
+  goalName: string | null
+  goalType: string | null
+  startsAt: string | null
+  endsAt: string | null
+  status: TripStatus
+  completedAt: string | null
+  /** Человек, чей профиль открыт, — организатор этого похода. */
+  isOrganizer: boolean
+  isCommercial: boolean
+}
+
+/** Одногруппник в чужом профиле: с кем человек сходил в завершённый поход. */
+export interface PublicProfileTripMate {
+  userId: string
+  displayName: string
+  avatarUrl: string | null
+  tripsCount: number
+  lastTripAt: string
+}
+
+/**
+ * Три публичных раздела профиля — ответ `GET /users/:id/public-sections`.
+ *
+ * Один запрос на все разделы: страница профиля и её подразделы читают
+ * один и тот же ответ, и три запроса дали бы три состояния загрузки на
+ * одном экране. `sharedTrips` — походы, где идут оба; у своего профиля
+ * пусто.
+ */
+export interface PublicProfileSections {
+  trips: PublicProfileTrip[]
+  sharedTrips: PublicProfileTrip[]
+  tripMates: PublicProfileTripMate[]
+}
+
+/**
+ * GET /api/users/:id/public-sections
+ *
+ * Публичная походная история человека: его походы, общие с моими походы
+ * и одногруппники. Видимость личных походов проверяет сервер: чужой
+ * закрытый поход сюда не попадает.
+ */
+export async function getPublicProfileSections(id: string): Promise<PublicProfileSections> {
+  return apiFetch<PublicProfileSections>(`/users/${id}/public-sections`)
 }
 
 /**

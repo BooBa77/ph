@@ -121,10 +121,36 @@ const router = createRouter({
       // человека, а не мои. Режим объявлен маршрутом, а не выводится из
       // загруженных данных: иначе при медленной сети меню успело бы
       // показаться «моим» и перерисоваться.
+      //
+      // **Разделы чужого профиля (02.12.2026)** — отдельные адреса, а не
+      // якоря и не вкладки внутри одной страницы: на раздел можно дать
+      // ссылку, «назад» ведёт в соседний раздел, а меню подсвечивает
+      // открытый пункт. Все четыре адреса рисует один `PersonProfile`:
+      // шапка человека общая, меняется содержимое по `meta.personSection`.
+      // Компонент один, поэтому переход между разделами не перезагружает
+      // профиль и не мигает колонкой.
+      path: '/people/:id/trips',
+      name: 'person-trips',
+      component: () => import('@/views/people/PersonProfile.vue'),
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'trips' },
+    },
+    {
+      path: '/people/:id/shared-trips',
+      name: 'person-shared-trips',
+      component: () => import('@/views/people/PersonProfile.vue'),
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'shared-trips' },
+    },
+    {
+      path: '/people/:id/trip-mates',
+      name: 'person-trip-mates',
+      component: () => import('@/views/people/PersonProfile.vue'),
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'trip-mates' },
+    },
+    {
       path: '/people/:id',
       name: 'person',
       component: () => import('@/views/people/PersonProfile.vue'),
-      meta: { requiresAuth: true, sidebar: 'person' },
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'profile' },
     },
     {
       // Раздел «Походы». Корень — свои походы, анонсы чужих — отдельной

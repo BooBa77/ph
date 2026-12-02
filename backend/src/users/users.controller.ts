@@ -30,11 +30,13 @@ import { UsersService } from './users.service';
 import { FamilyUnionService } from './family-union.service';
 import { VirtualClaimService } from './virtual-claim.service';
 import type { VirtualClaimView } from './virtual-claim.service';
+import { PublicSectionsService } from './public-sections.service';
 import { AvatarService } from './avatar.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { UserResponseDto } from './dto/user-response.dto';
 import { UserPublicProfileDto } from './dto/user-public.dto';
+import { UserPublicSectionsDto } from './dto/user-public-sections.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UploadAvatarDto } from './dto/upload-avatar.dto';
 import {
@@ -86,6 +88,7 @@ export class UsersController {
     private readonly familyUnions: FamilyUnionService,
     private readonly avatarService: AvatarService,
     private readonly virtualClaims: VirtualClaimService,
+    private readonly publicSections: PublicSectionsService,
   ) {}
 
   /**
@@ -183,6 +186,39 @@ export class UsersController {
         return user ? [UserSearchResultDto.from(user)] : [];
       }),
     };
+  }
+
+  /**
+   * Публичные разделы чужого профиля: походы, общие походы, одногруппники
+   * (02.12.2026, часть 6 переработки переписки).
+   *
+   * Заказчик: на `/people/:id` сайдбар показывает не только «Профиль»,
+   * но и публичную походную историю человека. Отдельная ручка, а не поля
+   * в `GET /users/:id`: у публичного профиля свой контракт «имя, аватарка,
+   * город, „на сайте с“», и добавлять туда массивы походов значило бы
+   * менять его смысл ради одного экрана.
+   *
+   * Видимость похода та же, что в ленте: личный поход виден только
+   * участникам и организатору. Своего человека ручка не исключает —
+   * свой `/people/:id` показывает публичный вид профиля, но «Общие походы»
+   * у него пусты: с самим собой их не бывает.
+   *
+   * 404 — как у публичного профиля: удалённый или человек без аккаунта
+   * не существует для «Контактов».
+   */
+  @Get(':id/public-sections')
+  @ApiOperation({ summary: 'Публичные разделы профиля человека' })
+  @ApiOkResponse({ type: UserPublicSectionsDto })
+  async getPublicSections(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<UserPublicSectionsDto> {
+    const user = await this.usersService.findById(id);
+    if (!user || user.deletedAt !== null || user.isVirtual) {
+      throw new NotFoundException('Пользователь не найден');
+    }
+
+    return this.publicSections.list(authUser.id, user.id, user.id === authUser.id);
   }
 
   /**

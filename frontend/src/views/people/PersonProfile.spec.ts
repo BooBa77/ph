@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
-import type { PublicUser } from '@/api/users'
+import type { PublicProfileSections, PublicProfileTrip, PublicUser } from '@/api/users'
 import PersonProfile from '@/views/people/PersonProfile.vue'
 
 /**
@@ -24,8 +24,17 @@ import PersonProfile from '@/views/people/PersonProfile.vue'
  * С 02.12.2026 профиль — короткая версия: последние 5 сообщений без
  * истории (`pageSize = 5`, `showHistory = false`), поле ввода остаётся,
  * за полной историей ведёт «Вся переписка» → `/messages/:id`.
+ *
+ * **Публичные разделы (02.12.2026).** Профиль умеет показывать «Походы»,
+ * «Общие походы» и «Одногруппников» — раздел берётся из маршрута
+ * (`meta.personSection`), данные приходят вторым запросом. Здесь важно,
+ * что нужный ответ попал в нужный раздел, а разметку списков проверяют
+ * `PersonTripList.spec.ts` и `PersonTripMates.spec.ts`.
  */
-vi.mock('@/api/users', () => ({ getPublicUser: vi.fn() }))
+vi.mock('@/api/users', () => ({
+  getPublicUser: vi.fn(),
+  getPublicProfileSections: vi.fn(),
+}))
 
 vi.mock('@/components/messages/ConversationThread.vue', () => ({
   default: {
@@ -60,17 +69,63 @@ function makePerson(overrides: Partial<PublicUser> = {}): PublicUser {
   }
 }
 
-async function open(): Promise<{ wrapper: ReturnType<typeof mount>; router: Router }> {
+function makeTrip(overrides: Partial<PublicProfileTrip> = {}): PublicProfileTrip {
+  return {
+    id: '1674',
+    goalObjectId: '716',
+    goalName: 'Витязь',
+    goalType: 'скальник',
+    startsAt: '2026-07-10T01:00:00.000Z',
+    endsAt: '2026-07-12T10:00:00.000Z',
+    status: 'decided',
+    completedAt: null,
+    isOrganizer: false,
+    isCommercial: false,
+    ...overrides,
+  }
+}
+
+function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicProfileSections {
+  return { trips: [], sharedTrips: [], tripMates: [], ...overrides }
+}
+
+async function open(
+  path = '/people/u-1',
+): Promise<{ wrapper: ReturnType<typeof mount>; router: Router }> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/people', name: 'people', component: { template: '<div />' } },
-      { path: '/people/:id', name: 'person', component: PersonProfile },
+      {
+        path: '/people/:id/trips',
+        name: 'person-trips',
+        component: PersonProfile,
+        meta: { personSection: 'trips' },
+      },
+      {
+        path: '/people/:id/shared-trips',
+        name: 'person-shared-trips',
+        component: PersonProfile,
+        meta: { personSection: 'shared-trips' },
+      },
+      {
+        path: '/people/:id/trip-mates',
+        name: 'person-trip-mates',
+        component: PersonProfile,
+        meta: { personSection: 'trip-mates' },
+      },
+      {
+        path: '/people/:id',
+        name: 'person',
+        component: PersonProfile,
+        meta: { personSection: 'profile' },
+      },
       { path: '/profile/personal', name: 'profile-personal', component: { template: '<div />' } },
       { path: '/messages/:id', name: 'messages', component: { template: '<div />' } },
+      { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
     ],
   })
-  await router.push('/people/u-1')
+  await router.push(path)
   await router.isReady()
 
   const wrapper = mount(PersonProfile, {
@@ -87,6 +142,7 @@ describe('PersonProfile', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocked.getPublicUser.mockResolvedValue(makePerson())
+    mocked.getPublicProfileSections.mockResolvedValue(makeSections())
   })
 
   it('показывает имя, город и «на сайте с»', async () => {
@@ -166,5 +222,77 @@ describe('PersonProfile', () => {
     const { wrapper } = await open()
 
     expect(wrapper.find('[data-test="person-error"]').text()).toContain('Человек не найден')
+  })
+
+  it('на разделе «Походы» показывает походы человека, а не переписку', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ trips: [makeTrip({ id: '1', goalName: 'Витязь' })] }),
+    )
+
+    const { wrapper } = await open('/people/u-1/trips')
+
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Походы')
+    expect(wrapper.findAll('[data-test="person-trip"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="person-trip-goal"]').text()).toContain('Витязь')
+    expect(wrapper.find('[data-test="person-chat"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ConversationThread' }).exists()).toBe(false)
+  })
+
+  it('раздел «Общие походы» берёт общие походы, а не все', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({
+        trips: [makeTrip({ id: '1', goalName: 'Мой' })],
+        sharedTrips: [makeTrip({ id: '2', goalName: 'Общий' })],
+      }),
+    )
+
+    const { wrapper } = await open('/people/u-1/shared-trips')
+
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Общие походы')
+    const cards = wrapper.findAll('[data-test="person-trip-goal"]')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]?.text()).toContain('Общий')
+  })
+
+  it('раздел «Одногруппники» показывает людей, с кем человек ходил', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({
+        tripMates: [
+          {
+            userId: 'u-2',
+            displayName: 'Анна',
+            avatarUrl: null,
+            tripsCount: 2,
+            lastTripAt: '2026-09-14T10:00:00.000Z',
+          },
+        ],
+      }),
+    )
+
+    const { wrapper } = await open('/people/u-1/trip-mates')
+
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Одногруппники')
+    expect(wrapper.get('[data-test="person-mate-name"]').text()).toBe('Анна')
+    expect(wrapper.get('[data-test="person-mate-trips"]').text()).toContain('2 похода')
+  })
+
+  it('пустые разделы объясняются словами, а не пустым местом', async () => {
+    const { wrapper } = await open('/people/u-1/trip-mates')
+
+    expect(wrapper.get('[data-test="person-mates-empty"]').text()).toContain(
+      'Одногруппников пока нет',
+    )
+  })
+
+  it('падение раздела не закрывает профиль: человек и повтор запроса на месте', async () => {
+    mocked.getPublicProfileSections.mockRejectedValue(new ApiError(500, 'Ошибка', null))
+
+    const { wrapper } = await open('/people/u-1/trips')
+
+    expect(wrapper.get('[data-test="person-name"]').text()).toBe('Иван')
+    expect(wrapper.get('[data-test="person-sections-error"]').text()).toContain(
+      'Не удалось загрузить разделы',
+    )
+    expect(wrapper.find('[data-test="person-sections-retry"]').exists()).toBe(true)
   })
 })

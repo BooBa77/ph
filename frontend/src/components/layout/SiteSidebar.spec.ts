@@ -61,10 +61,30 @@ function makeRouter(): Router {
       },
       {
         // Чужой профиль: режим колонки объявлен маршрутом (01.12.2026).
+        // С 02.12.2026 у профиля есть три публичных раздела, и каждый —
+        // отдельный адрес: подсветка идёт по `meta.personSection`.
+        path: '/people/:id/trips',
+        name: 'person-trips',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'trips' },
+      },
+      {
+        path: '/people/:id/shared-trips',
+        name: 'person-shared-trips',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'shared-trips' },
+      },
+      {
+        path: '/people/:id/trip-mates',
+        name: 'person-trip-mates',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'trip-mates' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
-        meta: { sidebar: 'person' },
+        meta: { sidebar: 'person', personSection: 'profile' },
       },
     ],
   })
@@ -256,12 +276,43 @@ describe('SiteSidebar', () => {
     expect(wrapper.find('[data-test="sidebar-person-caption"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="sidebar-person-back"]').exists()).toBe(false)
 
+    // Положительный список публичного: профиль и три походных раздела.
+    const links = wrapper
+      .findAll('[data-test="sidebar-person"] a')
+      .map((link) => link.attributes('aria-label'))
+    expect(links).toEqual(['Профиль', 'Походы', 'Общие походы', 'Одногруппники'])
+
     const profile = wrapper.get('[data-test="sidebar-person-profile"]')
     expect(profile.attributes('href')).toBe('/people/u-1')
     expect(profile.classes()).toContain('text-primary')
 
+    expect(wrapper.get('[data-test="sidebar-person-trips"]').attributes('href')).toBe(
+      '/people/u-1/trips',
+    )
+    expect(wrapper.get('[data-test="sidebar-person-shared-trips"]').attributes('href')).toBe(
+      '/people/u-1/shared-trips',
+    )
+    expect(wrapper.get('[data-test="sidebar-person-trip-mates"]').attributes('href')).toBe(
+      '/people/u-1/trip-mates',
+    )
+
     expect(wrapper.text()).not.toContain('Чек-листы')
     expect(wrapper.text()).not.toContain('Настройки')
+  })
+
+  it('подсвечивает открытый раздел чужого профиля, а не «Профиль»', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson())
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1/trips')
+
+    expect(wrapper.get('[data-test="sidebar-person-trips"]').classes()).toContain('text-primary')
+    expect(wrapper.get('[data-test="sidebar-person-profile"]').classes()).not.toContain(
+      'text-primary',
+    )
+    expect(wrapper.get('[data-test="sidebar-person-shared-trips"]').classes()).not.toContain(
+      'text-primary',
+    )
   })
 
   it('спрашивает подтверждение перед выходом', async () => {

@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { personSections, type PersonSectionKey } from '@/components/layout/person-sections'
 import { siteSections } from '@/components/layout/site-sections'
 import { useLogout } from '@/composables/useLogout'
 import { useAppStore } from '@/stores/app'
@@ -82,6 +83,17 @@ const isPersonMode = computed(() => route.meta.sidebar === 'person')
 /** id человека из адреса: ссылка «Профиль» ведёт на текущую страницу. */
 const personId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
+/**
+ * Какой публичный раздел открыт (02.12.2026).
+ *
+ * `active-class` RouterLink подсветил бы «Профиль» и на `/people/:id/trips`:
+ * адрес профиля — префикс всех разделов. Поэтому пункт подсвечивается по
+ * ключу маршрута, а не по совпадению пути.
+ */
+const activePersonSection = computed<PersonSectionKey>(
+  () => (route.meta.personSection as PersonSectionKey | undefined) ?? 'profile',
+)
+
 /** Имя в шапке блока: пока профиль грузится — нейтральное «Профиль». */
 const personName = computed(() => viewed.displayName || 'Профиль')
 
@@ -124,14 +136,18 @@ const navLabel = computed(() => {
         </div>
 
         <RouterLink
-          :to="{ name: 'person', params: { id: personId } }"
+          v-for="section in personSections()"
+          :key="section.key"
+          :to="{ name: section.routeName, params: { id: personId } }"
           class="mt-1 flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
-          active-class="bg-surface font-medium text-primary"
-          aria-label="Профиль"
-          data-test="sidebar-person-profile"
+          :class="{
+            'bg-surface font-medium text-primary': activePersonSection === section.key,
+          }"
+          :aria-label="section.label"
+          :data-test="`sidebar-person-${section.key}`"
         >
-          <span class="h-5 w-5 shrink-0"><SidebarIcon name="profile" /></span>
-          <span>Профиль</span>
+          <span class="h-5 w-5 shrink-0"><SidebarIcon :name="section.icon" /></span>
+          <span>{{ section.label }}</span>
         </RouterLink>
       </div>
     </template>

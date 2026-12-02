@@ -3,7 +3,14 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
-import { getPublicUser } from '@/api/users'
+import {
+  getPublicProfileSections,
+  getPublicUser,
+  type PublicProfileSections,
+} from '@/api/users'
+import PersonTripList from '@/components/people/PersonTripList.vue'
+import PersonTripMates from '@/components/people/PersonTripMates.vue'
+import { PERSON_SECTIONS, type PersonSectionKey } from '@/components/layout/person-sections'
 import ConversationThread from '@/components/messages/ConversationThread.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useViewedPersonStore } from '@/stores/viewedPerson'
@@ -31,6 +38,20 @@ import type { Conversation } from '@/types/conversations'
  * догрузки при прокрутке. Поле ввода остаётся — быстрое сообщение прямо
  * здесь; полная история открывается ссылкой **«Вся переписка»** →
  * `/messages/:id`, каноническим экраном для мобильника.
+ *
+ * **Публичные разделы (02.12.2026, часть 6 переработки переписки).**
+ * Кроме «Профиля» у чужого человека есть «Походы», «Общие походы» и
+ * «Одногруппники» — те же пункты, что в колонке и гамбургере. Это
+ * положительный список публичного, а не «мой минус личное»: ни сумм,
+ * ни залога, ни аллергий, ни телефона, ни настроек здесь нет и быть
+ * не может. Разделы — отдельные адреса (`/people/:id/trips` и т. д.),
+ * их рисует этот же компонент: шапка человека общая, меняется только
+ * содержимое по `meta.personSection`.
+ *
+ * **Два запроса, а не один.** Профиль (`GET /users/:id`) и публичные
+ * разделы (`GET /users/:id/public-sections`) грузятся отдельно: если
+ * разделы не пришли, человек всё равно виден и переписка работает.
+ * Секундная поломка второго запроса не должна закрывать страницу.
  *
  * **Пустой диалог не создаётся просмотром.** `ConversationThread` ищет
  * существующий диалог в `GET /api/conversations`; если его не было,
@@ -60,6 +81,23 @@ const error = ref<string | null>(null)
 /** id найденного диалога — для ссылки «Вся переписка». */
 const chatId = ref<string | null>(null)
 
+/** Публичные разделы: один ответ на «Походы», «Общие», «Одногруппников». */
+const sections = ref<PublicProfileSections | null>(null)
+const sectionsLoading = ref(false)
+const sectionsError = ref<string | null>(null)
+
+/**
+ * Открытый раздел. Берётся из маршрута, а не из клика: адрес — источник
+ * правды, поэтому ссылку на «Одногруппников» можно дать и открыть заново.
+ */
+const section = computed<PersonSectionKey>(
+  () => (route.meta.personSection as PersonSectionKey | undefined) ?? 'profile',
+)
+
+const sectionTitle = computed(
+  () => PERSON_SECTIONS.find((item) => item.key === section.value)?.label ?? 'Профиль',
+)
+
 const MONTH_YEAR = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' })
 
 /** «На сайте с марта 2026 года». */
@@ -75,10 +113,26 @@ function onChat(conversation: Conversation | null): void {
   chatId.value = conversation?.id ?? null
 }
 
+async function loadSections(id: string) {
+  sectionsLoading.value = true
+  sectionsError.value = null
+
+  try {
+    sections.value = await getPublicProfileSections(id)
+  } catch {
+    sectionsError.value = 'Не удалось загрузить разделы профиля'
+  } finally {
+    sectionsLoading.value = false
+  }
+}
+
 async function load(id: string) {
   isLoading.value = true
   error.value = null
   chatId.value = null
+  sections.value = null
+  sectionsError.value = null
+  sectionsLoading.value = false
 
   // Сбрасываем предыдущего человека до запроса: при переходе от Анны
   // к Борису сайдбар не должен показывать Анну, пока грузится Борис.
@@ -94,6 +148,9 @@ async function load(id: string) {
   } finally {
     isLoading.value = false
   }
+
+  // Разделы — независимый второй запрос: без них страница остаётся живой.
+  if (!error.value) void loadSections(id)
 }
 
 watch(
@@ -157,12 +214,12 @@ onUnmounted(() => viewed.setPerson(null))
       </RouterLink>
 
       <!--
-        Короткая переписка — последние 5 сообщений без истории
-        (02.12.2026). Кнопки «Написать сообщение» нет: поле ввода уже
-        здесь. Ссылка «Вся переписка» ведёт на полный экран `/messages/:id`.
+        «Профиль» — карточка человека и короткая переписка. Остальные
+        разделы чужого профиля показывают только публичное: у них нет
+        ни переписки, ни личных блоков.
       -->
       <section
-        v-if="!person.isSelf"
+        v-if="section === 'profile' && !person.isSelf"
         class="mt-2 flex flex-col gap-2"
         data-test="person-chat"
       >
@@ -187,6 +244,73 @@ onUnmounted(() => viewed.setPerson(null))
           list-class="max-h-[50vh] md:max-h-[420px]"
           @update:conversation="onChat"
         />
+      </section>
+
+      <section
+        v-else-if="section !== 'profile'"
+        class="mt-2 flex flex-col gap-2"
+        :data-test="`person-section-${section}`"
+      >
+        <div class="flex flex-col gap-1">
+          <h2 class="text-lg font-semibold text-text" data-test="person-section-title">
+            {{ sectionTitle }}
+          </h2>
+
+          <p v-if="section === 'trips'" class="text-sm text-muted">
+            Походы человека, видимые вам: публичные и те, где вы вместе.
+          </p>
+          <p v-else-if="section === 'shared-trips'" class="text-sm text-muted">
+            Походы, в которых вы оба идёте.
+          </p>
+          <p v-else class="text-sm text-muted">
+            С кем {{ person.displayName }} сходил в завершённый поход.
+          </p>
+        </div>
+
+        <p v-if="sectionsLoading" class="text-sm text-muted" data-test="person-sections-loading">
+          Загружаем разделы…
+        </p>
+
+        <div
+          v-else-if="sectionsError"
+          class="flex flex-col items-start gap-2"
+          data-test="person-sections-error"
+        >
+          <p class="text-sm text-muted">{{ sectionsError }}</p>
+
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors hover:border-primary"
+            data-test="person-sections-retry"
+            @click="loadSections(person.id)"
+          >
+            Повторить
+          </button>
+        </div>
+
+        <template v-else-if="sections">
+          <PersonTripList
+            v-if="section === 'trips'"
+            :trips="sections.trips"
+            empty="Походов, видимых вам, нет."
+          />
+
+          <PersonTripList
+            v-else-if="section === 'shared-trips'"
+            :trips="sections.sharedTrips"
+            :empty="
+              person.isSelf
+                ? 'Это твой профиль: общие походы бывают с другим человеком.'
+                : 'Общих походов пока нет.'
+            "
+          />
+
+          <PersonTripMates
+            v-else
+            :mates="sections.tripMates"
+            empty="Одногруппников пока нет: они появляются после совместного завершённого похода."
+          />
+        </template>
       </section>
     </div>
   </section>
