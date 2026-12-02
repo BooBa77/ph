@@ -4,11 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
-import {
-  getPublicProfileSections,
-  getPublicUser,
-  type PublicProfileSections,
-} from '@/api/users'
+import { getPublicProfileSections, getPublicUser, type PublicProfileSections } from '@/api/users'
 import PersonTripList from '@/components/people/PersonTripList.vue'
 import PersonTripMates from '@/components/people/PersonTripMates.vue'
 import PersonAchievements from '@/components/people/PersonAchievements.vue'
@@ -59,7 +55,9 @@ import { useViewedPersonStore } from '@/stores/viewedPerson'
  * заполняет спортивный опыт у себя, гость видит разряды, категории,
  * инструкторские допущения, лицензию и особые достижения. Пустые строки
  * не рисуются, пустые секции скрываются целиком — это делает
- * `PersonAchievements`.
+ * `PersonAchievements`. С 03.12.2026 там же ниже — завершённые походы
+ * человека («Активность в PeakHunter»): закрытый поход остаётся в списке,
+ * но без имени цели.
  *
  * **Два запроса, а не один.** Профиль (`GET /users/:id`) и публичные
  * разделы (`GET /users/:id/public-sections`) грузятся отдельно: если
@@ -96,10 +94,7 @@ const chatError = ref<string | null>(null)
  * его нет, и он сюда не попадёт.
  */
 const chatRow = computed(
-  () =>
-    feed.rows.find(
-      (row) => row.kind === 'direct' && row.peer?.id === person.value?.id,
-    ) ?? null,
+  () => feed.rows.find((row) => row.kind === 'direct' && row.peer?.id === person.value?.id) ?? null,
 )
 
 /** Счётчик в углу кнопки — непрочитанные сообщения, а не чаты. */
@@ -148,13 +143,11 @@ async function openChat(): Promise<void> {
   chatError.value = null
 
   try {
-    const conversation =
-      chatRow.value ?? (await openDirectConversation(target.id))
+    const conversation = chatRow.value ?? (await openDirectConversation(target.id))
 
     await router.push({ name: 'messages', params: { id: conversation.id } })
   } catch (problem) {
-    chatError.value =
-      problem instanceof ApiError ? problem.message : 'Не удалось открыть переписку'
+    chatError.value = problem instanceof ApiError ? problem.message : 'Не удалось открыть переписку'
   } finally {
     isOpeningChat.value = false
   }
@@ -226,9 +219,7 @@ onUnmounted(() => viewed.setPerson(null))
       ← Контакты
     </RouterLink>
 
-    <p v-if="isLoading" class="text-sm text-muted" data-test="person-loading">
-      Загружаем профиль…
-    </p>
+    <p v-if="isLoading" class="text-sm text-muted" data-test="person-loading">Загружаем профиль…</p>
 
     <p v-else-if="error" class="text-sm text-muted" data-test="person-error">{{ error }}</p>
 
@@ -316,10 +307,7 @@ onUnmounted(() => viewed.setPerson(null))
           <p v-else-if="section === 'shared-trips'" class="text-sm text-muted">
             Походы, в которых вы оба идёте.
           </p>
-          <p v-else-if="section === 'achievements'" class="text-sm text-muted">
-            Заполненное человеком: разряды, категории и особые достижения.
-          </p>
-          <p v-else class="text-sm text-muted">
+          <p v-else-if="section === 'trip-mates'" class="text-sm text-muted">
             С кем {{ person.displayName }} сходил в завершённый поход.
           </p>
         </div>
@@ -365,6 +353,7 @@ onUnmounted(() => viewed.setPerson(null))
           <PersonAchievements
             v-else-if="section === 'achievements'"
             :experience="sections.sportExperience"
+            :activity-trips="sections.activityTrips"
           />
 
           <PersonTripMates

@@ -36,7 +36,14 @@ describe('Публичный профиль (e2e)', () => {
   let sharedTripId: string;
   let completedTripId: string;
   let privateTripId: string;
+  /**
+   * Закрытый **завершённый** поход только с владельцем: на нём проверяется,
+   * что активность участника публикуется, а цель остаётся скрытой.
+   */
+  let completedPrivateTripId: string;
   let goalObjectId: string | null = null;
+  let activityTypeId: number | null = null;
+  let activityTypeLabel: string | null = null;
 
   let lastCode: string | null = null;
 
@@ -155,6 +162,17 @@ describe('Публичный профиль (e2e)', () => {
     if (!goal[0]) throw new Error('В базе нет объектов справочника для e2e');
     goalObjectId = String(goal[0].id);
 
+    // Тип похода — чтобы карточка активности проверялась не пустым массивом,
+    // а настоящей подписью из словаря.
+    const activityType = (await dataSource.query(
+      `SELECT id, label FROM calendar_activity_types ORDER BY id LIMIT 1`,
+    )) as Array<{ id: number; label: string }>;
+
+    if (activityType[0]) {
+      activityTypeId = activityType[0].id;
+      activityTypeLabel = activityType[0].label;
+    }
+
     // Общий с `other` поход: оба идут, поход впереди.
     sharedTripId = await insertTrip({
       visibility: 'public',
@@ -179,13 +197,41 @@ describe('Публичный профиль (e2e)', () => {
       endsAt: '2027-08-03T10:00:00.000Z',
       participants: [{ userId: ownerId }, { userId: mateId }],
     });
+
+    // Закрытый завершённый поход только с владельцем (03.12.2026): на нём
+    // проверяется новое правило «участие видно, цель закрытого — нет».
+    // Свежее публичного завершённого — проверяем и порядок по дате.
+    completedPrivateTripId = await insertTrip({
+      visibility: 'private',
+      startsAt: '2026-10-01T01:00:00.000Z',
+      endsAt: '2026-10-03T10:00:00.000Z',
+      completedAt: '2026-10-03T12:00:00.000Z',
+      participants: [{ userId: ownerId }],
+    });
+
+    // Типы завершённых походов — для подписи «тип» в карточке активности.
+    if (activityTypeId !== null) {
+      for (const tripId of [completedTripId, completedPrivateTripId]) {
+        await dataSource.query(
+          `INSERT INTO trip_types (trip_id, activity_type_id)
+           VALUES ($1, $2)
+           ON CONFLICT DO NOTHING`,
+          [tripId, activityTypeId],
+        );
+      }
+    }
   });
 
   afterAll(async () => {
     if (dataSource?.isInitialized) {
       // Походы — раньше людей: организатор в `trips` держит пользователя
       // внешним ключом, и удаление человека первым упало бы.
-      const trips = [sharedTripId, completedTripId, privateTripId].filter(Boolean);
+      const trips = [
+        sharedTripId,
+        completedTripId,
+        privateTripId,
+        completedPrivateTripId,
+      ].filter(Boolean);
 
       if (trips.length > 0) {
         await dataSource.query('DELETE FROM trips WHERE id = ANY($1::bigint[])', [
@@ -353,6 +399,60 @@ describe('Публичный профиль (e2e)', () => {
     expect(experience).not.toHaveProperty('isVegetarian');
   });
 
+  /**
+   * «Моя активность в PeakHunter» (03.12.2026).
+   *
+   * Заказчик: в «Достижения» попадают завершённые походы, а закрытый поход
+   * не прячет сам факт участия — только цель. Проверяем обе стороны:
+   * посторонний видит карточку с `canOpen: false` и без имени цели,
+   * а участник/владелец открывает её целиком. Порядок — свежие сверху.
+   */
+  it('публичные разделы: завершённые походы в активности и скрытая цель', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+
+    const cards = response.body.activityTrips as Array<{
+      id: string;
+      goalName: string | null;
+      canOpen: boolean;
+      activityTypes: string[];
+    }>;
+
+    expect(cards.map((card) => card.id)).toEqual([
+      completedPrivateTripId,
+      completedTripId,
+    ]);
+
+    // Закрытый поход: участия не прячем, цель — да.
+    expect(cards[0].canOpen).toBe(false);
+    expect(cards[0].goalName).toBeNull();
+    if (activityTypeLabel) {
+      expect(cards[0].activityTypes).toEqual([activityTypeLabel]);
+    }
+
+    // Публичный завершённый поход открыт целиком.
+    expect(cards[1].canOpen).toBe(true);
+    expect(cards[1].goalName).toBeTruthy();
+  });
+
+  it('активность: участник закрытого завершённого похода видит цель', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    const card = (response.body.activityTrips as Array<{
+      id: string;
+      goalName: string | null;
+      canOpen: boolean;
+    }>).find((item) => item.id === completedPrivateTripId);
+
+    expect(card?.canOpen).toBe(true);
+    expect(card?.goalName).toBeTruthy();
+  });
+
   it('участнику закрытый поход виден: видимость считается на смотрящего', async () => {
     const response = await request(app.getHttpServer())
       .get(`/api/users/${ownerId}/public-sections`)
@@ -381,7 +481,7 @@ describe('Публичный профиль (e2e)', () => {
       .expect(200);
 
     expect(response.body.sharedTrips).toEqual([]);
-    expect(response.body.trips).toHaveLength(3);
+    expect(response.body.trips).toHaveLength(4);
   });
 
   it('публичные разделы удалённого человека — 404', async () => {

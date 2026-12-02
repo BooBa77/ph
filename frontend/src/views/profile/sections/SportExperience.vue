@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
+import { getPublicProfileSections, type PublicActivityTrip } from '@/api/users'
+import AchievementTripCard from '@/components/people/AchievementTripCard.vue'
 import SelectField from '@/components/ui/SelectField.vue'
 import EditableField from '@/components/ui/EditableField.vue'
 import SportAchievementsField from '@/views/profile/sections/SportAchievementsField.vue'
 import { useProfilePatch } from '@/composables/useProfilePatch'
+import { useSectionOpen } from '@/composables/useSectionOpen'
 import { useAuthStore } from '@/stores/auth'
 import {
   ALPINISM_RANKS,
@@ -42,9 +45,21 @@ import {
  * и категориям добавились особые достижения — произвольное число строк
  * свободного текста в каждой секции. Адрес остался `/profile/sport`:
  * на него ведут ссылки, и переименование подписи не повод их ломать.
+ *
+ * **03.12.2026, замечания заказчика.** Секции «Альпинизм и скайраннинг»
+ * и «Спортивный туризм» сворачиваются (`useSectionOpen`, состояние общее
+ * с гостевым разделом). Ниже, за линией, — **«Моя активность
+ * в PeakHunter»**: завершённые походы, где человек шёл, свежие сверху.
+ * Данные для неё приходят тем же `public-sections`, что и гостю: одна
+ * ручка — один порядок и один список, а не два расходящихся.
  */
 const auth = useAuthStore()
 const { error, saveProfile } = useProfilePatch()
+
+/** Свёрнутость секций — тот же ключ, что у гостевого раздела. */
+const { isOpen: isSectionOpen, onToggle: onSectionToggle } = useSectionOpen(
+  'ph.achievements.sections.open',
+)
 
 /**
  * Спортивный опыт. null — пользователь ещё ничего не заполнял:
@@ -176,6 +191,38 @@ async function saveAlpinismAchievements(achievements: string[]) {
 async function saveTourismAchievements(achievements: string[]) {
   await saveProfile({ sportExperience: { sportTourism: { achievements } } })
 }
+
+// ─── Моя активность в PeakHunter ───
+//
+// Завершённые походы, где человек именно шёл: заказчик 03.12.2026 попросил
+// показывать их в «Достижениях» ниже разрядов. Отдельный запрос не заводим:
+// тот же `GET /users/:id/public-sections`, что отдаёт гостевой раздел, —
+// так порядок, состав и правило «закрытая цель» у себя и у гостя совпадают.
+const activityTrips = ref<PublicActivityTrip[]>([])
+const activityLoading = ref(true)
+const activityError = ref<string | null>(null)
+
+async function loadActivity(): Promise<void> {
+  const id = auth.user?.id
+  if (!id) {
+    activityLoading.value = false
+    return
+  }
+
+  activityLoading.value = true
+  activityError.value = null
+
+  try {
+    const sections = await getPublicProfileSections(id)
+    activityTrips.value = sections.activityTrips
+  } catch {
+    activityError.value = 'Не удалось загрузить завершённые походы'
+  } finally {
+    activityLoading.value = false
+  }
+}
+
+onMounted(loadActivity)
 </script>
 
 <template>
@@ -183,178 +230,231 @@ async function saveTourismAchievements(achievements: string[]) {
     <h2 class="mb-2 text-xl font-semibold text-text">Достижения</h2>
 
     <p class="mb-2 text-sm text-muted">
-      Заполняется по разрядным требованиям: отметь то, что уже выполнено. Особым достижением
-      можно добавить то, чего в списках нет. Пустая строка списка — «нет».
+      Заполняется по разрядным требованиям: отметь то, что уже выполнено. Особым достижением можно
+      добавить то, чего в списках нет. Пустая строка списка — «нет».
     </p>
 
-    <h3 class="mt-8 mb-1 border-t border-border pt-6 text-base font-medium text-text">
-      Альпинизм и скайраннинг
-    </h3>
+    <details
+      :open="isSectionOpen('alpinism')"
+      class="mt-8 border-t border-border pt-6"
+      data-test="sport-section-alpinism"
+      @toggle="onSectionToggle('alpinism', $event)"
+    >
+      <summary
+        class="mb-2 flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
+      >
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('alpinism') ? '▾' : '▸' }}
+        </span>
+        <span>Альпинизм и скайраннинг</span>
+      </summary>
 
-    <div>
-      <SelectField
-        label="Разряд или звание"
-        :model-value="alpinism?.rank ?? null"
-        :options="ALPINISM_RANKS"
-        @change="saveAlpinismRank"
-      />
+      <div>
+        <SelectField
+          label="Разряд или звание"
+          :model-value="alpinism?.rank ?? null"
+          :options="ALPINISM_RANKS"
+          @change="saveAlpinismRank"
+        />
 
-      <SelectField
-        label="Наивысшая категория в качестве участника"
-        :model-value="alpinism?.maxParticipation ?? null"
-        :options="MOUNTAIN_CATEGORIES"
-        @change="saveAlpinismParticipation"
-      />
+        <SelectField
+          label="Наивысшая категория в качестве участника"
+          :model-value="alpinism?.maxParticipation ?? null"
+          :options="MOUNTAIN_CATEGORIES"
+          @change="saveAlpinismParticipation"
+        />
 
-      <SelectField
-        label="Наивысшая категория в качестве руководителя"
-        :model-value="alpinism?.maxLeadership ?? null"
-        :options="MOUNTAIN_CATEGORIES"
-        @change="saveAlpinismLeadership"
-      />
+        <SelectField
+          label="Наивысшая категория в качестве руководителя"
+          :model-value="alpinism?.maxLeadership ?? null"
+          :options="MOUNTAIN_CATEGORIES"
+          @change="saveAlpinismLeadership"
+        />
 
-      <!--
+        <!--
         Жетон — галочка, а не список: «Спасение в горах» либо есть, либо нет.
         Подпись стоит прямо у галочки: отдельная колонка с тем же текстом
         слева дублировала его, а галочка выглядела подписью к чему-то ещё.
       -->
-      <div class="py-3">
-        <label class="flex cursor-pointer items-center gap-2 text-base text-text">
-          <input
-            type="checkbox"
-            class="size-4 cursor-pointer accent-primary"
-            :checked="alpinism?.rescueToken ?? false"
-            @change="onRescueTokenChange"
-          />
-          <span>Жетон «Спасение в горах»</span>
-        </label>
-      </div>
+        <div class="py-3">
+          <label class="flex cursor-pointer items-center gap-2 text-base text-text">
+            <input
+              type="checkbox"
+              class="size-4 cursor-pointer accent-primary"
+              :checked="alpinism?.rescueToken ?? false"
+              @change="onRescueTokenChange"
+            />
+            <span>Жетон «Спасение в горах»</span>
+          </label>
+        </div>
 
-      <SelectField
-        label="Инструктор-методист по альпинизму (ФАР)"
-        :model-value="alpinism?.instructorMethodist ?? null"
-        :options="INSTRUCTOR_METHODIST_RANKS"
-        @change="saveInstructorMethodist"
-      />
+        <SelectField
+          label="Инструктор-методист по альпинизму (ФАР)"
+          :model-value="alpinism?.instructorMethodist ?? null"
+          :options="INSTRUCTOR_METHODIST_RANKS"
+          @change="saveInstructorMethodist"
+        />
 
-      <SelectField
-        label="Инструктор-проводник"
-        :model-value="alpinism?.instructorGuide ?? null"
-        :options="INSTRUCTOR_GUIDE_RANKS"
-        @change="saveInstructorGuide"
-      />
+        <SelectField
+          label="Инструктор-проводник"
+          :model-value="alpinism?.instructorGuide ?? null"
+          :options="INSTRUCTOR_GUIDE_RANKS"
+          @change="saveInstructorGuide"
+        />
 
-      <!--
+        <!--
         Ссылка на лицензию нужна только вместе с категорией
         инструктора-проводника: без неё это ссылка в никуда. Показываем
         поле ровно тогда, когда категория выбрана.
       -->
-      <EditableField
-        v-if="alpinism?.instructorGuide"
-        label="Лицензия госаттестации"
-        :model-value="alpinism.instructorGuideLicense ?? ''"
-        :max-length="500"
-        allow-empty
-        placeholder="https://knd.gov.ru/license?id=…"
-        @save="saveInstructorGuideLicense"
-      />
+        <EditableField
+          v-if="alpinism?.instructorGuide"
+          label="Лицензия госаттестации"
+          :model-value="alpinism.instructorGuideLicense ?? ''"
+          :max-length="500"
+          allow-empty
+          placeholder="https://knd.gov.ru/license?id=…"
+          @save="saveInstructorGuideLicense"
+        />
 
-      <div class="py-3">
-        <label class="flex cursor-pointer items-center gap-2 text-base text-text">
-          <input
-            type="checkbox"
-            class="size-4 cursor-pointer accent-primary"
-            :checked="alpinism?.youthTourismOrganizer ?? false"
-            @change="onYouthOrganizerChange"
-          />
-          <span>
-            Организатор детско-юношеского туризма (дополнительная профессиональная программа
-            подготовки)
-          </span>
-        </label>
+        <div class="py-3">
+          <label class="flex cursor-pointer items-center gap-2 text-base text-text">
+            <input
+              type="checkbox"
+              class="size-4 cursor-pointer accent-primary"
+              :checked="alpinism?.youthTourismOrganizer ?? false"
+              @change="onYouthOrganizerChange"
+            />
+            <span>
+              Организатор детско-юношеского туризма (дополнительная профессиональная программа
+              подготовки)
+            </span>
+          </label>
+        </div>
+
+        <div class="py-3">
+          <label class="flex cursor-pointer items-center gap-2 text-base text-text">
+            <input
+              type="checkbox"
+              class="size-4 cursor-pointer accent-primary"
+              :checked="alpinism?.youthTourismInstructor ?? false"
+              @change="onYouthInstructorChange"
+            />
+            <span>
+              Инструктор детско-юношеского туризма (дополнительное профессиональное образование)
+            </span>
+          </label>
+        </div>
+
+        <SelectField
+          label="Скайраннинг: разряд"
+          :model-value="skyrunning?.rank ?? null"
+          :options="SKYRUNNING_RANKS"
+          @change="saveSkyrunningRank"
+        />
+
+        <SportAchievementsField
+          section="alpinism"
+          :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.alpinism"
+          :achievements="alpinism?.achievements ?? []"
+          @save="saveAlpinismAchievements"
+        />
+      </div>
+    </details>
+
+    <details
+      :open="isSectionOpen('tourism')"
+      class="mt-8 border-t border-border pt-6"
+      data-test="sport-section-tourism"
+      @toggle="onSectionToggle('tourism', $event)"
+    >
+      <summary
+        class="mb-2 flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
+      >
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('tourism') ? '▾' : '▸' }}
+        </span>
+        <span>Спортивный туризм</span>
+      </summary>
+
+      <div>
+        <SelectField
+          label="Разряд или звание"
+          :model-value="tourism?.rank ?? null"
+          :options="TOURISM_RANKS"
+          @change="saveTourismRank"
+        />
       </div>
 
-      <div class="py-3">
-        <label class="flex cursor-pointer items-center gap-2 text-base text-text">
-          <input
-            type="checkbox"
-            class="size-4 cursor-pointer accent-primary"
-            :checked="alpinism?.youthTourismInstructor ?? false"
-            @change="onYouthInstructorChange"
-          />
-          <span>
-            Инструктор детско-юношеского туризма (дополнительное профессиональное образование)
-          </span>
-        </label>
+      <p class="mt-4 mb-1 text-sm text-muted">
+        Максимальные категории сложности пройденных походов по видам туризма:
+      </p>
+
+      <div>
+        <SelectField
+          v-for="kind in TOURISM_KINDS"
+          :key="kind.key"
+          :label="kind.label"
+          :model-value="tourism?.maxCategories[kind.key] ?? null"
+          :options="TOURISM_CATEGORIES"
+          @change="saveTourismCategory(kind.key, $event)"
+        />
       </div>
 
-      <SelectField
-        label="Скайраннинг: разряд"
-        :model-value="skyrunning?.rank ?? null"
-        :options="SKYRUNNING_RANKS"
-        @change="saveSkyrunningRank"
-      />
+      <p class="mt-4 mb-1 text-sm text-muted">
+        Выполненные нормативы в дисциплинах группы «дистанция»:
+      </p>
+
+      <div>
+        <SelectField
+          v-for="discipline in TOURISM_DISCIPLINES"
+          :key="discipline.key"
+          :label="discipline.label"
+          :model-value="tourism?.disciplines[discipline.key] ?? null"
+          :options="TOURISM_DISCIPLINE_RESULTS"
+          @change="saveTourismDiscipline(discipline.key, $event)"
+        />
+      </div>
 
       <SportAchievementsField
-        section="alpinism"
-        :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.alpinism"
-        :achievements="alpinism?.achievements ?? []"
-        @save="saveAlpinismAchievements"
+        section="tourism"
+        :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.tourism"
+        :achievements="tourism?.achievements ?? []"
+        @save="saveTourismAchievements"
       />
-    </div>
-
-    <h3 class="mt-8 mb-1 border-t border-border pt-6 text-base font-medium text-text">
-      Спортивный туризм
-    </h3>
-
-    <div>
-      <SelectField
-        label="Разряд или звание"
-        :model-value="tourism?.rank ?? null"
-        :options="TOURISM_RANKS"
-        @change="saveTourismRank"
-      />
-    </div>
-
-    <p class="mt-4 mb-1 text-sm text-muted">
-      Максимальные категории сложности пройденных походов по видам туризма:
-    </p>
-
-    <div>
-      <SelectField
-        v-for="kind in TOURISM_KINDS"
-        :key="kind.key"
-        :label="kind.label"
-        :model-value="tourism?.maxCategories[kind.key] ?? null"
-        :options="TOURISM_CATEGORIES"
-        @change="saveTourismCategory(kind.key, $event)"
-      />
-    </div>
-
-    <p class="mt-4 mb-1 text-sm text-muted">
-      Выполненные нормативы в дисциплинах группы «дистанция»:
-    </p>
-
-    <div>
-      <SelectField
-        v-for="discipline in TOURISM_DISCIPLINES"
-        :key="discipline.key"
-        :label="discipline.label"
-        :model-value="tourism?.disciplines[discipline.key] ?? null"
-        :options="TOURISM_DISCIPLINE_RESULTS"
-        @change="saveTourismDiscipline(discipline.key, $event)"
-      />
-    </div>
-
-    <SportAchievementsField
-      section="tourism"
-      :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.tourism"
-      :achievements="tourism?.achievements ?? []"
-      @save="saveTourismAchievements"
-    />
+    </details>
 
     <p v-if="error" class="mt-4 text-sm text-red-600">
       {{ error }}
     </p>
+
+    <!--
+      «Моя активность в PeakHunter» — завершённые походы. Заказчик просил
+      поставить секцию ниже разрядов и отделить линией. Закрытый поход
+      здесь тоже есть, но без цели и без ссылки: участие — факт, место —
+      нет.
+    -->
+    <section
+      class="mt-8 flex flex-col gap-2 border-t border-border pt-6"
+      data-test="sport-activity"
+    >
+      <h3 class="text-base font-medium text-text">Моя активность в PeakHunter</h3>
+
+      <p v-if="activityLoading" class="text-sm text-muted">Загружаем походы…</p>
+
+      <p v-else-if="activityError" class="text-sm text-red-600">
+        {{ activityError }}
+      </p>
+
+      <p v-else-if="activityTrips.length === 0" class="text-sm text-muted">
+        Завершённых походов пока нет.
+      </p>
+
+      <ul v-else class="flex flex-col gap-2">
+        <li v-for="trip in activityTrips" :key="trip.id">
+          <AchievementTripCard :trip="trip" />
+        </li>
+      </ul>
+    </section>
   </section>
 </template>

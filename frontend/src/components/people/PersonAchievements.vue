@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import {
-  TOURISM_DISCIPLINES,
-  TOURISM_KINDS,
-  type SportExperience,
-} from '@/types/sportExperience'
+import type { PublicActivityTrip } from '@/api/users'
+import AchievementTripCard from '@/components/people/AchievementTripCard.vue'
+import { useSectionOpen } from '@/composables/useSectionOpen'
+import { TOURISM_DISCIPLINES, TOURISM_KINDS, type SportExperience } from '@/types/sportExperience'
 
 /**
  * «Достижения» чужого человека — только чтение.
@@ -16,14 +15,31 @@ import {
  * скрывается целиком. Если пусто и там и там — короткая строка «пока нет»,
  * чтобы пункт меню не вёл в пустое место.
  *
+ * **03.12.2026 — три доработки заказчика.** Подпись «Заполненное человеком:
+ * разряды, категории и особые достижения» убрана: заголовок «Достижения»
+ * говорит то же самое. Секции «Альпинизм и скайраннинг» и «Спортивный
+ * туризм» стали сворачиваемыми (`useSectionOpen`) — состояние общее
+ * с формой владельца. Ниже, за линией, появилась **«Активность
+ * в PeakHunter»**: завершённые походы человека, свежие сверху. Закрытый
+ * поход отсюда не исчезает — заказчик: «на диване не лежал, а где был
+ * не ваше дело»; имя цели в таком случае скрыто (`AchievementTripCard`).
+ *
  * Никаких новых полей здесь нет: показываем тот же спортивный опыт, что
- * человек заполняет у себя (`SportExperience`). Пищевые ограничения,
- * аллергии и телефон в ответ публичных разделов не попадают.
+ * человек заполняет у себя (`SportExperience`), плюс его походную историю
+ * из того же ответа публичных разделов. Пищевые ограничения, аллергии
+ * и телефон в ответ не попадают.
  */
 const props = defineProps<{
   /** Спортивный опыт человека. `null` — ничего не заполнял. */
   experience: SportExperience | null
+  /** Завершённые походы человека, где он шёл. Свежие сверху. */
+  activityTrips: PublicActivityTrip[]
 }>()
+
+/** Свёрнутость секций — тот же ключ, что у формы владельца. */
+const { isOpen: isSectionOpen, onToggle: onSectionToggle } = useSectionOpen(
+  'ph.achievements.sections.open',
+)
 
 /** Строка витрины: подпись слева и значение справа. */
 interface AchievementRow {
@@ -60,16 +76,8 @@ const alpinismRows = computed<AchievementRow[]>(() => {
   if (!alpinism) return rows
 
   push(rows, 'Разряд или звание', alpinism.rank)
-  push(
-    rows,
-    'Наивысшая категория в качестве участника',
-    alpinism.maxParticipation,
-  )
-  push(
-    rows,
-    'Наивысшая категория в качестве руководителя',
-    alpinism.maxLeadership,
-  )
+  push(rows, 'Наивысшая категория в качестве участника', alpinism.maxParticipation)
+  push(rows, 'Наивысшая категория в качестве руководителя', alpinism.maxLeadership)
   push(rows, 'Жетон «Спасение в горах»', alpinism.rescueToken ? 'есть' : null)
   push(rows, 'Инструктор-методист по альпинизму (ФАР)', alpinism.instructorMethodist)
   push(rows, 'Инструктор-проводник', alpinism.instructorGuide)
@@ -128,22 +136,31 @@ const tourismRows = computed<AchievementRow[]>(() => {
   return rows
 })
 
-const isEmpty = computed(
-  () => alpinismRows.value.length === 0 && tourismRows.value.length === 0,
+const hasAchievements = computed(
+  () => alpinismRows.value.length > 0 || tourismRows.value.length > 0,
 )
+
+const isEmpty = computed(() => !hasAchievements.value && props.activityTrips.length === 0)
 </script>
 
 <template>
   <div class="flex flex-col gap-1" data-test="person-achievements">
-    <template v-if="alpinismRows.length > 0">
-      <h3
-        class="mb-1 text-base font-medium text-text"
-        data-test="person-achievements-alpinism"
+    <details
+      v-if="alpinismRows.length > 0"
+      :open="isSectionOpen('alpinism')"
+      data-test="person-achievements-alpinism-details"
+      @toggle="onSectionToggle('alpinism', $event)"
+    >
+      <summary
+        class="flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
       >
-        Альпинизм и скайраннинг
-      </h3>
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('alpinism') ? '▾' : '▸' }}
+        </span>
+        <span data-test="person-achievements-alpinism">Альпинизм и скайраннинг</span>
+      </summary>
 
-      <dl>
+      <dl class="mt-2">
         <div
           v-for="(row, index) in alpinismRows"
           :key="`alpinism-${index}`"
@@ -167,18 +184,25 @@ const isEmpty = computed(
           </dd>
         </div>
       </dl>
-    </template>
+    </details>
 
-    <template v-if="tourismRows.length > 0">
-      <h3
-        class="mb-1 text-base font-medium text-text"
-        :class="alpinismRows.length > 0 ? 'mt-8 border-t border-border pt-6' : ''"
-        data-test="person-achievements-tourism"
+    <details
+      v-if="tourismRows.length > 0"
+      :open="isSectionOpen('tourism')"
+      :class="alpinismRows.length > 0 ? 'mt-6 border-t border-border pt-6' : ''"
+      data-test="person-achievements-tourism-details"
+      @toggle="onSectionToggle('tourism', $event)"
+    >
+      <summary
+        class="flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
       >
-        Спортивный туризм
-      </h3>
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('tourism') ? '▾' : '▸' }}
+        </span>
+        <span data-test="person-achievements-tourism">Спортивный туризм</span>
+      </summary>
 
-      <dl>
+      <dl class="mt-2">
         <div
           v-for="(row, index) in tourismRows"
           :key="`tourism-${index}`"
@@ -192,7 +216,27 @@ const isEmpty = computed(
           </dd>
         </div>
       </dl>
-    </template>
+    </details>
+
+    <!--
+      «Активность в PeakHunter» — завершённые походы человека. Отделена
+      линией от разрядов, как просил заказчик; закрытый поход остаётся
+      здесь карточкой без цели и без ссылки.
+    -->
+    <section
+      v-if="activityTrips.length > 0"
+      class="flex flex-col gap-2"
+      :class="hasAchievements ? 'mt-8 border-t border-border pt-6' : ''"
+      data-test="person-achievements-activity"
+    >
+      <h3 class="text-base font-medium text-text">Активность в PeakHunter</h3>
+
+      <ul class="flex flex-col gap-2">
+        <li v-for="trip in activityTrips" :key="trip.id">
+          <AchievementTripCard :trip="trip" />
+        </li>
+      </ul>
+    </section>
 
     <p v-if="isEmpty" class="text-sm text-muted" data-test="person-achievements-empty">
       Достижений пока нет.

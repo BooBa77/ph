@@ -95,6 +95,32 @@ export interface PublicProfileTripMate {
 }
 
 /**
+ * Завершённый поход в разделе «Достижения» (03.12.2026).
+ *
+ * Заказчик: «В Достижения будут попадать завершённые походы… отображаем
+ * тип, даты, цель». Карточка — строка активности, а не карточка ленты:
+ * ни статуса, ни организаторства, ни коммерции.
+ *
+ * **Закрытый поход не прячет участие** (заказчик: «на диване не лежал,
+ * а где был не ваше дело»). Поэтому такая карточка приходит и постороннему,
+ * но с `canOpen: false` и `goalName: null` — интерфейс покажет тип, даты
+ * и «цель скрыта», без ссылки на поход.
+ */
+export interface PublicActivityTrip {
+  id: string
+  /** Имя цели. `null` — поход закрыт от смотрящего. */
+  goalName: string | null
+  startsAt: string | null
+  endsAt: string | null
+  /** Когда поход завершён: по этой отметке список и отсортирован. */
+  completedAt: string
+  /** Можно ли открыть поход: `false` — карточка без ссылки. */
+  canOpen: boolean
+  /** Типы похода словами: «Пеший поход», «Водный». */
+  activityTypes: string[]
+}
+
+/**
  * Публичные разделы профиля — ответ `GET /users/:id/public-sections`.
  *
  * Один запрос на все разделы: страница профиля и её подразделы читают
@@ -105,12 +131,16 @@ export interface PublicProfileTripMate {
  * `sportExperience` — раздел «Достижения» (02.12.2026): тот же спортивный
  * опыт, что в своём профиле, но только на чтение. `null` — человек ничего
  * не заполнял; пустые поля внутри — `null`, и гость их не показывает.
+ *
+ * `activityTrips` — завершённые походы человека (03.12.2026): там же, ниже
+ * разрядов. В том числе закрытые, но с скрытой целью.
  */
 export interface PublicProfileSections {
   trips: PublicProfileTrip[]
   sharedTrips: PublicProfileTrip[]
   tripMates: PublicProfileTripMate[]
   sportExperience: SportExperience | null
+  activityTrips: PublicActivityTrip[]
 }
 
 /**
@@ -318,13 +348,10 @@ export async function claimVirtualAccount(
   userId: string,
   targetUserId: string,
 ): Promise<{ id: string; state: string }> {
-  return apiFetch<{ id: string; state: string }>(
-    `/users/me/virtual/${userId}/claim`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ targetUserId }),
-    },
-  )
+  return apiFetch<{ id: string; state: string }>(`/users/me/virtual/${userId}/claim`, {
+    method: 'POST',
+    body: JSON.stringify({ targetUserId }),
+  })
 }
 
 /** Исходящий запрос: какую запись передаём, кому и чем закончилось. */
@@ -346,9 +373,7 @@ export interface VirtualAccountClaim {
  * Принятый запрос сюда уже не нужен: записи нет, строка исчезла.
  */
 export async function listVirtualClaims(): Promise<VirtualAccountClaim[]> {
-  const response = await apiFetch<{ claims: VirtualAccountClaim[] }>(
-    '/users/me/virtual-claims',
-  )
+  const response = await apiFetch<{ claims: VirtualAccountClaim[] }>('/users/me/virtual-claims')
 
   return response.claims
 }

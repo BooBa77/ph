@@ -112,6 +112,69 @@ export class PublicTripMateDto {
 }
 
 /**
+ * Завершённый поход в разделе «Достижения» (03.12.2026).
+ *
+ * Заказчик: «В Достижения будут попадать завершённые походы… отображаем
+ * тип, даты, цель». Это **не** `PublicTripCardDto`: там карточка отвечает
+ * на вопрос «куда и когда», а здесь поход — строка послужного списка.
+ * Поэтому нет ни статуса, ни организаторства, ни коммерции: только вид
+ * похода, даты и цель.
+ *
+ * **Закрытый поход не прячет факт участия.** Заказчик: «даже если поход
+ * скрыт от общественности, активность участника публикуется — на диване
+ * не лежал, а где был не ваше дело». Поэтому карточка приходит и тогда,
+ * когда смотрящему поход не виден (`canOpen: false`), но имя цели в этом
+ * случае не отдаётся: `goalName: null`, и интерфейс пишет «цель скрыта».
+ * Тип и даты остаются — они не выдают место.
+ */
+export class PublicActivityTripDto {
+  @ApiProperty({ description: 'Id похода', example: '1674' })
+  id: string;
+
+  @ApiProperty({
+    description:
+      'Имя цели. null — поход скрыт от смотрящего: факт участия виден, цель нет',
+    example: 'Витязь',
+    nullable: true,
+  })
+  goalName: string | null;
+
+  @ApiProperty({
+    description: 'Начало похода по плану',
+    example: '2026-09-12T01:00:00.000Z',
+    nullable: true,
+  })
+  startsAt: string | null;
+
+  @ApiProperty({
+    description: 'Конец похода по плану',
+    example: '2026-09-14T10:00:00.000Z',
+    nullable: true,
+  })
+  endsAt: string | null;
+
+  @ApiProperty({
+    description: 'Когда поход завершён — по этой отметке и сортировка',
+    example: '2026-09-14T12:00:00.000Z',
+  })
+  completedAt: string;
+
+  @ApiProperty({
+    description:
+      'Можно ли открыть поход смотрящему. false — карточка без ссылки, цель скрыта',
+    example: true,
+  })
+  canOpen: boolean;
+
+  @ApiProperty({
+    description: 'Типы похода словами: «Пеший поход», «Водный»',
+    type: [String],
+    example: ['Пеший поход'],
+  })
+  activityTypes: string[];
+}
+
+/**
  * Ответ `GET /api/users/:id/public-sections`.
  *
  * Один запрос на все публичные разделы: страница профиля и её подразделы
@@ -128,6 +191,11 @@ export class PublicTripMateDto {
  * ссылка на лицензию и особые достижения. Пустые поля остаются `null`,
  * секции целиком пустые прячет интерфейс: гость видит только заполненное.
  * Пищевые ограничения, аллергии и телефон сюда не попадают.
+ *
+ * `activityTrips` — завершённые походы человека, где он **шёл** (`going`),
+ * свежие сверху. В отличие от `trips`, сюда попадают и закрытые походы:
+ * участие — публичный факт, скрывается только цель (см.
+ * `PublicActivityTripDto`).
  */
 export class UserPublicSectionsDto {
   @ApiProperty({
@@ -155,4 +223,11 @@ export class UserPublicSectionsDto {
     nullable: true,
   })
   sportExperience: SportExperienceResponseDto | null;
+
+  @ApiProperty({
+    description:
+      'Завершённые походы, в которых человек шёл. Закрытые тоже здесь, но с скрытой целью',
+    type: [PublicActivityTripDto],
+  })
+  activityTrips: PublicActivityTripDto[];
 }

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
 import {
+  PublicActivityTripDto,
   PublicTripCardDto,
   PublicTripMateDto,
   UserPublicSectionsDto,
@@ -15,6 +16,14 @@ const TRIPS_LIMIT = 50;
 
 /** Сколько одногруппников показываем: список людей, а не справочник. */
 const MATES_LIMIT = 100;
+
+/**
+ * Сколько завершённых походов показывает «активность».
+ *
+ * Столько же, сколько походов в профиле: это история, а не бесконечная
+ * лента, и три десятка лет походов в один экран всё равно не влезут.
+ */
+const ACTIVITY_TRIPS_LIMIT = 50;
 
 /**
  * Строка запроса похода. Даты приходят из `pg` как `Date`, id `bigint` —
@@ -39,6 +48,24 @@ interface TripMateRow {
   avatarUrl: string | null;
   tripsCount: number;
   lastTripAt: Date;
+}
+
+/**
+ * Завершённый поход для «активности» в «Достижениях».
+ *
+ * `goalName` приходит `null` не только из-за отсутствия объекта в
+ * справочнике (цель обязательна по внешнему ключу), а потому что запрос
+ * сам прячет имя закрытого похода от постороннего. `canOpen` — тот же
+ * признак для интерфейса: ссылка на поход есть, только когда он виден.
+ */
+interface ActivityTripRow {
+  id: string;
+  goalName: string | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  completedAt: Date;
+  canOpen: boolean;
+  activityTypes: string[] | null;
 }
 
 /**
@@ -132,18 +159,21 @@ export class PublicSectionsService {
   ): Promise<UserPublicSectionsDto> {
     const params = [viewerUserId, personUserId];
 
-    const [trips, sharedTrips, tripMates, sportExperience] = await Promise.all([
-      this.tripsOf(params),
-      isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
-      this.tripMatesOf(params),
-      this.sportExperienceOf(personUserId),
-    ]);
+    const [trips, sharedTrips, tripMates, sportExperience, activityTrips] =
+      await Promise.all([
+        this.tripsOf(params),
+        isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
+        this.tripMatesOf(params),
+        this.sportExperienceOf(personUserId),
+        this.activityTripsOf(params),
+      ]);
 
     return {
       trips: trips.map((row) => this.toTripCard(row)),
       sharedTrips: sharedTrips.map((row) => this.toTripCard(row)),
       tripMates: tripMates.map((row) => this.toTripMate(row)),
       sportExperience: SportExperienceResponseDto.from(sportExperience),
+      activityTrips: activityTrips.map((row) => this.toActivityTrip(row)),
     };
   }
 
@@ -162,6 +192,55 @@ export class PublicSectionsService {
     return this.dataSource
       .getRepository(SportExperience)
       .findOne({ where: { userId: personUserId } });
+  }
+
+  /**
+   * Завершённые походы человека для раздела «Достижения» (03.12.2026).
+   *
+   * **Участие — публичный факт, цель закрытого похода — нет.** Заказчик:
+   * «даже если поход скрыт от общественности, активность участника
+   * публикуется — на диване не лежал, а где был не ваше дело». Поэтому
+   * фильтра видимости здесь нет: берутся все завершённые походы, где
+   * человек именно **шёл** (`going`), а имя цели подставляется только
+   * тогда, когда поход виден смотрящему. Организатор, который «помогает,
+   * но не идёт», в активности не появляется: это не его поход.
+   *
+   * Отменённые исключены — они не состоялись. Порядок — от свежих к
+   * старым по отметке завершения: «активность» читается как послужной
+   * список, а не как календарь.
+   *
+   * Типы похода собираются тем же `array_agg`, что и подписи: без них
+   * карточка отвечала бы только «куда», хотя заказчик просил «тип, даты,
+   * цель». Отдельный запрос за словарём на каждую строку был бы N+1.
+   */
+  private async activityTripsOf(params: string[]): Promise<ActivityTripRow[]> {
+    return (await this.dataSource.query(
+      `SELECT
+         t.id,
+         CASE WHEN ${this.visibleToViewer()} THEN o.name ELSE NULL END AS "goalName",
+         t.starts_at AS "startsAt",
+         t.ends_at AS "endsAt",
+         t.completed_at AS "completedAt",
+         (${this.visibleToViewer()}) AS "canOpen",
+         COALESCE(
+           array_agg(DISTINCT at.label) FILTER (WHERE at.label IS NOT NULL),
+           '{}'::text[]
+         ) AS "activityTypes"
+        FROM trips t
+        JOIN trip_participants person
+          ON person.trip_id = t.id
+         AND person.user_id = $2
+         AND person.status = 'going'
+        LEFT JOIN objects o ON o.id = t.goal_object_id
+        LEFT JOIN trip_types tt ON tt.trip_id = t.id
+        LEFT JOIN calendar_activity_types at ON at.id = tt.activity_type_id
+       WHERE t.completed_at IS NOT NULL
+         AND t.cancelled_at IS NULL
+       GROUP BY t.id, o.name, t.starts_at, t.ends_at, t.completed_at
+       ORDER BY t.completed_at DESC, t.id DESC
+       LIMIT ${ACTIVITY_TRIPS_LIMIT}`,
+      params,
+    )) as ActivityTripRow[];
   }
 
   /**
@@ -298,6 +377,19 @@ export class PublicSectionsService {
       avatarUrl: row.avatarUrl,
       tripsCount: row.tripsCount,
       lastTripAt: new Date(row.lastTripAt).toISOString(),
+    };
+  }
+
+  /** Завершённый поход активности — только публичная выжимка. */
+  private toActivityTrip(row: ActivityTripRow): PublicActivityTripDto {
+    return {
+      id: row.id,
+      goalName: row.goalName,
+      startsAt: this.toIso(row.startsAt),
+      endsAt: this.toIso(row.endsAt),
+      completedAt: new Date(row.completedAt).toISOString(),
+      canOpen: row.canOpen,
+      activityTypes: row.activityTypes ?? [],
     };
   }
 

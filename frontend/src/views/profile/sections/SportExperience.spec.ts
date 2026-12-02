@@ -1,9 +1,11 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import type { User } from '@/api/types'
+import type { PublicActivityTrip, PublicProfileSections } from '@/api/users'
 import EditableField from '@/components/ui/EditableField.vue'
 import { useAuthStore } from '@/stores/auth'
 import SportExperience from '@/views/profile/sections/SportExperience.vue'
@@ -20,6 +22,7 @@ vi.mock('@/api/users', () => ({
   updateMe: vi.fn(),
   uploadAvatar: vi.fn(),
   deleteAvatar: vi.fn(),
+  getPublicProfileSections: vi.fn(),
 }))
 
 import * as api from '@/api/users'
@@ -86,13 +89,49 @@ function fullExperience() {
   }
 }
 
+function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicProfileSections {
+  return {
+    trips: [],
+    sharedTrips: [],
+    tripMates: [],
+    sportExperience: null,
+    activityTrips: [],
+    ...overrides,
+  }
+}
+
+function makeActivity(overrides: Partial<PublicActivityTrip> = {}): PublicActivityTrip {
+  return {
+    id: '900',
+    goalName: 'Хамар-Дабан',
+    startsAt: '2026-09-12T01:00:00.000Z',
+    endsAt: '2026-09-14T10:00:00.000Z',
+    completedAt: '2026-09-14T12:00:00.000Z',
+    canOpen: true,
+    activityTypes: ['Пеший поход'],
+    ...overrides,
+  }
+}
+
 async function mountSection(user: User = makeUser()) {
   const auth = useAuthStore()
   auth.setUser(user)
 
   mocked.updateMe.mockResolvedValue(makeUser())
 
-  const wrapper = mount(SportExperience)
+  // Карточка активности — `RouterLink` для открытого похода, поэтому
+  // роутер нужен и здесь, а не только на странице профиля.
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/profile/sport', component: { template: '<div />' } },
+      { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
+    ],
+  })
+  await router.push('/profile/sport')
+  await router.isReady()
+
+  const wrapper = mount(SportExperience, { global: { plugins: [router] } })
   await flushPromises()
   return wrapper
 }
@@ -155,6 +194,8 @@ describe('SportExperience', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    window.localStorage.clear()
+    mocked.getPublicProfileSections.mockResolvedValue(makeSections())
   })
 
   it('показывает двадцать один список спортивного опыта', async () => {
@@ -464,5 +505,70 @@ describe('SportExperience', () => {
 
     // Строка осталась в форме, но на сервер ничего не ушло: пустое — не достижение.
     expect(mocked.updateMe).not.toHaveBeenCalled()
+  })
+
+  it('кнопка добавления короткая: «+ Своё»', async () => {
+    const wrapper = await mountSection()
+
+    expect(wrapper.get('[data-test="achievement-add"]').text()).toBe('+ Своё')
+  })
+
+  /**
+   * Замечание 03.12.2026: секции «Альпинизм и скайраннинг» и «Спортивный
+   * туризм» должны сворачиваться. Состояние помним в localStorage — как
+   * у групп «Контактов», чтобы не разворачивать заново каждый заход.
+   */
+  it('секции сворачиваются, состояние помнится', async () => {
+    const wrapper = await mountSection()
+
+    const alpinism = wrapper.get('[data-test="sport-section-alpinism"]')
+    const tourism = wrapper.get('[data-test="sport-section-tourism"]')
+
+    expect((alpinism.element as HTMLDetailsElement).open).toBe(true)
+    expect((tourism.element as HTMLDetailsElement).open).toBe(true)
+
+    ;(alpinism.element as HTMLDetailsElement).open = false
+    await alpinism.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.achievements.sections.open') ?? '{}'),
+    ).toMatchObject({ alpinism: false })
+  })
+
+  it('показывает завершённые походы в «Моей активности»', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ activityTrips: [makeActivity()] }),
+    )
+
+    const wrapper = await mountSection()
+
+    const section = wrapper.get('[data-test="sport-activity"]')
+    expect(section.text()).toContain('Моя активность в PeakHunter')
+    expect(section.get('[data-test="achievement-trip-types"]').text()).toBe('Пеший поход')
+    expect(section.get('[data-test="achievement-trip-dates"]').text()).toContain('2026')
+    expect(section.get('[data-test="achievement-trip-goal"]').text()).toBe('Хамар-Дабан')
+  })
+
+  it('закрытый поход в активности — без ссылки и с «цель скрыта»', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({
+        activityTrips: [makeActivity({ canOpen: false, goalName: null })],
+      }),
+    )
+
+    const wrapper = await mountSection()
+
+    const card = wrapper.get('[data-test="achievement-trip"]')
+    expect(card.attributes('data-open')).toBe('false')
+    expect(card.get('[data-test="achievement-trip-goal-hidden"]').text()).toBe('цель скрыта')
+    expect(card.element.tagName).not.toBe('A')
+  })
+
+  it('без завершённых походов объясняет пустоту словами', async () => {
+    const wrapper = await mountSection()
+
+    expect(wrapper.get('[data-test="sport-activity"]').text()).toContain(
+      'Завершённых походов пока нет',
+    )
   })
 })

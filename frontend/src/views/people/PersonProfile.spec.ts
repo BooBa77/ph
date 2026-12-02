@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
-import type { PublicProfileSections, PublicProfileTrip, PublicUser } from '@/api/users'
+import type {
+  PublicActivityTrip,
+  PublicProfileSections,
+  PublicProfileTrip,
+  PublicUser,
+} from '@/api/users'
 import type { SportExperience } from '@/types/sportExperience'
 import { useConversationsStore } from '@/stores/conversations'
 import type { Conversation } from '@/types/conversations'
@@ -103,7 +108,28 @@ function makeTrip(overrides: Partial<PublicProfileTrip> = {}): PublicProfileTrip
 }
 
 function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicProfileSections {
-  return { trips: [], sharedTrips: [], tripMates: [], sportExperience: null, ...overrides }
+  return {
+    trips: [],
+    sharedTrips: [],
+    tripMates: [],
+    sportExperience: null,
+    activityTrips: [],
+    ...overrides,
+  }
+}
+
+/** Завершённый поход в «Активности»: по умолчанию открыт и с целью. */
+function makeActivity(overrides: Partial<PublicActivityTrip> = {}): PublicActivityTrip {
+  return {
+    id: '900',
+    goalName: 'Хамар-Дабан',
+    startsAt: '2026-09-12T01:00:00.000Z',
+    endsAt: '2026-09-14T10:00:00.000Z',
+    completedAt: '2026-09-14T12:00:00.000Z',
+    canOpen: true,
+    activityTypes: ['Пеший поход'],
+    ...overrides,
+  }
 }
 
 /** Пустой спортивный опыт: тесты заполняют только нужные поля. */
@@ -389,9 +415,7 @@ describe('PersonProfile', () => {
     experience.alpinism.rank = 'КМС'
     experience.alpinism.achievements = ['Золотой ледоруб']
 
-    mocked.getPublicProfileSections.mockResolvedValue(
-      makeSections({ sportExperience: experience }),
-    )
+    mocked.getPublicProfileSections.mockResolvedValue(makeSections({ sportExperience: experience }))
 
     const { wrapper } = await open('/people/u-1/achievements')
 
@@ -402,6 +426,8 @@ describe('PersonProfile', () => {
     expect(wrapper.text()).toContain('КМС')
     expect(wrapper.text()).toContain('Золотой ледоруб')
     expect(wrapper.text()).toContain('Особое достижение')
+    // Подпись «Заполненное человеком…» убрана замечанием 03.12.2026.
+    expect(wrapper.text()).not.toContain('Заполненное человеком')
 
     // У туризма не заполнено ничего — секции нет, как и пустых строк.
     expect(wrapper.find('[data-test="person-achievements-tourism"]').exists()).toBe(false)
@@ -417,5 +443,64 @@ describe('PersonProfile', () => {
     )
     expect(wrapper.find('[data-test="person-achievements-alpinism"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="person-achievements-tourism"]').exists()).toBe(false)
+    // Походов тоже нет — «Активности» на экране не появляется.
+    expect(wrapper.find('[data-test="person-achievements-activity"]').exists()).toBe(false)
+  })
+
+  /**
+   * «Активность в PeakHunter» (03.12.2026).
+   *
+   * Заказчик: в «Достижения» попадают завершённые походы; закрытый поход
+   * не прячет участие, но прячет цель. Карточка без ссылки — потому что
+   * открыть закрытый поход гостю всё равно нельзя.
+   */
+  it('показывает завершённые походы: тип, даты, цель', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ activityTrips: [makeActivity()] }),
+    )
+
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    const card = wrapper.get('[data-test="achievement-trip"]')
+    expect(card.attributes('data-open')).toBe('true')
+    expect(card.get('[data-test="achievement-trip-types"]').text()).toBe('Пеший поход')
+    expect(card.get('[data-test="achievement-trip-dates"]').text()).toContain('2026')
+    expect(card.get('[data-test="achievement-trip-goal"]').text()).toBe('Хамар-Дабан')
+  })
+
+  it('закрытый поход остаётся в активности, но с «цель скрыта»', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({
+        activityTrips: [makeActivity({ canOpen: false, goalName: null })],
+      }),
+    )
+
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    const card = wrapper.get('[data-test="achievement-trip"]')
+    expect(card.attributes('data-open')).toBe('false')
+    expect(card.get('[data-test="achievement-trip-types"]').text()).toBe('Пеший поход')
+    expect(card.get('[data-test="achievement-trip-dates"]').text()).toContain('2026')
+    expect(card.get('[data-test="achievement-trip-goal-hidden"]').text()).toBe('цель скрыта')
+    expect(card.element.tagName).not.toBe('A')
+  })
+
+  it('секции «Достижений» сворачиваются, состояние помнится', async () => {
+    const experience = makeExperience()
+    experience.alpinism.rank = 'КМС'
+
+    mocked.getPublicProfileSections.mockResolvedValue(makeSections({ sportExperience: experience }))
+
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    const details = wrapper.get('[data-test="person-achievements-alpinism-details"]')
+    expect((details.element as HTMLDetailsElement).open).toBe(true)
+
+    ;(details.element as HTMLDetailsElement).open = false
+    await details.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.achievements.sections.open') ?? '{}'),
+    ).toMatchObject({ alpinism: false })
   })
 })
