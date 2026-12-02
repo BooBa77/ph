@@ -123,6 +123,16 @@ async function startEdit(message: TripMessage): Promise<void> {
   if (form && typeof form.scrollIntoView === 'function') {
     form.scrollIntoView({ block: 'nearest' })
   }
+
+  // Ещё чуть ниже: под редактором остаются «Сохранить/Отмена»; считаем
+  // по видимой области, чтобы запас был на любой высоте окна.
+  const list = listEl.value
+  if (form && list && typeof form.getBoundingClientRect === 'function') {
+    const bottomLimit = window.innerHeight - 24
+    const overflow = form.getBoundingClientRect().bottom - bottomLimit
+
+    if (overflow > 0) list.scrollTop += overflow + 24
+  }
 }
 
 function cancelEdit(): void {
@@ -707,8 +717,10 @@ async function toggleMuted(): Promise<void> {
         v-model="draft"
         :objects="false"
         :emoji="true"
+        submit-on-enter
         min-height="4rem"
         placeholder="Написать в чат…"
+        @submit="send"
       />
       <button
         type="submit"

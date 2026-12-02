@@ -3,6 +3,8 @@
 export interface MentionOption {
   id: string
   name: string
+  /** Аватарка человека для списка выбора (02.12.2026). */
+  avatarUrl?: string | null
 }
 </script>
 
@@ -11,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import DatePickerModal from '@/components/ui/DatePickerModal.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import {
   escapeHtml,
   htmlToMarkdown,
@@ -93,6 +96,13 @@ const props = withDefaults(
     emoji?: boolean
     /** Имена уже упомянутых сущностей: токен → подпись. */
     mentions?: MentionNames
+    /**
+     * Enter отправляет сообщение, Shift+Enter переводит строку (02.12.2026).
+     *
+     * Включается только у поля отправки: в редакторе правки Enter — обычный
+     * перевод строки, иначе нельзя было бы набрать многострочный текст.
+     */
+    submitOnEnter?: boolean
   }>(),
   {
     placeholder: 'Текст',
@@ -102,10 +112,13 @@ const props = withDefaults(
     participants: () => [],
     emoji: false,
     mentions: () => ({}),
+    submitOnEnter: false,
   },
 )
 
 const text = defineModel<string>({ required: true })
+
+const emit = defineEmits<{ submit: [] }>()
 
 /** Имена сущностей, которые редактор знает: токен → подпись. */
 const names = ref<MentionNames>({ ...props.mentions })
@@ -273,6 +286,23 @@ function sync() {
   text.value = markdown
   rememberCaret()
   refreshState()
+}
+
+/**
+ * Enter — отправить, Shift+Enter — перевод строки (02.12.2026).
+ *
+ * Работает только у поля отправки (`submitOnEnter`), поэтому редактор
+ * правки остаётся обычным многострочным полем. `isComposing` важен для
+ * ввода иероглифов и подсказок IME: там Enter подтверждает кандидата,
+ * а не отправляет сообщение.
+ */
+function onEditorKeydown(event: KeyboardEvent): void {
+  if (!props.submitOnEnter) return
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+
+  event.preventDefault()
+  emit('submit')
 }
 
 /** Запомнить, где стоял курсор. */
@@ -723,10 +753,16 @@ const EMOJI = [
           v-for="participant in visibleParticipants"
           :key="participant.id"
           type="button"
-          class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-sm text-text transition-colors hover:border-primary"
+          class="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-field px-2 py-1 text-sm text-text transition-colors hover:border-primary"
           data-test="participant-option"
           @click="insertParticipant(participant)"
         >
+          <!-- Аватарка помогает различить тёзок: в списке бывает две Анны. -->
+          <UserAvatar
+            :src="participant.avatarUrl ?? null"
+            :alt="participant.name"
+            :size="20"
+          />
           {{ participant.name }}
         </button>
       </div>
@@ -784,6 +820,7 @@ const EMOJI = [
         :style="{ minHeight }"
         data-test="md-editor"
         @input="sync"
+        @keydown="onEditorKeydown"
         @keyup="rememberCaret"
         @mouseup="rememberCaret"
         @blur="rememberCaret"

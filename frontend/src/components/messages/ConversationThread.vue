@@ -293,6 +293,18 @@ async function startEdit(message: TripMessage): Promise<void> {
   if (form && typeof form.scrollIntoView === 'function') {
     form.scrollIntoView({ block: 'nearest' })
   }
+
+  // Ещё чуть ниже: под формой правки остаются «Сохранить/Отмена», и без
+  // запаса нижняя строка упирается в край списка или уходит за экран
+  // (замечание 02.12.2026). Считаем по видимой области, а не «+24 px»:
+  // иначе на разной высоте окна запас то есть, то нет.
+  const list = listEl.value
+  if (form && list && typeof form.getBoundingClientRect === 'function') {
+    const bottomLimit = window.innerHeight - 24
+    const overflow = form.getBoundingClientRect().bottom - bottomLimit
+
+    if (overflow > 0) list.scrollTop += overflow + 24
+  }
 }
 
 function cancelEdit(): void {
@@ -423,10 +435,16 @@ function bodyHtml(message: TripMessage): string {
  * живёт здесь, а не в редакторе: редактор общий и про `/users` знать
  * не должен.
  */
-async function searchParticipants(query: string): Promise<{ id: string; name: string }[]> {
+async function searchParticipants(
+  query: string,
+): Promise<{ id: string; name: string; avatarUrl: string | null }[]> {
   const found = await searchUsers(query)
 
-  return found.map((user) => ({ id: user.id, name: user.displayName }))
+  return found.map((user) => ({
+    id: user.id,
+    name: user.displayName,
+    avatarUrl: user.avatarUrl,
+  }))
 }
 
 /**
@@ -1321,10 +1339,12 @@ watch(
           :emoji="true"
           :participant-search="offline.isOnline ? searchParticipants : undefined"
           :mentions="mentionNames"
+          submit-on-enter
           min-height="4rem"
           placeholder="Написать…"
           :label="`Написать в ${heading}`"
           data-test="message-input"
+          @submit="send"
         />
 
         <button

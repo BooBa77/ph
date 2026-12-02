@@ -351,6 +351,46 @@ describe('MarkdownEditor', () => {
     expect(emitted(wrapper)).toBe(userToken('u-1'))
   })
 
+  it('в списке участников видна аватарка — тёзок можно различить', async () => {
+    const wrapper = mount(MarkdownEditor, {
+      props: {
+        modelValue: '',
+        participants: [
+          { id: 'u-1', name: 'Анна', avatarUrl: '/api/uploads/avatars/anna.webp' },
+        ],
+      },
+    })
+
+    await wrapper.find('[data-test="md-participant"]').trigger('click')
+
+    const option = wrapper.get('[data-test="participant-option"]')
+    expect(option.find('img').attributes('src')).toBe('/api/uploads/avatars/anna.webp')
+    expect(option.text()).toBe('Анна')
+  })
+
+  it('Enter отправляет, Shift+Enter оставляет перевод строки', async () => {
+    const wrapper = mount(MarkdownEditor, {
+      props: { modelValue: '', submitOnEnter: true },
+    })
+
+    const editor = wrapper.get('[data-test="md-editor"]')
+
+    await editor.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+
+    // Shift+Enter — обычный перевод строки, отправки нет.
+    await editor.trigger('keydown', { key: 'Enter', shiftKey: true })
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+  })
+
+  it('без submitOnEnter Enter не отправляет (редактор правки)', async () => {
+    const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
+
+    await wrapper.get('[data-test="md-editor"]').trigger('keydown', { key: 'Enter' })
+
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
   /**
    * В чате участников может быть весь сайт (02.12.2026): готового списка нет,
    * вместо него страница передаёт поиск. Редактор зовёт его с задержкой,

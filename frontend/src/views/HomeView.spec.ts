@@ -28,6 +28,7 @@ const SectionStub = {
     expandedId: { type: String, default: null },
     testPrefix: { type: String, default: '' },
   },
+  emits: ['toggle', 'expand'],
   template: '<div data-test="home-messages-section" />',
 }
 
@@ -87,6 +88,7 @@ function mountHome() {
 describe('HomeView — секция «Сообщения»', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.localStorage.clear()
   })
 
   it('показывает секцию «Сообщения» и все диалоги, даже прочитанные', () => {
@@ -106,6 +108,19 @@ describe('HomeView — секция «Сообщения»', () => {
     const { wrapper } = mountHome()
 
     expect(wrapper.find('[data-test="home-messages-section"]').exists()).toBe(true)
+  })
+
+  it('секция сворачивается и помнит это в общем ключе', async () => {
+    const { wrapper } = mountHome()
+    const list = wrapper.getComponent({ name: 'ConversationSection' })
+
+    expect(list.props('open')).toBe(true)
+
+    list.vm.$emit('toggle')
+    await wrapper.vm.$nextTick()
+
+    expect(list.props('open')).toBe(false)
+    expect(window.localStorage.getItem('ph.notifications.section.messages.open')).toBe('0')
   })
 
   it('без входа секции нет', () => {

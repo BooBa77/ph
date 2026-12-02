@@ -214,6 +214,25 @@ describe('ConversationThread', () => {
     expect(wrapper.find('[data-test="message-list"]').text()).toContain('Первое сообщение')
   })
 
+  it('Enter отправляет сообщение, Shift+Enter — переводит строку', async () => {
+    const { wrapper } = await openThread({ conversationId: '42' })
+
+    await typeInto(wrapper, 'message-input', 'Отправка по Enter')
+
+    const editor = wrapper.get('[data-test="message-input"] [data-test="md-editor"]')
+    await editor.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocks.sendConversationMessage).toHaveBeenCalledWith('7', 'Отправка по Enter')
+
+    // Shift+Enter — обычный перевод строки, второй отправки нет.
+    await typeInto(wrapper, 'message-input', 'Ещё строка')
+    await editor.trigger('keydown', { key: 'Enter', shiftKey: true })
+    await flushPromises()
+
+    expect(mocks.sendConversationMessage).toHaveBeenCalledTimes(1)
+  })
+
   it('короткий режим грузит пять сообщений и не предлагает историю', async () => {
     mocks.listConversations.mockResolvedValue({ conversations: [conversation({ id: '7' })] })
     mocks.listConversationMessages.mockResolvedValue({

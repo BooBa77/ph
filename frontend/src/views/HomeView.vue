@@ -5,6 +5,11 @@ import ConversationSection from '@/components/messages/ConversationSection.vue'
 import HomeFooter from '@/components/layout/HomeFooter.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
+import {
+  MESSAGES_SECTION_KEY,
+  readSectionOpen,
+  writeSectionOpen,
+} from '@/utils/notifications'
 
 /**
  * Главная — приветствие и, до `xl`, секция «Сообщения» (02.12.2026).
@@ -17,14 +22,25 @@ import { useConversationsStore } from '@/stores/conversations'
  * Разметку и поведение строки не копируем: это тот же
  * `ConversationSection`, что в колонке и мобильной панели, данные — общий
  * стор переписки. Раскрыта одна строка за раз, как везде.
+ *
+ * **Секция сворачивается** (замечание заказчика 02.12.2026) и помнит
+ * состояние в том же ключе `ph.notifications.section.messages.open`, что
+ * правая колонка: свернул на телефоне — свёрнута и на десктопе, это одна
+ * секция, а не две копии состояния.
  */
 const auth = useAuthStore()
 const feed = useConversationsStore()
 
 const expandedChatId = ref<string | null>(null)
+const chatsOpen = ref(readSectionOpen(MESSAGES_SECTION_KEY))
 
 function expandChat(id: string): void {
   expandedChatId.value = expandedChatId.value === id ? null : id
+}
+
+function toggleChats(): void {
+  chatsOpen.value = !chatsOpen.value
+  writeSectionOpen(MESSAGES_SECTION_KEY, chatsOpen.value)
 }
 </script>
 
@@ -53,9 +69,10 @@ function expandChat(id: string): void {
     >
       <ConversationSection
         :rows="feed.envelope"
-        :open="true"
+        :open="chatsOpen"
         :expanded-id="expandedChatId"
         test-prefix="home-messages"
+        @toggle="toggleChats"
         @expand="expandChat"
       />
     </section>
