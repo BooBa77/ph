@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
-import { sendConversationMessage } from '@/api/conversations'
+import { openDirectConversation, sendConversationMessage } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { confirmTripCompensation } from '@/api/finance'
 import { closeNotification } from '@/api/notifications'
@@ -331,15 +331,34 @@ async function declineApplication(): Promise<void> {
 }
 
 /**
- * «Чат» с кандидатом — пока не функциональна (заказчик, 28.11.2026).
+ * «Чат» с кандидатом — обычный личный диалог (заказчик, 28.11.2026;
+ * включено 02.12.2026).
  *
- * Кнопка стоит в карточке и в «Участниках», но личного диалога с человеком,
- * который ещё не в походе, в проекте нет: `POST /conversations/direct`
- * требует общего похода. Записан в техдолг (`backlog.md` §57); до тех пор
- * кнопка честно неактивна, а не молчит после нажатия.
+ * Раньше кнопка была неактивна: считалось, что `POST
+ * /api/conversations/direct` требует общего похода. На самом деле с
+ * 01.12.2026 сервер открывает личный диалог любому человеку — общий поход
+ * и заявка ничего не ограничивают. Поэтому кнопка заводит диалог и ведёт
+ * на канонический экран `/messages/:id`, где дальше действуют обычные
+ * правила личных диалогов.
  */
-function openCandidateChat(): void {
-  // Намеренно пусто: реализация ждёт решения по личным диалогам.
+async function openCandidateChat(): Promise<void> {
+  const subjectUserId = item.value.subjectUserId
+
+  if (!subjectUserId || isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+
+  try {
+    const conversation = await openDirectConversation(subjectUserId)
+
+    await router.push({ name: 'messages', params: { id: conversation.id } })
+  } catch (problem) {
+    error.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось открыть переписку'
+  } finally {
+    isBusy.value = false
+  }
 }
 
 /**
@@ -610,16 +629,15 @@ function openDirectChat(): void {
         </button>
 
         <!--
-          «Чат» пока не функциональна (заказчик, 28.11.2026): личного
-          диалога с человеком вне похода в проекте нет. Неактивная кнопка
-          честнее молчащего клика; техдолг — `backlog.md` §57.
+          «Чат» с кандидатом — обычный личный диалог (02.12.2026): сервер
+          разрешает его до общего похода, кнопка ведёт на `/messages/:id`.
         -->
         <button
           v-if="canActOnRequest"
           type="button"
           class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
-          disabled
-          title="Скоро: личный чат с кандидатом"
+          :disabled="isBusy"
+          title="Открыть личный чат с кандидатом"
           :data-test="`${testPrefix}-request-chat`"
           @click="openCandidateChat()"
         >

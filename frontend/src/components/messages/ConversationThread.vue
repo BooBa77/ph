@@ -16,6 +16,7 @@ import { ApiError } from '@/api/errors'
 import { respondAction, respondToAction } from '@/api/message-actions'
 import { listObjectsByIds } from '@/api/objects'
 import { listUsersByIds, searchUsers } from '@/api/users'
+import MessageActionMenu from '@/components/messages/MessageActionMenu.vue'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
@@ -67,9 +68,10 @@ const OBJECT_CHAT_KINDS = new Set([
  * дают ему место, шапку и ссылку. Экран `/messages/:id` остаётся полным
  * вариантом того же диалога.
  *
- * **Подвал сообщения** (02.12.2026). У своего непрочитанного — карандаш и
- * крестик, и текст полужирным; у зафиксированного — только время. Подписи
- * «Прочитано» и «изменено» нет: состояние читается самим подвалом.
+ * **Подвал сообщения** (02.12.2026; меню «⋯» — 02.12.2026 по замечанию
+ * заказчика). У своего непрочитанного сразу за текстом стоит маленькая
+ * кнопка с тремя вертикальными точками, по ней вплывают карандаш и крестик;
+ * у зафиксированного — только время. Отдельной строки под иконки больше нет.
  *
  * **Два режима адресации.** `conversationId` — диалог уже известен (экран
  * `/messages/:id`). `peerUserId` — известен человек (профиль): компонент
@@ -1244,12 +1246,25 @@ watch(
               </div>
             </div>
 
-            <div
-              v-else
-              class="chat-message text-sm leading-relaxed text-text"
-              :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
-              v-html="bodyHtml(message)"
-            />
+            <!--
+              Текст и «⋯» — в одной строке (заказчик, 02.12.2026): три
+              вертикальные точки стоят сразу за сообщением, а не отдельной
+              строкой под ним. Карандаш и крестик открываются по ним.
+            -->
+            <div v-else class="flex items-start gap-1">
+              <div
+                class="chat-message min-w-0 text-sm leading-relaxed text-text"
+                :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
+                v-html="bodyHtml(message)"
+              />
+
+              <MessageActionMenu
+                v-if="canModify(message) && deletingId !== message.id"
+                test-prefix="message"
+                @edit="startEdit(message)"
+                @delete="askDelete(message)"
+              />
+            </div>
 
             <div
               v-if="deletingId === message.id"
@@ -1273,65 +1288,6 @@ watch(
                 @click="confirmDelete"
               >
                 Удалить
-              </button>
-            </div>
-
-            <!--
-              Карандаш и крестик (02.12.2026) вместо «Изменить · Удалить».
-              Живут только у своих непрочитанных: пока сообщение не прочитал
-              никто, текст можно поправить; прочитали — остаётся время.
-              Иконки видны всегда, без наведения: подвал не должен прятать
-              действие, которое ещё доступно.
-            -->
-            <div
-              v-else-if="canModify(message) && editingId !== message.id"
-              class="mt-1 flex items-center justify-end gap-1"
-            >
-              <button
-                type="button"
-                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
-                title="Изменить сообщение"
-                aria-label="Изменить сообщение"
-                data-test="message-edit"
-                @click="startEdit(message)"
-              >
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
-                title="Удалить сообщение"
-                aria-label="Удалить сообщение"
-                data-test="message-delete"
-                @click="askDelete(message)"
-              >
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M18 6 6 18" />
-                  <path d="m6 6 12 12" />
-                </svg>
               </button>
             </div>
 

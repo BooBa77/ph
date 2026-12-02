@@ -6,6 +6,8 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import type { PublicProfileSections, PublicProfileTrip, PublicUser } from '@/api/users'
+import { useConversationsStore } from '@/stores/conversations'
+import type { Conversation } from '@/types/conversations'
 import PersonProfile from '@/views/people/PersonProfile.vue'
 
 /**
@@ -15,15 +17,12 @@ import PersonProfile from '@/views/people/PersonProfile.vue'
  * «на сайте с») и что удалённый или несуществующий человек не превращается
  * в пустую страницу — 404 объясняется словами.
  *
- * Плюс переписка (01.12.2026): под карточкой стоит общий
- * `ConversationThread`, кнопки «Написать сообщение» больше нет, у своего
- * профиля переписки нет, а ссылка «Вся переписка» появляется, когда
- * компонент нашёл диалог. Сам компонент подменён заглушкой: его поведение
- * проверяет `ConversationThread.spec.ts`, здесь важно место и режим.
- *
- * С 02.12.2026 профиль — короткая версия: последние 5 сообщений без
- * истории (`pageSize = 5`, `showHistory = false`), поле ввода остаётся,
- * за полной историей ведёт «Вся переписка» → `/messages/:id`.
+ * Плюс переписка (01.12.2026; переделана 02.12.2026): в профиле больше нет
+ * второго полного чата. Осталась кнопка **«Переписка»** со счётчиком
+ * непрочитанных в углу; она ведёт на `/messages/:id`, а при отсутствии
+ * диалога заводит его идемпотентным `POST /conversations/direct`. Поведение
+ * самой ленты проверяет `ConversationThread.spec.ts` — здесь важно место
+ * и переход.
  *
  * **Публичные разделы (02.12.2026).** Профиль умеет показывать «Походы»,
  * «Общие походы» и «Одногруппников» — раздел берётся из маршрута
@@ -36,25 +35,42 @@ vi.mock('@/api/users', () => ({
   getPublicProfileSections: vi.fn(),
 }))
 
-vi.mock('@/components/messages/ConversationThread.vue', () => ({
-  default: {
-    name: 'ConversationThread',
-    props: {
-      conversationId: { type: String, default: null },
-      peerUserId: { type: String, default: null },
-      readOnVisible: { type: Boolean, default: false },
-      listClass: { type: String, default: '' },
-      pageSize: { type: Number, default: 50 },
-      showHistory: { type: Boolean, default: true },
-    },
-    emits: ['update:conversation'],
-    template: '<div data-test="conversation-thread-stub" />',
-  },
+vi.mock('@/api/conversations', () => ({
+  openDirectConversation: vi.fn(),
 }))
 
+import * as conversationsApi from '@/api/conversations'
 import * as api from '@/api/users'
 
 const mocked = vi.mocked(api)
+const opened = vi.mocked(conversationsApi)
+
+/**
+ * Строка ленты — минимум полей, которые читает профиль.
+ *
+ * Полный `Conversation` здесь не нужен: профиль смотрит только `kind`,
+ * `peer.id` и `unreadCount`, а остальное рисует правая колонка.
+ */
+function feedRow(overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: '42',
+    kind: 'direct',
+    tripId: null,
+    title: 'Иван',
+    peer: { id: 'u-1', displayName: 'Иван', avatarUrl: null },
+    lastMessage: null,
+    lastMessagePreview: null,
+    action: null,
+    unreadCount: 0,
+    tripTitle: null,
+    muted: false,
+    hidden: false,
+    peerLastReadAt: null,
+    othersLastReadAt: null,
+    myLastReadAt: null,
+    ...overrides,
+  } as Conversation
+}
 
 function makePerson(overrides: Partial<PublicUser> = {}): PublicUser {
   return {
@@ -143,6 +159,7 @@ describe('PersonProfile', () => {
     vi.clearAllMocks()
     mocked.getPublicUser.mockResolvedValue(makePerson())
     mocked.getPublicProfileSections.mockResolvedValue(makeSections())
+    opened.openDirectConversation.mockResolvedValue(feedRow({ id: '42' }))
   })
 
   it('показывает имя, город и «на сайте с»', async () => {
@@ -176,19 +193,13 @@ describe('PersonProfile', () => {
     expect(wrapper.find('[data-test="person-self-link"]').exists()).toBe(false)
   })
 
-  it('под карточкой — короткая переписка с этим человеком, без кнопки «Написать»', async () => {
+  it('под карточкой — одна кнопка «Переписка», без второго чата', async () => {
     const { wrapper } = await open()
 
-    const thread = wrapper.getComponent({ name: 'ConversationThread' })
-
-    expect(thread.props('peerUserId')).toBe('u-1')
-    // Прочтение — только когда блок виден: на 390 чат ниже карточки.
-    expect(thread.props('readOnVisible')).toBe(true)
-    // Последние пять без истории: полная переписка — на `/messages/:id`.
-    expect(thread.props('pageSize')).toBe(5)
-    expect(thread.props('showHistory')).toBe(false)
-    // Кнопка убрана решением заказчика: поле ввода уже здесь.
-    expect(wrapper.find('[data-test="person-write"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="person-chat-open"]').text()).toContain('Переписка')
+    // Полная переписка живёт только на `/messages/:id`: в профиле её больше нет.
+    expect(wrapper.find('[data-test="conversation-thread-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-list"]').exists()).toBe(false)
   })
 
   it('у своего профиля переписки нет', async () => {
@@ -197,23 +208,45 @@ describe('PersonProfile', () => {
     const { wrapper } = await open()
 
     expect(wrapper.find('[data-test="person-chat"]').exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'ConversationThread' }).exists()).toBe(false)
+    expect(wrapper.find('[data-test="person-chat-open"]').exists()).toBe(false)
   })
 
-  it('ссылка «Вся переписка» появляется, когда диалог найден', async () => {
+  it('счётчик непрочитанных сообщений стоит в углу кнопки', async () => {
     const { wrapper } = await open()
 
-    expect(wrapper.find('[data-test="person-chat-open"]').exists()).toBe(false)
+    const feed = useConversationsStore()
+    feed.rows.push(feedRow({ unreadCount: 3 }))
 
-    wrapper.getComponent({ name: 'ConversationThread' }).vm.$emit('update:conversation', {
-      id: '42',
-    })
     await flushPromises()
 
-    const link = wrapper.get('[data-test="person-chat-open"]')
+    expect(wrapper.get('[data-test="person-chat-unread"]').text()).toBe('3')
+    // Счётчик — сообщения, а не чаты: три сообщения в одном диалоге.
+    expect(wrapper.get('[data-test="person-chat-open"]').attributes('aria-label')).toContain(
+      'непрочитанных сообщений: 3',
+    )
+  })
 
-    expect(link.text()).toBe('Вся переписка')
-    expect(link.attributes('href')).toBe('/messages/42')
+  it('кнопка ведёт в существующий диалог на /messages/:id', async () => {
+    const { wrapper, router } = await open()
+
+    const feed = useConversationsStore()
+    feed.rows.push(feedRow())
+
+    await wrapper.get('[data-test="person-chat-open"]').trigger('click')
+    await flushPromises()
+
+    expect(opened.openDirectConversation).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/messages/42')
+  })
+
+  it('без диалога кнопка заводит его и уводит на /messages/:id', async () => {
+    const { wrapper, router } = await open()
+
+    await wrapper.get('[data-test="person-chat-open"]').trigger('click')
+    await flushPromises()
+
+    expect(opened.openDirectConversation).toHaveBeenCalledWith('u-1')
+    expect(router.currentRoute.value.path).toBe('/messages/42')
   })
 
   it('404 объясняется словами, а не пустой страницей', async () => {
@@ -235,7 +268,7 @@ describe('PersonProfile', () => {
     expect(wrapper.findAll('[data-test="person-trip"]')).toHaveLength(1)
     expect(wrapper.get('[data-test="person-trip-goal"]').text()).toContain('Витязь')
     expect(wrapper.find('[data-test="person-chat"]').exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'ConversationThread' }).exists()).toBe(false)
+    expect(wrapper.find('[data-test="person-chat-open"]').exists()).toBe(false)
   })
 
   it('раздел «Общие походы» берёт общие походы, а не все', async () => {

@@ -11,7 +11,10 @@ const { push, notificationsApi, conversationsApi, financeApi, tripsApi } = vi.ho
     listNotifications: vi.fn(),
     closeNotification: vi.fn(),
   },
-  conversationsApi: { sendConversationMessage: vi.fn() },
+  conversationsApi: {
+    sendConversationMessage: vi.fn(),
+    openDirectConversation: vi.fn(),
+  },
   financeApi: { confirmTripCompensation: vi.fn() },
   tripsApi: { acceptRequest: vi.fn(), deleteRequest: vi.fn() },
 }))
@@ -118,6 +121,7 @@ beforeEach(() => {
     createdAt: '2026-11-24T10:00:00.000Z',
     action: null,
   })
+  conversationsApi.openDirectConversation.mockResolvedValue({ id: '77' })
   financeApi.confirmTripCompensation.mockResolvedValue({})
   tripsApi.acceptRequest.mockResolvedValue({})
   tripsApi.deleteRequest.mockResolvedValue(undefined)
@@ -180,6 +184,36 @@ describe('NotificationCard', () => {
     await wrapper.get('[data-test="rail-request-decline"]').trigger('click')
     await flushPromises()
     expect(tripsApi.deleteRequest).toHaveBeenCalledWith('193', 'u-anna')
+  })
+
+  /**
+   * 02.12.2026: кнопка «Чат» с кандидатом больше не неактивна. Сервер
+   * открывает личный диалог до общего похода, поэтому карточка заводит его
+   * и уводит на `/messages/:id` — единственный полный чат.
+   */
+  it('заявка: «Чат» открывает личный диалог с кандидатом', async () => {
+    const wrapper = mountCard(
+      notification({
+        kind: 'participant_request',
+        title: 'Запрос на участие',
+        announce: 'Анна',
+        body: 'Анна желает принять участие',
+        conversationId: null,
+        compensationId: null,
+        subjectUserId: 'u-anna',
+        subjectName: 'Анна',
+      }),
+    )
+
+    const button = wrapper.get('[data-test="rail-request-chat"]')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.attributes('title')).toContain('личный чат')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(conversationsApi.openDirectConversation).toHaveBeenCalledWith('u-anna')
+    expect(push).toHaveBeenCalledWith({ name: 'messages', params: { id: '77' } })
   })
 
   /**

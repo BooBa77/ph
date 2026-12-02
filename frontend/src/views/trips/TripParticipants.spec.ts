@@ -39,7 +39,18 @@ const mocks = vi.hoisted(() => ({
   getTripDeparture: vi.fn(),
   subscribeTripEvents: vi.fn(),
   subscribeConversationEvents: vi.fn(),
+  openDirectConversation: vi.fn(),
+  push: vi.fn(),
 }))
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+
+  return {
+    ...actual,
+    useRouter: () => ({ push: mocks.push }),
+  }
+})
 
 vi.mock('@/api/events', () => ({
   subscribeTripEvents: mocks.subscribeTripEvents,
@@ -71,6 +82,10 @@ vi.mock('@/api/users', () => ({
 
 vi.mock('@/api/finance', () => ({
   getTripDeparture: mocks.getTripDeparture,
+}))
+
+vi.mock('@/api/conversations', () => ({
+  openDirectConversation: mocks.openDirectConversation,
 }))
 
 const ORGANIZER = 'u-org'
@@ -197,6 +212,7 @@ describe('TripParticipants', () => {
     })
     mocks.subscribeTripEvents.mockReturnValue(() => {})
     mocks.subscribeConversationEvents.mockReturnValue(() => {})
+    mocks.openDirectConversation.mockResolvedValue({ id: '77' })
   })
 
   it('показывает состав с ролями и статусами', async () => {
@@ -245,8 +261,19 @@ describe('TripParticipants', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="applications"]').text()).toContain('Борис')
-    // «Чат» с кандидатом — неактивная кнопка (техдолг §57).
-    expect(wrapper.find('[data-test="chat-u-boris"]').attributes('disabled')).toBeDefined()
+    // «Чат» с кандидатом активна (02.12.2026): сервер открывает диалог
+    // до общего похода. Проверяем и переход, а не только наличие кнопки.
+    const chat = wrapper.get('[data-test="chat-u-boris"]')
+    expect(chat.attributes('disabled')).toBeUndefined()
+
+    await chat.trigger('click')
+    await flushPromises()
+
+    expect(mocks.openDirectConversation).toHaveBeenCalledWith('u-boris')
+    expect(mocks.push).toHaveBeenCalledWith({
+      name: 'messages',
+      params: { id: '77' },
+    })
   })
 
   it('участник меняет свой статус, и это уходит в API', async () => {

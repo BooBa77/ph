@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 
+import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { subscribeTripEvents } from '@/api/events'
 import { getTripDeparture } from '@/api/finance'
@@ -98,6 +99,7 @@ const emit = defineEmits<{ changed: [] }>()
 
 const auth = useAuthStore()
 const offline = useOfflineStore()
+const router = useRouter()
 
 /**
  * Свои варианты участия. «Не иду» подписано словами, а не статусом:
@@ -554,6 +556,34 @@ onUnmounted(() => {
   stopLive?.()
   stopLive = null
 })
+
+/**
+ * «Чат» с заявителем — обычный личный диалог (заказчик, 28.11.2026;
+ * включено 02.12.2026).
+ *
+ * `POST /conversations/direct` с 01.12.2026 открывает личный диалог любому
+ * человеку, поэтому заявитель, ещё не вошедший в состав, ничем не мешает:
+ * диалог заводится и открывается на `/messages/:id`, где действуют общие
+ * правила личных чатов. Состав и тикеты после этого не перезагружаем —
+ * переход уводит со вкладки.
+ */
+async function openRequestChat(request: TripRequest): Promise<void> {
+  if (pendingUserId.value !== null) return
+
+  pendingUserId.value = request.userId
+  actionError.value = null
+
+  try {
+    const conversation = await openDirectConversation(request.userId)
+
+    await router.push({ name: 'messages', params: { id: conversation.id } })
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось открыть переписку'
+  } finally {
+    pendingUserId.value = null
+  }
+}
 
 /** Общая обёртка: один запрос, одна ошибка, одна перезагрузка после. */
 async function act(userId: string | null, action: () => Promise<unknown>) {
@@ -1016,18 +1046,18 @@ function invite(person: UserSearchResult) {
                 Принять
               </button>
               <!--
-                «Чат» с кандидатом — пока не функциональна (заказчик,
-                28.11.2026): личного диалога с человеком, который ещё не
-                в походе, нет. Та же кнопка в карточке уведомления;
-                техдолг — `backlog.md` §57.
+                «Чат» с кандидатом — обычный личный диалог (заказчик,
+                28.11.2026; включено 02.12.2026): заявитель ещё не в
+                составе, но сервер открывает диалог любому человеку.
               -->
               <button
                 v-if="!hasEnded"
                 type="button"
                 class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
-                disabled
-                title="Скоро: личный чат с кандидатом"
+                :disabled="pendingUserId !== null"
+                title="Открыть личный чат с кандидатом"
                 :data-test="`chat-${request.userId}`"
+                @click="openRequestChat(request)"
               >
                 Чат
               </button>

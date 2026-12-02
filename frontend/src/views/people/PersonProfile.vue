@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import {
   getPublicProfileSections,
@@ -11,10 +12,9 @@ import {
 import PersonTripList from '@/components/people/PersonTripList.vue'
 import PersonTripMates from '@/components/people/PersonTripMates.vue'
 import { PERSON_SECTIONS, type PersonSectionKey } from '@/components/layout/person-sections'
-import ConversationThread from '@/components/messages/ConversationThread.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { useConversationsStore } from '@/stores/conversations'
 import { useViewedPersonStore } from '@/stores/viewedPerson'
-import type { Conversation } from '@/types/conversations'
 
 /**
  * Публичный профиль человека: имя, город и «на сайте с».
@@ -24,20 +24,25 @@ import type { Conversation } from '@/types/conversations'
  * Чужой профиль отвечает на вопрос «кто это», а не «что у него со
  * здоровьем».
  *
- * **Переписка прямо в профиле** (01.12.2026, заказчик: «обмен сообщениями
- * между пользователями — чат с человеком прямо здесь в Профиле»).
- * Под карточкой стоит тот же `ConversationThread`, что и на экране
- * `/messages/:id`: компонент ищет мой личный диалог с этим человеком и
- * показывает его. Второго мессенджера нет — лента, отправка, правка,
- * удаление, «Прочитано», денежные карточки и живость одни и те же.
- * Кнопка «Написать сообщение» убрана по решению заказчика: чат и так
- * виден, дублировать действие незачем. У своего профиля переписки нет.
+ * **Переписка — кнопкой, а не вторым чатом** (01.12.2026; переделано
+ * 02.12.2026 по замечанию заказчика). Раньше под карточкой стоял тот же
+ * `ConversationThread`, что и на `/messages/:id`, и полная переписка была
+ * видна в двух местах — «глаза разбегаются». Теперь здесь одна кнопка
+ * **«Переписка»** со счётчиком непрочитанных сообщений в углу; она ведёт
+ * на `/messages/:id` — единственный полный чат. Это не второй мессенджер:
+ * лента, отправка, правка, удаление и «Прочитано» остались там, в одном
+ * месте.
  *
- * **Короткая версия — последние 5 сообщений** (02.12.2026). Профиль не
- * история: показываем пять последних, без «Показать более ранние» и без
- * догрузки при прокрутке. Поле ввода остаётся — быстрое сообщение прямо
- * здесь; полная история открывается ссылкой **«Вся переписка»** →
- * `/messages/:id`, каноническим экраном для мобильника.
+ * **Пустой диалог не создаётся просмотром.** Кнопка ищет мой личный диалог
+ * с этим человеком в общем сторе ленты. Диалога нет — `POST
+ * /api/conversations/direct` заводит его по нажатию: это осознанное
+ * действие «начать переписку», а не побочный эффект захода в профиль.
+ * Сервер разрешает личный диалог с любым человеком (01.12.2026), поэтому
+ * заявка на участие и общий поход здесь ничего не ограничивают.
+ *
+ * **Прочитанное не гасится профилем.** Раньше заход в профиль на 1440
+ * отмечал чат прочитанным; теперь отметка происходит только на экране
+ * переписки, куда человек пришёл сам.
  *
  * **Публичные разделы (02.12.2026, часть 6 переработки переписки).**
  * Кроме «Профиля» у чужого человека есть «Походы», «Общие походы» и
@@ -53,16 +58,6 @@ import type { Conversation } from '@/types/conversations'
  * разделы не пришли, человек всё равно виден и переписка работает.
  * Секундная поломка второго запроса не должна закрывать страницу.
  *
- * **Пустой диалог не создаётся просмотром.** `ConversationThread` ищет
- * существующий диалог в `GET /api/conversations`; если его не было,
- * показывает пустое состояние и поле ввода, а диалог заводится первым
- * отправленным сообщением. Иначе каждый заход в чужой профиль оставлял бы
- * пустую строку в базе.
- *
- * **Прочитанное — только когда чат виден.** На 1440 блок виден сразу, на
- * 390 он ниже карточки: заход в профиль не должен гасить непрочитанное,
- * которое человек ещё не видел. Это режим `readOnVisible` компонента.
- *
  * Для себя (`isSelf`) показываем ссылку в свой профиль: человек часто
  * попадает сюда из участников похода и хочет поправить, что видно другим.
  */
@@ -75,11 +70,32 @@ const route = useRoute()
 const viewed = useViewedPersonStore()
 const person = computed(() => viewed.person)
 
+const router = useRouter()
+const feed = useConversationsStore()
+
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 
-/** id найденного диалога — для ссылки «Вся переписка». */
-const chatId = ref<string | null>(null)
+/** Открытие переписки: ждём `openDirect` и перехода, чтобы не мигать кнопкой. */
+const isOpeningChat = ref(false)
+const chatError = ref<string | null>(null)
+
+/**
+ * Мой личный диалог с этим человеком — из общего стора ленты.
+ *
+ * Ленту держит правая колонка (и мобильная панель), поэтому отдельный
+ * запрос здесь не нужен. `peer` есть только у `direct`; у походного чата
+ * его нет, и он сюда не попадёт.
+ */
+const chatRow = computed(
+  () =>
+    feed.rows.find(
+      (row) => row.kind === 'direct' && row.peer?.id === person.value?.id,
+    ) ?? null,
+)
+
+/** Счётчик в углу кнопки — непрочитанные сообщения, а не чаты. */
+const chatUnread = computed(() => chatRow.value?.unreadCount ?? 0)
 
 /** Публичные разделы: один ответ на «Походы», «Общие», «Одногруппников». */
 const sections = ref<PublicProfileSections | null>(null)
@@ -108,9 +124,32 @@ const memberSince = computed(() => {
   return Number.isNaN(date.getTime()) ? '' : MONTH_YEAR.format(date)
 })
 
-/** Компонент переписки сам ищет диалог; наверх отдаёт найденный или новый. */
-function onChat(conversation: Conversation | null): void {
-  chatId.value = conversation?.id ?? null
+/**
+ * «Переписка»: открыть существующий диалог или завести его и уйти на экран.
+ *
+ * `POST /conversations/direct` идемпотентен: повторное нажатие найдёт тот же
+ * диалог. Создание пустого диалога здесь — осознанное действие человека,
+ * а не следствие просмотра профиля.
+ */
+async function openChat(): Promise<void> {
+  const target = person.value
+
+  if (!target || isOpeningChat.value) return
+
+  isOpeningChat.value = true
+  chatError.value = null
+
+  try {
+    const conversation =
+      chatRow.value ?? (await openDirectConversation(target.id))
+
+    await router.push({ name: 'messages', params: { id: conversation.id } })
+  } catch (problem) {
+    chatError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось открыть переписку'
+  } finally {
+    isOpeningChat.value = false
+  }
 }
 
 async function loadSections(id: string) {
@@ -129,7 +168,7 @@ async function loadSections(id: string) {
 async function load(id: string) {
   isLoading.value = true
   error.value = null
-  chatId.value = null
+  chatError.value = null
   sections.value = null
   sectionsError.value = null
   sectionsLoading.value = false
@@ -214,36 +253,43 @@ onUnmounted(() => viewed.setPerson(null))
       </RouterLink>
 
       <!--
-        «Профиль» — карточка человека и короткая переписка. Остальные
-        разделы чужого профиля показывают только публичное: у них нет
-        ни переписки, ни личных блоков.
+        «Переписка» — одна кнопка, а не второй чат (заказчик, 02.12.2026).
+        Полная переписка живёт только на `/messages/:id`; счётчик в углу —
+        непрочитанные сообщения этого диалога.
       -->
       <section
         v-if="section === 'profile' && !person.isSelf"
         class="mt-2 flex flex-col gap-2"
         data-test="person-chat"
       >
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 class="text-lg font-semibold text-text">Переписка</h2>
-
-          <RouterLink
-            v-if="chatId"
-            :to="{ name: 'messages', params: { id: chatId } }"
-            class="text-sm text-muted underline underline-offset-2 transition-colors hover:text-text"
+        <div class="flex flex-col items-start gap-2">
+          <button
+            type="button"
+            class="relative flex cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-60"
+            :disabled="isOpeningChat"
+            :aria-label="
+              chatUnread > 0
+                ? `Переписка с ${person.displayName}, непрочитанных сообщений: ${chatUnread}`
+                : `Переписка с ${person.displayName}`
+            "
             data-test="person-chat-open"
+            @click="openChat"
           >
-            Вся переписка
-          </RouterLink>
-        </div>
+            Переписка
 
-        <ConversationThread
-          :peer-user-id="person.id"
-          :page-size="5"
-          :show-history="false"
-          read-on-visible
-          list-class="max-h-[50vh] md:max-h-[420px]"
-          @update:conversation="onChat"
-        />
+            <span
+              v-if="chatUnread > 0"
+              class="absolute -right-2 -top-2 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-xs font-medium leading-4 text-white"
+              data-test="person-chat-unread"
+            >
+              {{ chatUnread }}
+            </span>
+          </button>
+
+          <p v-if="chatError" class="text-xs text-red-600" data-test="person-chat-error">
+            {{ chatError }}
+          </p>
+        </div>
       </section>
 
       <section

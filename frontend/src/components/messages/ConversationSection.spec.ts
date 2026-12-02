@@ -188,6 +188,22 @@ describe('ConversationSection — раздел «Сообщения»', () => {
     expect(section.find('[data-test="rail-chat-1"]').exists()).toBe(false)
   })
 
+  it('у раскрытой строки крестика нет — сворачивание не скрывает чат', async () => {
+    const section = mountSection([conversation({ id: '1', unreadCount: 0 })], {
+      expandedId: '1',
+    })
+    await flushPromises()
+
+    expect(section.find('[data-test="rail-chat-hide-1"]').exists()).toBe(false)
+    section.unmount()
+
+    // Свёрнутая строка того же чата крестик показывает — скрывать можно
+    // только после сворачивания.
+    const collapsed = mountSection([conversation({ id: '1', unreadCount: 0 })])
+    expect(collapsed.find('[data-test="rail-chat-hide-1"]').exists()).toBe(true)
+    expect(setConversationHidden).not.toHaveBeenCalled()
+  })
+
   it('скрытый чат с непрочитанным остаётся видимым', () => {
     const section = mountSection([
       conversation({ id: '1', hidden: true, unreadCount: 2 }),

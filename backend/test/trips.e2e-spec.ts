@@ -1987,6 +1987,57 @@ describe('Походы (e2e)', () => {
       expect(first.body.peer.displayName).toBeTruthy();
     });
 
+    it('организатор открывает личный диалог с заявителем до общего похода', async () => {
+      const created = await createTrip({
+        announcement: 'Диалог с заявителем',
+      });
+      const tripId = created.body.id as string;
+
+      // Кандидат ещё не в составе: есть только висящая заявка.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ direction: 'apply', message: 'Возьмите меня' })
+        .expect(201);
+
+      // «Чат» в карточке заявки: организатор заводит диалог первым.
+      const opened = await request(app.getHttpServer())
+        .post('/api/conversations/direct')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ userId: applicantId })
+        .expect(200);
+
+      // Заявитель открывает тот же диалог, а не второй.
+      const back = await request(app.getHttpServer())
+        .post('/api/conversations/direct')
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ userId })
+        .expect(200);
+      expect(back.body.id).toBe(opened.body.id);
+
+      // И переписка работает в обе стороны ещё до принятия заявки.
+      await request(app.getHttpServer())
+        .post(`/api/conversations/${opened.body.id}/messages`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ body: 'Привет, расскажи про опыт' })
+        .expect(201);
+      const messages = await request(app.getHttpServer())
+        .get(`/api/conversations/${opened.body.id}/messages`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(200);
+      expect(
+        (messages.body.messages as Array<{ body: string }>).map(
+          (message) => message.body,
+        ),
+      ).toContain('Привет, расскажи про опыт');
+
+      // Посторонний этот диалог не читает: правило личных чатов прежнее.
+      await request(app.getHttpServer())
+        .get(`/api/conversations/${opened.body.id}/messages`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(403);
+    });
+
     it('с собой диалог не открывается, а чужой читать нельзя', async () => {
       await request(app.getHttpServer())
         .post('/api/conversations/direct')

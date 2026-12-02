@@ -13,6 +13,7 @@ import {
   sendTripMessage,
 } from '@/api/trips'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import MessageActionMenu from '@/components/messages/MessageActionMenu.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
@@ -639,12 +640,24 @@ async function toggleMuted(): Promise<void> {
               </div>
             </div>
 
-            <div
-              v-else
-              class="chat-message text-sm leading-relaxed text-text"
-              :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
-              v-html="bodyHtml(message)"
-            />
+            <!--
+              Текст и «⋯» — в одной строке (заказчик, 02.12.2026): меню
+              действий идёт сразу за сообщением, а не отдельной строкой.
+            -->
+            <div v-else class="flex items-start gap-1">
+              <div
+                class="chat-message min-w-0 text-sm leading-relaxed text-text"
+                :class="isOwn(message) && !isFixed(message) ? 'font-semibold' : ''"
+                v-html="bodyHtml(message)"
+              />
+
+              <MessageActionMenu
+                v-if="canModify(message) && deletingId !== message.id"
+                test-prefix="chat"
+                @edit="startEdit(message)"
+                @delete="askDelete(message)"
+              />
+            </div>
 
             <div
               v-if="deletingId === message.id"
@@ -671,62 +684,6 @@ async function toggleMuted(): Promise<void> {
               </button>
             </div>
 
-            <!--
-              Карандаш и крестик (02.12.2026) — тот же подвал, что в личной
-              переписке: у своих непрочитанных, всегда, без наведения.
-              Прочитали — остаётся только время.
-            -->
-            <div
-              v-else-if="canModify(message) && editingId !== message.id"
-              class="mt-1 flex items-center justify-end gap-1"
-            >
-              <button
-                type="button"
-                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
-                title="Изменить сообщение"
-                aria-label="Изменить сообщение"
-                data-test="chat-edit"
-                @click="startEdit(message)"
-              >
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded-md p-1 text-muted transition-colors hover:text-text"
-                title="Удалить сообщение"
-                aria-label="Удалить сообщение"
-                data-test="chat-delete"
-                @click="askDelete(message)"
-              >
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M18 6 6 18" />
-                  <path d="m6 6 12 12" />
-                </svg>
-              </button>
-            </div>
           </div>
         </div>
       </li>
