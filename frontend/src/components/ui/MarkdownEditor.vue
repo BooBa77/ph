@@ -72,12 +72,23 @@ const props = withDefaults(
   defineProps<{
     /** Подсказка в пустом поле. */
     placeholder?: string
+    /** Подпись поля для экранных дикторов; по умолчанию — подсказка. */
+    label?: string
     /** Минимальная высота поля. */
     minHeight?: string
     /** Искать ли объекты в справочнике и вставлять ссылками. */
     objects?: boolean
     /** Кого можно упомянуть. Пустой список — кнопки упоминания нет. */
     participants?: MentionOption[]
+    /**
+     * Поиск человека по строке — для чатов (02.12.2026).
+     *
+     * В походном чате список участников известен заранее, а в личной
+     * переписке упомянуть можно любого человека системы. Тогда вместо
+     * готового списка передаётся эта функция: редактор показывает поле
+     * поиска и зовёт её с задержкой, а сам про API ничего не знает.
+     */
+    participantSearch?: (query: string) => Promise<MentionOption[]>
     /** Показывать ли смайлики. */
     emoji?: boolean
     /** Имена уже упомянутых сущностей: токен → подпись. */
@@ -85,6 +96,7 @@ const props = withDefaults(
   }>(),
   {
     placeholder: 'Текст',
+    label: '',
     minHeight: '8rem',
     objects: true,
     participants: () => [],
@@ -106,6 +118,28 @@ const isDateOpen = ref(false)
 
 const linkUrl = ref('')
 const pickedDate = ref(new Date().toISOString().slice(0, 10))
+
+/**
+ * Поиск человека (02.12.2026): строка, найденные, занятость и сбой.
+ *
+ * Задержка 250 мс — чтобы набор имени не отправлял запрос на каждую букву.
+ * Порог — два символа, как у сервера: одна буква найдёт пол-сайта.
+ */
+const participantQuery = ref('')
+const participantOptions = ref<MentionOption[]>([])
+const isSearchingParticipants = ref(false)
+const participantSearchFailed = ref(false)
+let participantTimer: ReturnType<typeof setTimeout> | null = null
+let participantRun = 0
+
+/** Кого рисовать в панели: результат поиска или готовый список. */
+const visibleParticipants = computed(() =>
+  props.participantSearch ? participantOptions.value : props.participants,
+)
+
+const participantNeedsMore = computed(
+  () => participantQuery.value.trim().length < 2,
+)
 
 /** Стоит ли курсор внутри жирного — чтобы кнопка выглядела нажатой. */
 const isBold = ref(false)
@@ -162,6 +196,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('selectionchange', refreshState)
+  if (participantTimer !== null) clearTimeout(participantTimer)
 })
 
 watch(
@@ -180,6 +215,56 @@ watch(
   },
   { deep: true },
 )
+
+watch(participantQuery, (value) => {
+  if (!props.participantSearch) return
+
+  const query = value.trim()
+
+  if (participantTimer !== null) clearTimeout(participantTimer)
+  participantSearchFailed.value = false
+
+  if (query.length < 2) {
+    participantOptions.value = []
+    isSearchingParticipants.value = false
+    return
+  }
+
+  participantTimer = setTimeout(() => {
+    void searchParticipants(query)
+  }, 250)
+})
+
+/**
+ * Найти людей по строке через то, что передала страница.
+ *
+ * Ответ устаревшего запроса выбрасывается: пока человек печатал, ушёл
+ * следующий, и старый результат перебил бы новый.
+ */
+async function searchParticipants(query: string): Promise<void> {
+  const search = props.participantSearch
+
+  if (!search) return
+
+  const run = ++participantRun
+  isSearchingParticipants.value = true
+  participantSearchFailed.value = false
+
+  try {
+    const found = await search(query)
+
+    if (run !== participantRun) return
+
+    participantOptions.value = found
+  } catch {
+    if (run !== participantRun) return
+
+    participantOptions.value = []
+    participantSearchFailed.value = true
+  } finally {
+    if (run === participantRun) isSearchingParticipants.value = false
+  }
+}
 
 /** Забрать из редактора то, что получилось, и отдать наружу. */
 function sync() {
@@ -365,6 +450,8 @@ function insertParticipant(participant: MentionOption) {
 
   insertHtml(inlineMarkdownToHtml(token, names.value))
   panel.value = 'none'
+  participantQuery.value = ''
+  participantOptions.value = []
 }
 
 function insertEmoji(symbol: string) {
@@ -554,7 +641,7 @@ const EMOJI = [
       </button>
 
       <button
-        v-if="participants.length > 0"
+        v-if="participants.length > 0 || participantSearch"
         type="button"
         class="cursor-pointer rounded-lg border px-2 py-1 text-sm transition-colors"
         :class="
@@ -595,19 +682,54 @@ const EMOJI = [
 
     <div
       v-else-if="panel === 'participant'"
-      class="flex flex-wrap gap-1 border-b border-border p-2"
+      class="flex flex-col gap-2 border-b border-border p-2"
       data-test="participant-options"
     >
-      <button
-        v-for="participant in participants"
-        :key="participant.id"
-        type="button"
-        class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-sm text-text transition-colors hover:border-primary"
-        data-test="participant-option"
-        @click="insertParticipant(participant)"
+      <input
+        v-if="participantSearch"
+        v-model="participantQuery"
+        type="search"
+        placeholder="Имя человека"
+        aria-label="Поиск человека"
+        class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text focus:border-primary focus:outline-none"
+        data-test="participant-search"
+      />
+
+      <p
+        v-if="participantSearch && participantNeedsMore"
+        class="text-xs text-muted"
+        data-test="participant-hint"
       >
-        {{ participant.name }}
-      </button>
+        Начни вводить имя — от двух букв.
+      </p>
+      <p v-else-if="isSearchingParticipants" class="text-xs text-muted">Ищем…</p>
+      <p
+        v-else-if="participantSearchFailed"
+        class="text-xs text-muted"
+        data-test="participant-error"
+      >
+        Не удалось найти людей.
+      </p>
+      <p
+        v-else-if="participantSearch && visibleParticipants.length === 0"
+        class="text-xs text-muted"
+        data-test="participant-empty"
+      >
+        Никого не нашли.
+      </p>
+
+      <div class="flex flex-wrap gap-1">
+        <button
+          v-for="participant in visibleParticipants"
+          :key="participant.id"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-sm text-text transition-colors hover:border-primary"
+          data-test="participant-option"
+          @click="insertParticipant(participant)"
+        >
+          {{ participant.name }}
+        </button>
+      </div>
     </div>
 
     <div
@@ -657,6 +779,7 @@ const EMOJI = [
         contenteditable="true"
         role="textbox"
         aria-multiline="true"
+        :aria-label="label || placeholder"
         class="w-full overflow-y-auto rounded-b-xl bg-field px-3 py-2 text-base leading-relaxed text-text focus:outline-none"
         :style="{ minHeight }"
         data-test="md-editor"

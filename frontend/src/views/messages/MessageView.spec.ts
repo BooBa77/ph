@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -105,6 +105,18 @@ function action(overrides: Partial<MessageAction> = {}): MessageAction {
     respondedAt: null,
     ...overrides,
   }
+}
+
+/**
+ * Набрать текст в редакторе: поле ввода и правки — `contenteditable`
+ * внутри `MarkdownEditor` (02.12.2026), `setValue` ему не подходит.
+ */
+async function typeInto(wrapper: VueWrapper, test: string, text: string): Promise<void> {
+  const field = wrapper.find(`[data-test="${test}"] [data-test="md-editor"]`)
+
+  field.element.innerHTML = `<div>${text}</div>`
+  await field.trigger('input')
+  await flushPromises()
 }
 
 async function openScreen(path = '/messages/7') {
@@ -330,14 +342,14 @@ describe('MessageView', () => {
   it('отправляет сообщение и показывает его', async () => {
     const { wrapper } = await openScreen()
 
-    await wrapper.find('[data-test="message-input"]').setValue('Буду к восьми')
+    await typeInto(wrapper, 'message-input', 'Буду к восьми')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
     expect(mocks.sendConversationMessage).toHaveBeenCalledWith('7', 'Буду к восьми')
     expect(wrapper.find('[data-test="message-list"]').text()).toContain('Буду к восьми')
     expect(
-      (wrapper.find('[data-test="message-input"]').element as HTMLTextAreaElement).value,
+      wrapper.find('[data-test="message-input"] [data-test="md-editor"]').text(),
     ).toBe('')
   })
 
@@ -692,9 +704,9 @@ describe('MessageView', () => {
     await flushPromises()
 
     const input = wrapper.find('[data-test="message-edit-input"]')
-    expect((input.element as HTMLTextAreaElement).value).toBe('Опечатка')
+    expect(input.find('[data-test="md-editor"]').text()).toBe('Опечатка')
 
-    await input.setValue('  Исправлено  ')
+    await typeInto(wrapper, 'message-edit-input', '  Исправлено  ')
     await wrapper.find('[data-test="message-edit-save"]').trigger('click')
     await flushPromises()
 
@@ -715,7 +727,7 @@ describe('MessageView', () => {
     const { wrapper } = await openScreen()
 
     await wrapper.find('[data-test="message-edit"]').trigger('click')
-    await wrapper.find('[data-test="message-edit-input"]').setValue('Не сохранять')
+    await typeInto(wrapper, 'message-edit-input', 'Не сохранять')
     await wrapper.find('[data-test="message-edit-cancel"]').trigger('click')
     await flushPromises()
 
@@ -736,7 +748,7 @@ describe('MessageView', () => {
     const { wrapper } = await openScreen()
 
     await wrapper.find('[data-test="message-edit"]').trigger('click')
-    await wrapper.find('[data-test="message-edit-input"]').setValue('Чужое')
+    await typeInto(wrapper, 'message-edit-input', 'Чужое')
     await wrapper.find('[data-test="message-edit-save"]').trigger('click')
     await flushPromises()
 

@@ -14,8 +14,12 @@ import {
 } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { respondAction, respondToAction } from '@/api/message-actions'
+import { listObjectsByIds } from '@/api/objects'
+import { listUsersByIds, searchUsers } from '@/api/users'
+import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConversationsStore } from '@/stores/conversations'
+import { useOfflineStore } from '@/stores/offline'
 import type { Conversation } from '@/types/conversations'
 import type { TripMessage } from '@/types/trips'
 import {
@@ -24,7 +28,32 @@ import {
   isPaymentRequest,
   rowAction,
 } from '@/utils/conversations'
-import { markdownToHtml } from '@/utils/markdown'
+import {
+  extractObjectIds,
+  extractUserIds,
+  markdownToHtml,
+  objectToken,
+  userToken,
+  type MentionLinks,
+  type MentionNames,
+} from '@/utils/markdown'
+
+/**
+ * Виды чатов, где нужна кнопка «Объект» (план 02.12.2026, §3).
+ *
+ * В «Участниках», «Аптечке» и «Бухгалтерии» её нет: там пишут о людях,
+ * лекарствах и деньгах, а не о географических объектах. «Гостевой» в
+ * перечислении заказчика не звучал, но и в «не нужна» не попал — включён.
+ * «Дневник» — не чат, у него свой редактор.
+ */
+const OBJECT_CHAT_KINDS = new Set([
+  'direct',
+  'trip_guest',
+  'trip_transfer',
+  'trip_route',
+  'trip_meals',
+  'trip_gear',
+])
 
 /**
  * Переписка диалога: лента, поле ввода, правка/удаление, карточка действия
@@ -67,6 +96,14 @@ import { markdownToHtml } from '@/utils/markdown'
  * обычное дело). Короткая версия в профиле — только последние 5 без
  * истории: `pageSize = 5` и `showHistory = false`; поле ввода остаётся,
  * а за полной историей ведёт ссылка «Вся переписка».
+ *
+ * **Инструменты** (02.12.2026). И отправка, и правка — общий
+ * `MarkdownEditor`: дата, жирный, смайлики, ссылка, объект и упоминание.
+ * «Объект» есть только там, где он уместен (личный, «Гостевой»,
+ * «Трансфер», «Ночёвки», «Питание», «Снаряжение»), а в офлайне он
+ * и «Участник» скрываются: поиск всё равно не работает. Имена объектов
+ * и людей подтягиваются по токенам одним запросом, поэтому в тексте
+ * видно «Витязь» и имя-ссылку, а не uuid.
  */
 const props = withDefaults(
   defineProps<{
@@ -99,6 +136,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const auth = useAuthStore()
+const offline = useOfflineStore()
 
 const conversation = ref<Conversation | null>(null)
 const messages = ref<TripMessage[]>([])
@@ -108,6 +146,26 @@ const isLoadingMore = ref(false)
 const isSending = ref(false)
 const error = ref<string | null>(null)
 const draft = ref('')
+
+/**
+ * Подписи и адреса сущностей из текста (02.12.2026).
+ *
+ * Сообщение хранит `[[object:10]]` и `[[user:uuid]]`, а человек должен
+ * видеть «Витязь» и имя. Для объектов справочник уже умел отдавать список
+ * по id; для людей в этой сессии появилась ручка `/users/by-ids`.
+ */
+const mentionNames = ref<MentionNames>({})
+const mentionLinks = ref<MentionLinks>({})
+
+/**
+ * За какими токенами уже сходили.
+ *
+ * Без этой отметки каждое новое сообщение заново просило бы имена всех
+ * старых: в переписке их десятки, и запрос повторялся бы на каждую реплику.
+ * Токены, которые не нашлись, тоже считаются опрошенными — иначе удалённый
+ * объект дёргал бы сервер бесконечно.
+ */
+const resolvedMentions = new Set<string>()
 
 /**
  * «Сообщение отправителю» к ответу на перевод (24.11.2026) — отдельно от
@@ -141,6 +199,32 @@ let observer: IntersectionObserver | null = null
 
 /** Мой id: по нему отличаем свои сообщения от чужих. */
 const myId = computed(() => auth.user?.id ?? null)
+
+/**
+ * Вид нынешнего чата.
+ *
+ * У профиля диалога ещё нет — там заведомо личный, и кнопка «Объект» должна
+ * быть уже в пустом поле. У экрана `/messages/:id` вид приходит с сервером.
+ */
+const conversationKind = computed<string | null>(() => {
+  const kind = conversation.value?.kind
+
+  if (kind) return kind
+
+  return props.peerUserId ? 'direct' : null
+})
+
+/** Нужна ли в этом чате кнопка «Объект». */
+const canInsertObject = computed(
+  () => conversationKind.value !== null && OBJECT_CHAT_KINDS.has(conversationKind.value),
+)
+
+/**
+ * Показывать ли вставку объекта прямо сейчас: в офлайне справочник
+ * недоступен, а кнопка, которая заведомо не сработает, хуже, чем её
+ * отсутствие. Дата, жирный, смайлики и ссылка остаются.
+ */
+const objectTools = computed(() => canInsertObject.value && offline.isOnline)
 
 /** Заголовок для aria-подписи поля ввода. */
 const heading = computed(
@@ -315,7 +399,97 @@ function startsDay(index: number): boolean {
 }
 
 function bodyHtml(message: TripMessage): string {
-  return markdownToHtml(message.body, {}, {})
+  return markdownToHtml(message.body, mentionNames.value, mentionLinks.value)
+}
+
+/**
+ * Поиск человека для вставки упоминания (02.12.2026).
+ *
+ * Кнопка «Участник» открывает поиск любого человека системы, в том числе
+ * в личной переписке: упомянуть третьего — нормальная практика. API-ручка
+ * живёт здесь, а не в редакторе: редактор общий и про `/users` знать
+ * не должен.
+ */
+async function searchParticipants(query: string): Promise<{ id: string; name: string }[]> {
+  const found = await searchUsers(query)
+
+  return found.map((user) => ({ id: user.id, name: user.displayName }))
+}
+
+/**
+ * Подтянуть имена объектов и людей, встретившихся в переписке.
+ *
+ * Каждый токен опрашивается один раз за жизнь компонента. Список id берётся
+ * из всех сообщений сразу, поэтому одно новое сообщение с новым объектом
+ * вызывает один запрос, а не по запросу на каждую реплику.
+ *
+ * В офлайне не ходим вовсе: покажем запасное «объект 10»/«участник uuid»,
+ * а имена подтянутся при возврате связи (на это есть отдельный `watch`).
+ */
+async function resolveMentions(): Promise<void> {
+  if (!offline.isOnline) return
+
+  const text = messages.value.map((message) => message.body).join('\n')
+  const objectIds = extractObjectIds(text).filter(
+    (id) => !resolvedMentions.has(objectToken(id)),
+  )
+  const userIds = extractUserIds(text).filter(
+    (id) => !resolvedMentions.has(userToken(id)),
+  )
+
+  if (objectIds.length === 0 && userIds.length === 0) return
+
+  const tokens = [...objectIds.map(objectToken), ...userIds.map(userToken)]
+  for (const token of tokens) resolvedMentions.add(token)
+
+  try {
+    const [objects, users] = await Promise.all([
+      objectIds.length > 0 ? listObjectsByIds(objectIds) : Promise.resolve([]),
+      userIds.length > 0 ? listUsersByIds(userIds) : Promise.resolve([]),
+    ])
+
+    const names: MentionNames = { ...mentionNames.value }
+    const links: MentionLinks = { ...mentionLinks.value }
+
+    for (const object of objects) {
+      names[objectToken(object.id)] = object.name
+      // Внешнюю страницу объекта подставляем только если она есть:
+      // иначе имя останется просто подписью.
+      if (object.url) links[objectToken(object.id)] = object.url
+    }
+
+    for (const user of users) {
+      names[userToken(user.id)] = user.displayName
+      links[userToken(user.id)] = `/people/${user.id}`
+    }
+
+    mentionNames.value = names
+    mentionLinks.value = links
+  } catch {
+    // Сеть подвела — вернём токены в «неопрошенные», следующий заход
+    // попробует снова. Текст сообщения от этого не страдает.
+    for (const token of tokens) resolvedMentions.delete(token)
+  }
+}
+
+/**
+ * Ссылка на человека внутри сообщения — через роутер, без перезагрузки.
+ *
+ * Объекты ведут на внешний сайт: их не перехватываем, пусть браузер
+ * открывает вкладку сам.
+ */
+function onMessageClick(event: MouseEvent): void {
+  const target = event.target
+
+  if (!(target instanceof Element)) return
+
+  const link = target.closest('a[data-user-id]')
+  if (!link) return
+
+  event.preventDefault()
+
+  const userId = link.getAttribute('data-user-id')
+  if (userId) void router.push({ name: 'person', params: { id: userId } })
 }
 
 async function scrollToBottom(): Promise<void> {
@@ -832,6 +1006,22 @@ watch(
   },
   { immediate: true },
 )
+
+/** Новое или изменённое сообщение — дотянуть имена, которых ещё нет. */
+watch(
+  () => messages.value.map((message) => `${message.id}:${message.body}`).join('\n'),
+  () => {
+    void resolveMentions()
+  },
+)
+
+/** Вернулась связь — добрать имена, которые не удалось получить в офлайне. */
+watch(
+  () => offline.isOnline,
+  (online) => {
+    if (online) void resolveMentions()
+  },
+)
 </script>
 
 <template>
@@ -955,6 +1145,7 @@ watch(
         ]"
         data-test="message-list"
         @scroll.passive="onScroll"
+        @click="onMessageClick"
       >
         <li v-if="showHistory && hasMore" class="text-center">
           <button
@@ -1021,13 +1212,16 @@ watch(
               class="flex flex-col gap-2"
               data-test="message-edit-form"
             >
-              <textarea
+              <MarkdownEditor
                 v-model="editDraft"
-                rows="2"
-                class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
-                aria-label="Новый текст сообщения"
+                :objects="objectTools"
+                :emoji="true"
+                :participant-search="offline.isOnline ? searchParticipants : undefined"
+                :mentions="mentionNames"
+                min-height="4rem"
+                placeholder="Новый текст сообщения"
+                label="Новый текст сообщения"
                 data-test="message-edit-input"
-                @keydown.enter.exact.prevent="saveEdit"
               />
               <div class="flex justify-end gap-3 text-xs">
                 <button
@@ -1149,14 +1343,16 @@ watch(
       </ol>
 
       <form class="flex flex-col gap-2" @submit.prevent="send">
-        <textarea
+        <MarkdownEditor
           v-model="draft"
-          rows="2"
-          class="w-full resize-y rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+          :objects="objectTools"
+          :emoji="true"
+          :participant-search="offline.isOnline ? searchParticipants : undefined"
+          :mentions="mentionNames"
+          min-height="4rem"
           placeholder="Написать…"
-          :aria-label="`Написать в ${heading}`"
+          :label="`Написать в ${heading}`"
           data-test="message-input"
-          @keydown.enter.exact.prevent="send"
         />
 
         <button

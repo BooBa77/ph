@@ -46,6 +46,21 @@ export function extractObjectIds(markdown: string): string[] {
   return [...found]
 }
 
+/**
+ * Токены ссылок на людей, найденные в тексте (02.12.2026).
+ *
+ * Так же, как объекты: сообщение хранит `[[user:UUID]]`, а имя для подписи
+ * добирается одним запросом. Регулярка нарочно шире `extractObjectIds`:
+ * id человека — uuid, а не число.
+ */
+export function extractUserIds(markdown: string): string[] {
+  const found = new Set<string>()
+  for (const match of markdown.matchAll(/\[\[user:([^\]]+)\]\]/g)) {
+    found.add(match[1] as string)
+  }
+  return [...found]
+}
+
 /** Токен ссылки на объект. */
 export function objectToken(id: string | number): string {
   return `[[object:${id}]]`

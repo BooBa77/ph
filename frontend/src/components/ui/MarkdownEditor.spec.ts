@@ -351,6 +351,49 @@ describe('MarkdownEditor', () => {
     expect(emitted(wrapper)).toBe(userToken('u-1'))
   })
 
+  /**
+   * В чате участников может быть весь сайт (02.12.2026): готового списка нет,
+   * вместо него страница передаёт поиск. Редактор зовёт его с задержкой,
+   * а не на каждую букву, и вставляет выбранного человека токеном.
+   */
+  it('участника можно найти поиском, а не только из списка', async () => {
+    const search = vi.fn().mockResolvedValue([{ id: 'u-2', name: 'Анна' }])
+    const wrapper = mount(MarkdownEditor, {
+      props: { modelValue: '', participantSearch: search },
+    })
+
+    await wrapper.find('[data-test="md-participant"]').trigger('click')
+    await wrapper.find('[data-test="participant-search"]').setValue('Анн')
+    await vi.advanceTimersByTimeAsync(250)
+
+    expect(search).toHaveBeenCalledWith('Анн')
+    expect(wrapper.find('[data-test="participant-option"]').text()).toBe('Анна')
+
+    await wrapper.find('[data-test="participant-option"]').trigger('click')
+
+    expect(emitted(wrapper)).toBe(userToken('u-2'))
+  })
+
+  it('поиск участника начинается с двух букв', async () => {
+    const search = vi.fn().mockResolvedValue([])
+    const wrapper = mount(MarkdownEditor, {
+      props: { modelValue: '', participantSearch: search },
+    })
+
+    await wrapper.find('[data-test="md-participant"]').trigger('click')
+    await wrapper.find('[data-test="participant-search"]').setValue('А')
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(search).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="participant-hint"]').exists()).toBe(true)
+  })
+
+  it('без списка и поиска кнопки «Участник» нет', () => {
+    const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
+
+    expect(wrapper.find('[data-test="md-participant"]').exists()).toBe(false)
+  })
+
   it('смайликов нет, пока их не разрешили', () => {
     const without = mount(MarkdownEditor, { props: { modelValue: '' } })
     expect(without.find('[data-test="md-emoji"]').exists()).toBe(false)

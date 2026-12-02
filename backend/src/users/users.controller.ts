@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -37,6 +38,7 @@ import { UserPublicProfileDto } from './dto/user-public.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UploadAvatarDto } from './dto/upload-avatar.dto';
 import {
+  UserByIdsQueryDto,
   UserSearchListDto,
   UserSearchQueryDto,
   UserSearchResultDto,
@@ -146,6 +148,41 @@ export class UsersController {
     const users = await this.usersService.search(query.search, authUser.id);
 
     return { users: users.map((user) => UserSearchResultDto.from(user)) };
+  }
+
+  /**
+   * Люди по списку id — подписи для токенов `[[user:UUID]]` (02.12.2026).
+   *
+   * Сообщение хранит токен, а не имя: имя могли сменить, текст — нет.
+   * Клиент собирает id из тел сообщений и просит подписи одним запросом.
+   * Отдаём ту же публичную часть, что и поиск: id, имя, аватарка.
+   *
+   * Роут объявлен **до** `:id`: иначе «by-ids» попал бы в `ParseUUIDPipe`
+   * и вернул бы 400 вместо списка.
+   */
+  @Get('by-ids')
+  @ApiOperation({ summary: 'Люди по списку id' })
+  @ApiOkResponse({ type: UserSearchListDto })
+  async byIds(@Query() query: UserByIdsQueryDto): Promise<UserSearchListDto> {
+    const ids = (query.ids ?? '').split(',').filter((id) => id.length > 0);
+
+    if (ids.length > 100) {
+      throw new BadRequestException('Не больше 100 id за запрос');
+    }
+
+    const users = await this.usersService.findByIds(ids);
+    const byId = new Map(users.map((user) => [user.id, user]));
+
+    // Порядок ответа повторяет порядок id: рендер идёт по тексту, и карта
+    // на клиенте всё равно строится по id, но предсказуемый ответ дешевле
+    // отлаживать. Пропавшие id (удалённая строка) просто не попадают в ответ.
+    return {
+      users: ids.flatMap((id) => {
+        const user = byId.get(id);
+
+        return user ? [UserSearchResultDto.from(user)] : [];
+      }),
+    };
   }
 
   /**

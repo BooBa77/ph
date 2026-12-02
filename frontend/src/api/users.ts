@@ -74,6 +74,25 @@ export async function searchUsers(search: string): Promise<UserSearchResult[]> {
 }
 
 /**
+ * GET /api/users/by-ids?ids=…
+ *
+ * Имена по списку id — для токенов `[[user:UUID]]` в готовом тексте
+ * (02.12.2026). Один запрос вместо `GET /users/:id` на каждого упомянутого:
+ * в сообщении их бывает несколько, а имя нужно сразу.
+ *
+ * Порядок не важен: клиент раскладывает ответ в карту «токен → подпись».
+ * Пустой список не ходит на сервер вовсе.
+ */
+export async function listUsersByIds(ids: string[]): Promise<UserSearchResult[]> {
+  if (ids.length === 0) return []
+
+  const response = await apiFetch<{ users: UserSearchResult[] }>(
+    `/users/by-ids?ids=${encodeURIComponent(ids.join(','))}`,
+  )
+  return response.users
+}
+
+/**
  * PATCH /api/users/me
  *
  * Обновить профиль текущего пользователя.

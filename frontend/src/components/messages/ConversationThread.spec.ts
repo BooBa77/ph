@@ -1,10 +1,11 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import { useConversationsStore } from '@/stores/conversations'
+import { useOfflineStore } from '@/stores/offline'
 import type { Conversation } from '@/types/conversations'
 import type { TripMessage } from '@/types/trips'
 import ConversationThread from '@/components/messages/ConversationThread.vue'
@@ -35,6 +36,9 @@ const mocks = vi.hoisted(() => ({
   openDirectConversation: vi.fn(),
   editConversationMessage: vi.fn(),
   deleteConversationMessage: vi.fn(),
+  listObjectsByIds: vi.fn(),
+  listUsersByIds: vi.fn(),
+  searchUsers: vi.fn(),
 }))
 
 vi.mock('@/api/conversations', () => ({
@@ -47,6 +51,12 @@ vi.mock('@/api/conversations', () => ({
   openDirectConversation: mocks.openDirectConversation,
   editConversationMessage: mocks.editConversationMessage,
   deleteConversationMessage: mocks.deleteConversationMessage,
+}))
+
+vi.mock('@/api/objects', () => ({ listObjectsByIds: mocks.listObjectsByIds }))
+vi.mock('@/api/users', () => ({
+  listUsersByIds: mocks.listUsersByIds,
+  searchUsers: mocks.searchUsers,
 }))
 
 vi.mock('@/api/message-actions', () => ({
@@ -88,6 +98,21 @@ function message(overrides: Partial<TripMessage> = {}): TripMessage {
     action: null,
     ...overrides,
   }
+}
+
+/**
+ * Набрать текст в редакторе.
+ *
+ * Поле ввода — `contenteditable` внутри `MarkdownEditor` (02.12.2026),
+ * поэтому `setValue` не подходит: набираем в самом поле и даём событие
+ * `input`, как это делает браузер.
+ */
+async function typeInto(wrapper: VueWrapper, test: string, text: string): Promise<void> {
+  const field = wrapper.find(`[data-test="${test}"] [data-test="md-editor"]`)
+
+  field.element.innerHTML = `<div>${text}</div>`
+  await field.trigger('input')
+  await flushPromises()
 }
 
 async function openThread(
@@ -133,6 +158,10 @@ describe('ConversationThread', () => {
     mocks.openDirectConversation.mockResolvedValue(
       conversation({ id: '42', peer: { id: 'u-9', displayName: 'Иван', avatarUrl: null } }),
     )
+    mocks.listObjectsByIds.mockResolvedValue([])
+    mocks.listUsersByIds.mockResolvedValue([])
+    mocks.searchUsers.mockResolvedValue([])
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
   })
 
   afterEach(() => {
@@ -175,7 +204,7 @@ describe('ConversationThread', () => {
     expect(mocks.openDirectConversation).not.toHaveBeenCalled()
     expect(wrapper.find('[data-test="message-empty"]').exists()).toBe(true)
 
-    await wrapper.find('[data-test="message-input"]').setValue('Первое сообщение')
+    await typeInto(wrapper, 'message-input', 'Первое сообщение')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
@@ -324,5 +353,117 @@ describe('ConversationThread', () => {
 
     expect(mocks.markConversationRead).toHaveBeenCalledWith('7')
     expect(feed.rows[0]?.unreadCount).toBe(0)
+  })
+
+  /**
+   * Инструменты чата (02.12.2026): то же поле, что в походных чатах, плюс
+   * объект и упоминание. Набор кнопок зависит от вида чата, а в офлайне
+   * кнопки, которым нужна сеть, скрываются.
+   */
+  it('поле отправки — редактор с инструментами', async () => {
+    const { wrapper } = await openThread({ conversationId: '7' })
+
+    for (const button of [
+      'md-date',
+      'md-bold',
+      'md-link',
+      'md-emoji',
+      'md-object',
+      'md-participant',
+    ]) {
+      expect(
+        wrapper.find(`[data-test="message-input"] [data-test="${button}"]`).exists(),
+      ).toBe(true)
+    }
+  })
+
+  it('«Объект» есть в «Гостевом», но не в «Участниках»', async () => {
+    mocks.getConversation.mockResolvedValue(
+      conversation({ kind: 'trip_members', tripId: '3', peer: null, title: 'Участники' }),
+    )
+    const members = await openThread({ conversationId: '7' })
+
+    expect(
+      members.wrapper.find('[data-test="message-input"] [data-test="md-object"]').exists(),
+    ).toBe(false)
+    members.wrapper.unmount()
+
+    mocks.getConversation.mockResolvedValue(
+      conversation({ kind: 'trip_guest', tripId: '3', peer: null, title: 'Гостевой чат' }),
+    )
+    const guest = await openThread({ conversationId: '7' })
+
+    expect(
+      guest.wrapper.find('[data-test="message-input"] [data-test="md-object"]').exists(),
+    ).toBe(true)
+  })
+
+  it('в офлайне прячет объект и участника, но не оформление', async () => {
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+
+    const { wrapper } = await openThread({ conversationId: '7' })
+
+    expect(useOfflineStore().isOnline).toBe(false)
+    expect(
+      wrapper.find('[data-test="message-input"] [data-test="md-object"]').exists(),
+    ).toBe(false)
+    expect(
+      wrapper.find('[data-test="message-input"] [data-test="md-participant"]').exists(),
+    ).toBe(false)
+    // Оформление и ссылка работают без сети — они остаются.
+    for (const button of ['md-date', 'md-bold', 'md-link', 'md-emoji']) {
+      expect(
+        wrapper.find(`[data-test="message-input"] [data-test="${button}"]`).exists(),
+      ).toBe(true)
+    }
+  })
+
+  it('подписывает объекты и людей именами, человека ведёт на профиль', async () => {
+    mocks.listConversationMessages.mockResolvedValue({
+      messages: [message({ body: 'Идём на [[object:10]], спроси [[user:u-1]]' })],
+      hasMore: false,
+    })
+    mocks.listObjectsByIds.mockResolvedValue([
+      { id: '10', name: 'Витязь', type: 'mount', url: null, parentId: null, parentName: null },
+    ])
+    mocks.listUsersByIds.mockResolvedValue([
+      { id: 'u-1', displayName: 'Анна', avatarUrl: null },
+    ])
+
+    const { wrapper } = await openThread({ conversationId: '7' })
+    await flushPromises()
+
+    expect(mocks.listObjectsByIds).toHaveBeenCalledWith(['10'])
+    expect(mocks.listUsersByIds).toHaveBeenCalledWith(['u-1'])
+
+    const list = wrapper.find('[data-test="message-list"]')
+    expect(list.text()).toContain('Витязь')
+    expect(list.text()).toContain('Анна')
+    expect(list.text()).not.toContain('[[object')
+    expect(list.text()).not.toContain('[[user')
+    // Человек — внутренняя ссылка на профиль: её перехватывает роутер.
+    expect(list.html()).toContain('href="/people/u-1"')
+    expect(list.html()).toContain('data-user-id="u-1"')
+  })
+
+  it('правка сообщения открывается тем же редактором', async () => {
+    mocks.listConversationMessages.mockResolvedValue({
+      messages: [message({ id: '5', senderId: 'me', body: 'Опечатка' })],
+      hasMore: false,
+    })
+
+    const { wrapper } = await openThread({ conversationId: '7' })
+
+    await wrapper.find('[data-test="message-edit"]').trigger('click')
+    await flushPromises()
+
+    const form = wrapper.find('[data-test="message-edit-input"]')
+
+    expect(form.exists()).toBe(true)
+    expect(form.find('[data-test="md-bold"]').exists()).toBe(true)
+    expect(form.find('[data-test="md-date"]').exists()).toBe(true)
+    expect(form.find('[data-test="md-emoji"]').exists()).toBe(true)
+    expect(form.find('[data-test="md-object"]').exists()).toBe(true)
+    expect(form.find('[data-test="md-editor"]').text()).toContain('Опечатка')
   })
 })

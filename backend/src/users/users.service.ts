@@ -8,6 +8,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
   EntityManager,
+  In,
   IsNull,
   Repository,
 } from 'typeorm';
@@ -168,6 +169,27 @@ export class UsersService {
     }
 
     return qb.getMany();
+  }
+
+  /**
+   * Люди по списку id — для подписей в тексте сообщений (02.12.2026).
+   *
+   * Сообщение хранит токен `[[user:UUID]]`, и имя для него берётся здесь.
+   * В отличие от `search`, здесь **нет** фильтра «не виртуальный»: человек
+   * без аккаунта тоже может быть назван в переписке, и его имя нужно
+   * показать. Удалённого (soft delete) тоже возвращаем: в старой переписке
+   * он остаётся автором, и «участник <uuid>» вместо имени — это потеря
+   * истории, а не защита.
+   *
+   * Дубликаты и пустые строки отсекаются: список приходит из текста, где
+   * один и тот же человек может быть упомянут несколько раз.
+   */
+  async findByIds(ids: string[]): Promise<User[]> {
+    const unique = [...new Set(ids.filter((id) => id.length > 0))];
+
+    if (unique.length === 0) return [];
+
+    return this.usersRepository.find({ where: { id: In(unique) } });
   }
 
   /**
