@@ -4,16 +4,28 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import MobileMessages from '@/components/layout/MobileMessages.vue'
+import type { Conversation } from '@/types/conversations'
 import type { AppNotification, NotificationSectionDto } from '@/types/notifications'
 
-const { route, push, listNotifications, closeNotification, subscribeConversationEvents } =
-  vi.hoisted(() => ({
-    route: { name: 'trips', fullPath: '/trips/193' } as { name: string; fullPath: string },
-    push: vi.fn(),
-    listNotifications: vi.fn(),
-    closeNotification: vi.fn(),
-    subscribeConversationEvents: vi.fn(),
-  }))
+const {
+  route,
+  push,
+  listNotifications,
+  closeNotification,
+  subscribeConversationEvents,
+  listConversations,
+  markConversationRead,
+  setConversationHidden,
+} = vi.hoisted(() => ({
+  route: { name: 'trips', fullPath: '/trips/193' } as { name: string; fullPath: string },
+  push: vi.fn(),
+  listNotifications: vi.fn(),
+  closeNotification: vi.fn(),
+  subscribeConversationEvents: vi.fn(),
+  listConversations: vi.fn(),
+  markConversationRead: vi.fn(),
+  setConversationHidden: vi.fn(),
+}))
 
 vi.mock('vue-router', () => ({
   useRoute: () => route,
@@ -25,7 +37,14 @@ vi.mock('@/api/notifications', () => ({
   readAllNotifications: vi.fn(),
 }))
 vi.mock('@/api/events', () => ({ subscribeConversationEvents }))
-vi.mock('@/api/conversations', () => ({ sendConversationMessage: vi.fn() }))
+vi.mock('@/api/conversations', () => ({
+  getConversation: vi.fn(),
+  listConversations,
+  listConversationMessages: vi.fn(),
+  sendConversationMessage: vi.fn(),
+  markConversationRead,
+  setConversationHidden,
+}))
 vi.mock('@/api/finance', () => ({ confirmTripCompensation: vi.fn() }))
 
 function card(overrides: Partial<AppNotification> = {}): AppNotification {
@@ -50,25 +69,35 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
   }
 }
 
-const personal = card({
-  id: '2',
-  kind: 'direct_chat',
-  title: 'Борис',
-  announce: 'Борис: Собираемся в шесть',
-  body: 'Собираемся в шесть',
-  tripId: null,
-  compensationId: null,
-  unreadCount: 2,
-  preview: [
-    {
+/** Личный чат раздела «Сообщения»: счётчик секции — непрочитанные чаты. */
+function directChat(overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: '7',
+    kind: 'direct',
+    tripId: null,
+    title: 'Борис',
+    tripTitle: null,
+    peer: { id: 'peer', displayName: 'Борис', avatarUrl: null },
+    lastMessage: {
       id: '10',
-      body: 'Собираемся в шесть',
       senderId: 'peer',
       senderName: 'Борис',
+      senderAvatarUrl: null,
+      body: 'Собираемся в шесть',
+      isSystem: false,
       createdAt: '2026-11-24T09:00:00.000Z',
+      action: null,
     },
-  ],
-})
+    lastMessagePreview: 'Собираемся в шесть',
+    unreadCount: 2,
+    muted: false,
+    hidden: false,
+    peerLastReadAt: null,
+    othersLastReadAt: null,
+    myLastReadAt: null,
+    ...overrides,
+  }
+}
 
 function section(
   tripId: string,
@@ -108,12 +137,15 @@ beforeEach(() => {
   route.fullPath = '/trips/193'
   subscribeConversationEvents.mockReturnValue(() => undefined)
   closeNotification.mockResolvedValue(undefined)
+  listConversations.mockResolvedValue({ conversations: [directChat()] })
+  markConversationRead.mockResolvedValue(undefined)
+  setConversationHidden.mockResolvedValue(undefined)
   answer(
     [
       section('193', [card()]),
       section('810', [card({ id: '3', kind: 'almanac_changed', tripId: '810' })], 'Пик Черского'),
     ],
-    [personal],
+    [],
   )
 })
 
@@ -123,17 +155,17 @@ afterEach(() => {
 })
 
 describe('MobileMessages — секции походов', () => {
-  it('рисует две иконки, счётчик треугольника — сумма карточек походов', async () => {
+  it('рисует две иконки, у конверта — непрочитанные чаты', async () => {
     const panel = await mountPanel()
 
-    // Две карточки в двух походах — «2»; пять сообщений в чате остаются
-    // одной карточкой.
+    // Две карточки в двух походах — «2»; у конверта один непрочитанный
+    // чат, хотя сообщений в нём два (02.12.2026).
     expect(panel.get('[data-test="mobile-notifications-system-badge"]').text()).toBe('2')
     expect(panel.get('[data-test="mobile-notifications-personal-badge"]').text()).toBe('1')
   })
 
   it('раздел без уведомлений иконки не имеет', async () => {
-    answer([], [personal])
+    answer([], [])
 
     const panel = await mountPanel()
 
@@ -141,12 +173,26 @@ describe('MobileMessages — секции походов', () => {
     expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(true)
   })
 
-  it('без уведомлений нет ни одной иконки', async () => {
+  it('без уведомлений и без чатов нет ни одной иконки', async () => {
+    listConversations.mockResolvedValue({ conversations: [] })
     answer([], [])
 
     const panel = await mountPanel()
 
     expect(panel.find('[data-test^="mobile-notifications-"]').exists()).toBe(false)
+  })
+
+  it('все чаты прочитаны — конверт остаётся, счётчика нет', async () => {
+    listConversations.mockResolvedValue({
+      conversations: [directChat({ unreadCount: 0 })],
+    })
+
+    const panel = await mountPanel()
+
+    expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(true)
+    expect(
+      panel.find('[data-test="mobile-notifications-personal-badge"]').exists(),
+    ).toBe(false)
   })
 
   /**
@@ -176,14 +222,14 @@ describe('MobileMessages — секции походов', () => {
     expect(panel.find('[data-test="mobile-messages-card-2"]').exists()).toBe(false)
   })
 
-  it('конверт открывает панель «Сообщения» с личными карточками', async () => {
+  it('конверт открывает панель «Сообщения» со списком чатов', async () => {
     const panel = await mountPanel()
 
     await panel.get('[data-test="mobile-notifications-personal"]').trigger('click')
 
     expect(panel.get('[data-test="mobile-messages-title"]').text()).toBe('Сообщения')
     expect(panel.get('[data-test="mobile-messages-count"]').text()).toBe('1')
-    expect(panel.find('[data-test="mobile-messages-card-2"]').exists()).toBe(true)
+    expect(panel.find('[data-test="mobile-messages-chat-7"]').exists()).toBe(true)
     expect(panel.find('[data-test="mobile-messages-card-1"]').exists()).toBe(false)
   })
 
@@ -240,17 +286,22 @@ describe('MobileMessages — секции походов', () => {
     expect(window.localStorage.getItem('ph.notifications.trip.193.open')).toBe('0')
   })
 
-  it('карточки в панели те же, что в колонке: «ОК» закрывает и панель пустеет', async () => {
+  /**
+   * Скрыли последний прочитанный чат — показывать нечего, панель
+   * закрывается сама, конверт исчезает (02.12.2026).
+   */
+  it('скрытие последнего чата закрывает панель и убирает конверт', async () => {
+    listConversations.mockResolvedValue({
+      conversations: [directChat({ unreadCount: 0 })],
+    })
+
     const panel = await mountPanel()
     await panel.get('[data-test="mobile-notifications-personal"]').trigger('click')
-    await panel.get('[data-test="mobile-messages-card-2"] button').trigger('click')
 
-    // После закрытия карточек не осталось — панель закрылась сама.
-    answer([], [])
-    await panel.get('[data-test="mobile-messages-ok"]').trigger('click')
+    await panel.get('[data-test="mobile-messages-chat-hide-7"]').trigger('click')
     await flushPromises()
 
-    expect(closeNotification).toHaveBeenCalledWith('2')
+    expect(setConversationHidden).toHaveBeenCalledWith('7', true)
     expect(panel.find('[data-test="mobile-messages-panel"]').exists()).toBe(false)
     expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(false)
   })

@@ -2,12 +2,12 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+import ConversationSection from '@/components/messages/ConversationSection.vue'
 import NotificationSection from '@/components/notifications/NotificationSection.vue'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
+import { useConversationsStore } from '@/stores/conversations'
 import { useNotificationsStore } from '@/stores/notifications'
 import {
-  PERSONAL_SECTION_KEY,
-  PERSONAL_SECTION_TITLE,
   canReadAllSection,
   readSectionOpen,
   tripSectionKey,
@@ -40,12 +40,16 @@ import {
  * один стор. Треугольник показывает все секции походов, конверт —
  * «Сообщения»; сворачиваются они независимо, как в колонке.
  *
- * **Чего здесь нет намеренно.** Галочки «Уведомлять» и «Скрыть чат»:
- * первая живёт на экране диалога и под чатом похода, вторая — в колонке,
- * где есть куда вернуть скрытое. Панель на телефоне — только список
- * и переходы по карточке.
+ * **«Сообщения» — тот же раздел «конвертик»** (02.12.2026). До 1280 правой
+ * колонки нет, поэтому панель повторяет её: конверт, счётчик непрочитанных
+ * чатов, список всех p2p, раскрытие и быстрый ответ. Данные — один стор
+ * переписки, разметка — тот же `ConversationSection`, что в колонке.
+ *
+ * **Чего здесь нет намеренно.** Галочки «Уведомлять»: она живёт на экране
+ * диалога и под чатом похода. Крестик «скрыть» есть — он часть строки.
  */
 const notifications = useNotificationsStore()
+const conversations = useConversationsStore()
 const route = useRoute()
 
 /** Что открыто: секции походов, «Сообщения» или ничего (панель закрыта). */
@@ -56,6 +60,9 @@ const isOpen = computed(() => panelMode.value !== null)
 
 /** Раскрытая карточка — одна на всю панель, как в колонке. */
 const expandedId = ref<string | null>(null)
+
+/** Раскрытая строка «Сообщений» — одна на панель. */
+const expandedChatId = ref<string | null>(null)
 
 /** Панель: нужен фокус после открытия. */
 const panel = ref<HTMLElement | null>(null)
@@ -70,8 +77,13 @@ const onDialogScreen = computed(() => route.name === 'messages')
 /** У походов есть что показать. */
 const hasTrips = computed(() => notifications.tripCards > 0)
 
-/** У «Сообщений» есть что показать. */
-const hasPersonal = computed(() => notifications.personalCount > 0)
+/**
+ * У «Сообщений» есть что показать: хотя бы один личный чат.
+ *
+ * Не `personalCount` уведомлений (02.12.2026): карточек `direct_chat` больше
+ * нет, список — все p2p-диалоги, включая прочитанные.
+ */
+const hasPersonal = computed(() => conversations.envelope.length > 0)
 
 /** «99+» вместо четырёхзначного числа, которое на бейдже не читается. */
 function labelOf(count: number): string {
@@ -79,24 +91,26 @@ function labelOf(count: number): string {
 }
 
 const tripsLabel = computed(() => labelOf(notifications.tripCards))
-const personalLabel = computed(() => labelOf(notifications.personalCount))
+
+/** Счётчик конверта — непрочитанные **чаты**, а не сообщения (02.12.2026). */
+const personalLabel = computed(() => labelOf(conversations.unreadChats))
 
 /** Шапка панели: какой раздел открыт. */
 const activeTitle = computed(() =>
-  panelMode.value === 'personal' ? PERSONAL_SECTION_TITLE : 'Уведомления',
+  panelMode.value === 'personal' ? 'Сообщения' : 'Уведомления',
 )
 
 /** Счётчик шапки — по открытому разделу. */
 const activeCount = computed(() =>
   panelMode.value === 'personal'
-    ? notifications.personalCount
+    ? conversations.unreadChats
     : notifications.tripCards,
 )
 
-/** Сколько карточек в открытом разделе: по нему панель закрывается сама. */
+/** Сколько строк в открытом разделе: по нему панель закрывается сама. */
 const visibleCount = computed(() => {
   if (panelMode.value === 'trips') return notifications.tripCards
-  if (panelMode.value === 'personal') return notifications.personalCount
+  if (panelMode.value === 'personal') return conversations.envelope.length
 
   return 0
 })
@@ -130,17 +144,24 @@ function readAll(tripId: string): void {
 function close(): void {
   panelMode.value = null
   expandedId.value = null
+  expandedChatId.value = null
 }
 
 /** Иконка раздела: панель открывается на нём, карточки свёрнуты. */
 function openPanel(mode: PanelMode): void {
   panelMode.value = mode
   expandedId.value = null
+  expandedChatId.value = null
 }
 
 /** Выбор карточки: раскрывается одна, прежняя сворачивается без действий. */
 function expand(id: string): void {
   expandedId.value = expandedId.value === id ? null : id
+}
+
+/** Выбор чата: раскрывается одна строка, прежняя сворачивается. */
+function expandChat(id: string): void {
+  expandedChatId.value = expandedChatId.value === id ? null : id
 }
 
 /**
@@ -187,9 +208,11 @@ watch(
 
 /** Панель обновляется сама, пока она (и колонка) кому-то видны. */
 const release = notifications.hold()
+const releaseChats = conversations.hold()
 
 onUnmounted(() => {
   release()
+  releaseChats()
   window.removeEventListener('keydown', onKeydown)
 
   if (typeof document !== 'undefined') document.body.style.overflow = savedOverflow
@@ -246,7 +269,10 @@ onUnmounted(() => {
         <!-- Конверт тоже без заливки. -->
         <span class="block h-6 w-6"><SidebarIcon name="mail" /></span>
 
+        <!-- Счётчик — непрочитанные чаты; у всех прочитанных его нет,
+             но сам конверт остаётся: список доступен всегда. -->
         <span
+          v-if="conversations.unreadChats > 0"
           class="absolute -top-1 -right-1 min-w-6 rounded-full border border-primary bg-white px-1.5 py-0.5 text-center text-xs font-semibold leading-none text-primary"
           data-test="mobile-notifications-personal-badge"
         >
@@ -341,16 +367,14 @@ onUnmounted(() => {
 
             <template v-else-if="panelMode === 'personal'">
               <!-- Шапка панели уже говорит «Сообщения»: второй заголовок
-                   внутри был бы дублем. -->
-              <NotificationSection
-                :section-key="PERSONAL_SECTION_KEY"
-                :title="PERSONAL_SECTION_TITLE"
-                :items="notifications.personal"
+                   внутри был бы дублем. Раздел тот же, что в колонке. -->
+              <ConversationSection
+                :rows="conversations.envelope"
                 :open="true"
-                :expanded-id="expandedId"
+                :expanded-id="expandedChatId"
                 :show-header="false"
                 test-prefix="mobile-messages"
-                @expand="expand"
+                @expand="expandChat"
               />
             </template>
           </div>

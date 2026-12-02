@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { onUnmounted, reactive, ref } from 'vue'
 
+import ConversationSection from '@/components/messages/ConversationSection.vue'
 import FilterWatchSection from '@/components/notifications/FilterWatchSection.vue'
 import NotificationSection from '@/components/notifications/NotificationSection.vue'
+import { useConversationsStore } from '@/stores/conversations'
 import { useFilterWatchStore } from '@/stores/filterWatch'
 import { useNotificationsStore } from '@/stores/notifications'
 import {
-  PERSONAL_SECTION_KEY,
-  PERSONAL_SECTION_TITLE,
+  MESSAGES_SECTION_KEY,
   canReadAllSection,
   readSectionOpen,
   tripSectionKey,
@@ -43,8 +44,14 @@ import {
  * версия (`MobileMessages.vue`), и оба компонента всегда в разметке: прячет
  * их CSS по ширине. Стор держит один запрос, один счётчик и одно соединение
  * на двоих.
+ *
+ * **«Сообщения» — раздел «конвертик»** (02.12.2026). Он больше не секция
+ * уведомлений (`direct_chat`-карточек нет): внутри все личные диалоги из
+ * стора переписки, включая прочитанные. Счётчик — непрочитанные чаты;
+ * раскрытие, прочтение и скрытие живут в `ConversationSection`.
  */
 const notifications = useNotificationsStore()
+const conversations = useConversationsStore()
 
 /**
  * Секции «походы по шаблону» (30.11.2026) — свой стор и своя живость.
@@ -58,6 +65,9 @@ const filterWatch = useFilterWatchStore()
 
 /** Раскрытая карточка — одна на всю панель. */
 const expandedId = ref<string | null>(null)
+
+/** Раскрытая строка «Сообщений» — одна на всю колонку. */
+const expandedChatId = ref<string | null>(null)
 
 /**
  * Свёрнутость секций — своя у каждой и переживает перезагрузку.
@@ -98,16 +108,23 @@ function expand(id: string): void {
   expandedId.value = expandedId.value === id ? null : id
 }
 
+/** Выбор чата: раскрывается одна строка, прежняя сворачивается без действий. */
+function expandChat(id: string): void {
+  expandedChatId.value = expandedChatId.value === id ? null : id
+}
+
 /**
  * Живость — у стора: его же держит мобильная панель. `hold()` возвращает
  * отписку; пока жив второй потребитель, панель продолжает обновляться.
  */
 const release = notifications.hold()
 const releaseWatch = filterWatch.hold()
+const releaseChats = conversations.hold()
 
 onUnmounted(() => {
   release()
   releaseWatch()
+  releaseChats()
 })
 </script>
 
@@ -172,18 +189,22 @@ onUnmounted(() => {
           @toggle="toggleSection(section.key)"
         />
 
-        <NotificationSection
-          v-if="notifications.personalCount > 0"
-          :section-key="PERSONAL_SECTION_KEY"
-          :title="PERSONAL_SECTION_TITLE"
-          :items="notifications.personal"
-          :open="isOpen(PERSONAL_SECTION_KEY)"
-          :expanded-id="expandedId"
-          test-prefix="rail"
-          @toggle="toggleSection(PERSONAL_SECTION_KEY)"
-          @expand="expand"
-        />
       </template>
+
+      <!--
+        «Сообщения» — раздел «конвертик» (02.12.2026): все личные диалоги,
+        включая прочитанные. Последним, как и прежняя секция «Сообщения»
+        (решение 26.11.2026). Он не зависит от загрузки уведомлений: если
+        панель уведомлений упала, переписка всё равно должна быть видна.
+      -->
+      <ConversationSection
+        :rows="conversations.envelope"
+        :open="isOpen(MESSAGES_SECTION_KEY)"
+        :expanded-id="expandedChatId"
+        test-prefix="rail"
+        @toggle="toggleSection(MESSAGES_SECTION_KEY)"
+        @expand="expandChat"
+      />
     </div>
   </aside>
 </template>

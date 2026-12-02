@@ -4,6 +4,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import RightRail from '@/components/layout/RightRail.vue'
+import type { Conversation } from '@/types/conversations'
 import type { AppNotification, NotificationSectionDto } from '@/types/notifications'
 import type { Trip, TripFilterValues } from '@/types/trips'
 
@@ -15,6 +16,9 @@ const {
   listTrips,
   listTripFilters,
   getTripFilterState,
+  listConversations,
+  markConversationRead,
+  setConversationHidden,
 } = vi.hoisted(() => ({
   listNotifications: vi.fn(),
   readAllNotifications: vi.fn(),
@@ -23,6 +27,9 @@ const {
   listTrips: vi.fn(),
   listTripFilters: vi.fn(),
   getTripFilterState: vi.fn(),
+  listConversations: vi.fn(),
+  markConversationRead: vi.fn(),
+  setConversationHidden: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -53,7 +60,14 @@ vi.mock('@/api/tripFilters', () => ({
   updateTripFilter: vi.fn(),
   removeTripFilter: vi.fn(),
 }))
-vi.mock('@/api/conversations', () => ({ sendConversationMessage: vi.fn() }))
+vi.mock('@/api/conversations', () => ({
+  getConversation: vi.fn(),
+  listConversations,
+  listConversationMessages: vi.fn(),
+  sendConversationMessage: vi.fn(),
+  markConversationRead,
+  setConversationHidden,
+}))
 vi.mock('@/api/finance', () => ({ confirmTripCompensation: vi.fn() }))
 
 function card(overrides: Partial<AppNotification> = {}): AppNotification {
@@ -78,25 +92,35 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
   }
 }
 
-const personal = card({
-  id: '2',
-  kind: 'direct_chat',
-  title: 'Борис',
-  announce: 'Борис: Собираемся в шесть',
-  body: 'Собираемся в шесть',
-  tripId: null,
-  compensationId: null,
-  unreadCount: 2,
-  preview: [
-    {
+/** Личный чат раздела «Сообщения»: у строки свой счётчик непрочитанных. */
+function directChat(overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: '7',
+    kind: 'direct',
+    tripId: null,
+    title: 'Борис',
+    tripTitle: null,
+    peer: { id: 'peer', displayName: 'Борис', avatarUrl: null },
+    lastMessage: {
       id: '10',
-      body: 'Собираемся в шесть',
       senderId: 'peer',
       senderName: 'Борис',
+      senderAvatarUrl: null,
+      body: 'Собираемся в шесть',
+      isSystem: false,
       createdAt: '2026-11-24T09:00:00.000Z',
+      action: null,
     },
-  ],
-})
+    lastMessagePreview: 'Собираемся в шесть',
+    unreadCount: 2,
+    muted: false,
+    hidden: false,
+    peerLastReadAt: null,
+    othersLastReadAt: null,
+    myLastReadAt: null,
+    ...overrides,
+  }
+}
 
 function section(
   tripId: string,
@@ -198,7 +222,10 @@ beforeEach(() => {
   })
   listTrips.mockResolvedValue({ trips: [], total: 0 })
   readAllNotifications.mockResolvedValue({ closed: 1, left: 1 })
-  answer([section('193', [card()])], [personal])
+  listConversations.mockResolvedValue({ conversations: [directChat()] })
+  markConversationRead.mockResolvedValue(undefined)
+  setConversationHidden.mockResolvedValue(undefined)
+  answer([section('193', [card()])], [])
 })
 
 afterEach(() => {
@@ -210,7 +237,7 @@ describe('RightRail — секции по походам', () => {
   it('рисует секции походов и «Сообщения» последней, без общего заголовка', async () => {
     answer(
       [section('193', [card()]), section('810', [card({ id: '3', tripId: '810' })])],
-      [personal],
+      [],
     )
     const rail = await mountRail()
 
@@ -218,7 +245,7 @@ describe('RightRail — секции по походам', () => {
     expect(sections.map((item) => item.attributes('data-test'))).toEqual([
       'rail-section-trip-193',
       'rail-section-trip-810',
-      'rail-section-personal',
+      'rail-section-messages',
     ])
     // Заголовок секции — «поход {цель}», префикс добавляет клиент.
     expect(rail.get('[data-test="rail-toggle-trip-193"]').text()).toContain(
@@ -226,7 +253,10 @@ describe('RightRail — секции по походам', () => {
     )
     expect(rail.get('[data-test="rail-count-trip-193"]').text()).toBe('1')
     expect(rail.get('[data-test="rail-count-trip-810"]').text()).toBe('1')
-    expect(rail.get('[data-test="rail-toggle-personal"]').text()).toContain('Сообщения')
+    // «Сообщения» — раздел «конвертик»: счётчик непрочитанных чатов.
+    expect(rail.get('[data-test="rail-toggle-messages"]').text()).toContain('Сообщения')
+    expect(rail.get('[data-test="rail-count-messages"]').text()).toBe('1')
+    expect(rail.find('[data-test="rail-chat-7"]').exists()).toBe(true)
     // Общего заголовка и сводного счётчика больше нет.
     expect(rail.find('[data-test="rail-total"]').exists()).toBe(false)
   })
@@ -269,7 +299,7 @@ describe('RightRail — секции по походам', () => {
     ).toEqual([
       'rail-section-trip-193',
       'rail-section-watch-f-1',
-      'rail-section-personal',
+      'rail-section-messages',
     ])
     expect(rail.get('[data-test="rail-toggle-watch-f-1"]').text()).toContain(
       'Следующие выходные',
@@ -305,15 +335,18 @@ describe('RightRail — секции по походам', () => {
     expect(window.localStorage.getItem('ph.notifications.watch.f-1.open')).toBe('0')
   })
 
-  it('секцию без уведомлений не показывает', async () => {    answer([section('193', [card()])], [])
+  it('секцию без уведомлений не показывает, а без чатов — и «Сообщения»', async () => {
+    listConversations.mockResolvedValue({ conversations: [] })
+    answer([section('193', [card()])], [])
 
     const rail = await mountRail()
 
     expect(rail.find('[data-test="rail-section-trip-193"]').exists()).toBe(true)
-    expect(rail.find('[data-test="rail-section-personal"]').exists()).toBe(false)
+    expect(rail.find('[data-test="rail-section-messages"]').exists()).toBe(false)
   })
 
-  it('без уведомлений не рисует ни секций, ни заглушки', async () => {
+  it('без уведомлений и чатов не рисует ни секций, ни заглушки', async () => {
+    listConversations.mockResolvedValue({ conversations: [] })
     answer([], [])
 
     const rail = await mountRail()
@@ -360,9 +393,9 @@ describe('RightRail — секции по походам', () => {
     expect(rail.find('[data-test="rail-card-1"]').exists()).toBe(false)
     expect(rail.get('[data-test="rail-count-trip-193"]').text()).toBe('1')
     // «Сообщения» остались открытыми: секции не зависят друг от друга.
-    expect(rail.find('[data-test="rail-card-2"]').exists()).toBe(true)
+    expect(rail.find('[data-test="rail-chat-7"]').exists()).toBe(true)
     expect(window.localStorage.getItem('ph.notifications.trip.193.open')).toBe('0')
-    expect(window.localStorage.getItem('ph.notifications.section.personal.open')).toBeNull()
+    expect(window.localStorage.getItem('ph.notifications.section.messages.open')).toBeNull()
 
     await rail.get('[data-test="rail-toggle-trip-193"]').trigger('click')
     expect(rail.find('[data-test="rail-card-1"]').exists()).toBe(true)
@@ -375,7 +408,36 @@ describe('RightRail — секции по походам', () => {
     const rail = await mountRail()
 
     expect(rail.find('[data-test="rail-card-1"]').exists()).toBe(false)
-    expect(rail.find('[data-test="rail-card-2"]').exists()).toBe(true)
+    expect(rail.find('[data-test="rail-chat-7"]').exists()).toBe(true)
+  })
+
+  /**
+   * «Сообщения» — раздел, а не карточки уведомлений (02.12.2026):
+   * все p2p, включая прочитанные; счётчик — непрочитанные чаты.
+   */
+  it('«Сообщения» показывает прочитанный чат, скрывает свёрнутое и считает чаты', async () => {
+    listConversations.mockResolvedValue({
+      conversations: [
+        directChat({ id: '1', unreadCount: 4 }),
+        directChat({ id: '2', title: 'Анна', unreadCount: 0 }),
+        directChat({ id: '3', title: 'Михаил', unreadCount: 0, hidden: true }),
+      ],
+    })
+
+    const rail = await mountRail()
+
+    // Оба видимых чата на месте, скрытый прочитанный — нет.
+    expect(rail.find('[data-test="rail-chat-1"]').exists()).toBe(true)
+    expect(rail.find('[data-test="rail-chat-2"]').exists()).toBe(true)
+    expect(rail.find('[data-test="rail-chat-3"]').exists()).toBe(false)
+    // Счётчик секции — один непрочитанный чат, у строки — четыре сообщения.
+    expect(rail.get('[data-test="rail-count-messages"]').text()).toBe('1')
+    expect(rail.get('[data-test="rail-chat-unread-1"]').text()).toBe('4')
+
+    await rail.get('[data-test="rail-toggle-messages"]').trigger('click')
+
+    expect(rail.find('[data-test="rail-chat-1"]').exists()).toBe(false)
+    expect(window.localStorage.getItem('ph.notifications.section.messages.open')).toBe('0')
   })
 
   /**

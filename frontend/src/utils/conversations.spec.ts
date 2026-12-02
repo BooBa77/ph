@@ -4,14 +4,17 @@ import type { Conversation } from '@/types/conversations'
 import {
   amountOf,
   byImportance,
+  canHideConversation,
   conversationHeading,
   conversationSubtitle,
   conversationTime,
+  envelopeConversations,
   firstUnreadIndex,
   hasPendingAction,
   hasRowAction,
   isPaymentRequest,
   mutedConversations,
+  unreadChatsOf,
   unreadTotalOf,
   visibleConversations,
 } from '@/utils/conversations'
@@ -91,6 +94,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     lastMessage: message('10', 'Привет'),
     unreadCount: 1,
     muted: false,
+    hidden: false,
     peerLastReadAt: null,
     othersLastReadAt: null,
     myLastReadAt: null,
@@ -308,6 +312,80 @@ describe('utils/conversations', () => {
 
       expect(firstUnreadIndex(list, '2026-11-23T09:30:00.000Z', 'me')).toBeNull()
       expect(firstUnreadIndex([], '2026-11-23T09:30:00.000Z', 'me')).toBeNull()
+    })
+  })
+
+  /**
+   * Раздел «Сообщения» правой колонки (02.12.2026).
+   *
+   * Заказчик: внутри все p2p-диалоги, включая прочитанные; скрытый
+   * возвращается новым сообщением и снова прячется после прочтения;
+   * счётчик раздела — непрочитанные чаты, у строки — сообщения.
+   */
+  describe('envelopeConversations', () => {
+    it('берёт только личные чаты и показывает прочитанные', () => {
+      const read = conversation({ id: '1', unreadCount: 0 })
+      const trip = conversation({
+        id: '2',
+        kind: 'trip_members',
+        tripId: '1674',
+        unreadCount: 0,
+      })
+
+      expect(envelopeConversations([read, trip]).map((row) => row.id)).toEqual(['1'])
+    })
+
+    it('непрочитанные наверху, внутри — по времени последнего сообщения', () => {
+      const oldUnread = conversation({
+        id: '1',
+        unreadCount: 1,
+        lastMessage: message('10', 'старое', '2026-11-23T08:00:00.000Z'),
+      })
+      const readFresh = conversation({
+        id: '2',
+        unreadCount: 0,
+        lastMessage: message('20', 'свежее', '2026-11-23T12:00:00.000Z'),
+      })
+      const newUnread = conversation({
+        id: '3',
+        unreadCount: 2,
+        lastMessage: message('30', 'новое', '2026-11-23T10:00:00.000Z'),
+      })
+
+      expect(
+        envelopeConversations([readFresh, oldUnread, newUnread]).map((row) => row.id),
+      ).toEqual(['3', '1', '2'])
+    })
+
+    it('скрытый прочитанный не показывается, скрытый непрочитанный — показывается', () => {
+      const hiddenRead = conversation({ id: '1', hidden: true, unreadCount: 0 })
+      const hiddenUnread = conversation({ id: '2', hidden: true, unreadCount: 3 })
+      const visible = conversation({ id: '3', hidden: false, unreadCount: 0 })
+
+      expect(
+        envelopeConversations([hiddenRead, hiddenUnread, visible]).map((row) => row.id),
+      ).toEqual(['2', '3'])
+    })
+
+    it('счётчик раздела — непрочитанные чаты, а не сообщения', () => {
+      const rows = [
+        conversation({ id: '1', unreadCount: 5 }),
+        conversation({ id: '2', unreadCount: 1 }),
+        conversation({ id: '3', unreadCount: 0 }),
+        conversation({ id: '4', kind: 'trip_guest', tripId: '1674', unreadCount: 9 }),
+      ]
+
+      expect(unreadChatsOf(rows)).toBe(2)
+    })
+
+    it('скрыть можно только прочитанный личный чат', () => {
+      expect(canHideConversation(conversation({ unreadCount: 0 }))).toBe(true)
+      expect(canHideConversation(conversation({ unreadCount: 1 }))).toBe(false)
+      expect(
+        canHideConversation(
+          conversation({ kind: 'trip_members', tripId: '1674', unreadCount: 0 }),
+        ),
+      ).toBe(false)
     })
   })
 })

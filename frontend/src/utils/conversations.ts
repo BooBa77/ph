@@ -104,6 +104,60 @@ export function unreadTotalOf(rows: Conversation[]): number {
   return rows.reduce((sum, row) => sum + (row.muted ? 0 : row.unreadCount), 0)
 }
 
+/**
+ * Раздел «Сообщения» правой колонки (02.12.2026): все p2p, кроме скрытых.
+ *
+ * **Почему не `visibleConversations`.** Прежняя лента прятала заглушенные
+ * диалоги и знала только про деньги; новый раздел показывает все личные
+ * чаты, включая прочитанные, а скрытие — отдельная отметка `hidden`.
+ *
+ * Скрытый чат возвращается сам, когда в нём есть непрочитанное: иначе
+ * новое сообщение можно было бы не заметить. После прочтения `unreadCount`
+ * становится нулём, и строка снова исчезает — это правило заказчика,
+ * а не побочный эффект.
+ *
+ * Порядок: сначала непрочитанные чаты, внутри — как раньше (деньги
+ * к действию выше), затем прочитанные по времени последнего сообщения.
+ * «Новое сообщение поднимает чат наверх» — это и есть первая группа.
+ */
+export function envelopeConversations(rows: Conversation[]): Conversation[] {
+  return rows
+    .filter((row) => isDirectConversation(row))
+    .filter((row) => !row.hidden || row.unreadCount > 0)
+    .sort((left, right) => {
+      const leftUnread = left.unreadCount > 0 ? 1 : 0
+      const rightUnread = right.unreadCount > 0 ? 1 : 0
+
+      if (leftUnread !== rightUnread) return rightUnread - leftUnread
+
+      return byImportance(left, right)
+    })
+}
+
+/**
+ * Счётчик раздела — **непрочитанные чаты**, а не сообщения (02.12.2026).
+ *
+ * «Три чата с новыми сообщениями» человеку понятнее, чем «семнадцать
+ * сообщений»: у строки своё число, и складывать его со счётчиком секции
+ * значило бы показывать два разных числа об одном и том же.
+ */
+export function unreadChatsOf(rows: Conversation[]): number {
+  return rows.filter(
+    (row) => isDirectConversation(row) && row.unreadCount > 0,
+  ).length
+}
+
+/**
+ * Можно ли скрыть строку крестиком: только прочитанный личный чат.
+ *
+ * Скрыть непрочитанное значило бы спрятать уведомление, а заказчик требует
+ * уведомлять по всем личным сообщениям. Скрытый чат с непрочитанным всё
+ * равно показался бы — крестик у него был бы обманом.
+ */
+export function canHideConversation(row: Conversation): boolean {
+  return isDirectConversation(row) && row.unreadCount === 0
+}
+
 /** Заголовок строки: у денег — сумма, у остальных — имя или название чата. */
 export function conversationHeading(row: Conversation): string {
   const amount = amountOf(row)

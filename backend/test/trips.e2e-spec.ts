@@ -2073,6 +2073,101 @@ describe('Походы (e2e)', () => {
     });
 
     /**
+     * Скрытие личного чата из раздела «Сообщения» (02.12.2026).
+     *
+     * Отметка `hidden_at` — отдельная от `muted_at`: заглушить уведомления
+     * и убрать строку из списка разные вещи. Скрытие не меняет ни
+     * непрочитанное, ни метку прочтения; возврат — тем же адресом.
+     */
+    it('скрытие личного чата ставит и снимает отметку, не трогая непрочитанное', async () => {
+      const own = await request(app.getHttpServer())
+        .post('/api/conversations/direct')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ userId: strangerId })
+        .expect(200);
+
+      const conversationId = own.body.id as string;
+
+      /** Строка диалога глазами владельца: скрыт ли и сколько непрочитано. */
+      const row = async (): Promise<{ hidden: boolean; unreadCount: number } | null> => {
+        const response = await request(app.getHttpServer())
+          .get('/api/conversations')
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(200);
+
+        return (
+          (
+            response.body.conversations as Array<{
+              id: string;
+              hidden: boolean;
+              unreadCount: number;
+            }>
+          ).find((item) => item.id === conversationId) ?? null
+        );
+      };
+
+      const before = await row();
+      expect(before?.hidden).toBe(false);
+      const beforeUnread = before?.unreadCount ?? 0;
+
+      try {
+        await request(app.getHttpServer())
+          .post(`/api/conversations/${conversationId}/hide`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(204);
+
+        const hidden = await row();
+        expect(hidden?.hidden).toBe(true);
+        // Скрытие — не прочтение: счётчик не обнулился.
+        expect(hidden?.unreadCount).toBe(beforeUnread);
+
+        await request(app.getHttpServer())
+          .delete(`/api/conversations/${conversationId}/hide`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(204);
+
+        expect((await row())?.hidden).toBe(false);
+      } finally {
+        await request(app.getHttpServer())
+          .delete(`/api/conversations/${conversationId}/hide`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(204);
+      }
+    }, 15000);
+
+    it('скрывать чужие и походные чаты нельзя', async () => {
+      const own = await request(app.getHttpServer())
+        .post('/api/conversations/direct')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ userId: strangerId })
+        .expect(200);
+
+      // Чужой личный диалог — 403, как и чтение.
+      await request(app.getHttpServer())
+        .post(`/api/conversations/${own.body.id}/hide`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(403);
+
+      // Чат похода скрывать нечем: списком управляют вкладки похода.
+      const trip = await createTrip({ announcement: 'Скрытие e2e' });
+      const chats = await request(app.getHttpServer())
+        .get(`/api/trips/${trip.body.id}/chats`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const memberChat = (
+        chats.body.chats as Array<{ id: string; kind: string }>
+      ).find((item) => item.kind === 'trip_members');
+
+      expect(memberChat).toBeTruthy();
+
+      await request(app.getHttpServer())
+        .post(`/api/conversations/${memberChat?.id}/hide`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+    }, 15000);
+
+    /**
      * «Прочитал — зафиксировано» (02.12.2026).
      *
      * Правило заказчика: править и удалять можно только непрочитанное;

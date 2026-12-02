@@ -136,6 +136,22 @@ export class ConversationDto {
   muted: boolean;
 
   /**
+   * Скрыт ли личный диалог из раздела «Сообщения» (02.12.2026).
+   *
+   * Скрытие — не заглушение: чат по-прежнему приносит уведомления и
+   * возвращается в список сам, когда в нём появляется непрочитанное.
+   * После прочтения прячется снова. У чатов похода флаг всегда `false`:
+   * их списком управляют вкладки похода, а не этот раздел.
+   */
+  @ApiProperty({
+    description:
+      'Личный диалог скрыт из раздела «Сообщения». ' +
+      'Новое непрочитанное возвращает его в список',
+    example: false,
+  })
+  hidden: boolean;
+
+  /**
    * Когда собеседник последний раз читал личный диалог.
    *
    * Отметка «прочитано» ставится не на каждое сообщение: хранится одна
@@ -216,6 +232,8 @@ export class ConversationDto {
       tripTitle?: string | null;
       /** Заглушены ли уведомления у этого человека. */
       muted?: boolean;
+      /** Скрыт ли личный диалог из раздела «Сообщения» (02.12.2026). */
+      hidden?: boolean;
       /** Когда собеседник последний раз читал диалог. */
       peerLastReadAt?: Date | null;
       /** Когда диалог читал кто-то, кроме смотрящего (02.12.2026). */
@@ -240,6 +258,7 @@ export class ConversationDto {
       unreadCount: options.unreadCount,
       tripTitle: options.tripTitle ?? null,
       muted: options.muted === true,
+      hidden: options.hidden === true,
       peerLastReadAt: options.peerLastReadAt?.toISOString() ?? null,
       othersLastReadAt: options.othersLastReadAt?.toISOString() ?? null,
       myLastReadAt: options.myLastReadAt?.toISOString() ?? null,

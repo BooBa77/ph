@@ -6,6 +6,7 @@ import { setConversationMuted } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import ConversationThread from '@/components/messages/ConversationThread.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { useConversationsStore } from '@/stores/conversations'
 import type { Conversation } from '@/types/conversations'
 import { tripTabOf } from '@/utils/chatTabs'
 
@@ -40,6 +41,15 @@ const router = useRouter()
 const conversation = ref<Conversation | null>(null)
 const isMuting = ref(false)
 const muteError = ref<string | null>(null)
+const isHiding = ref(false)
+const hideError = ref<string | null>(null)
+
+/**
+ * Скрытие личного чата идёт через стор переписки: отметка одна на крестик
+ * в разделе «Сообщения» и на флаг здесь, а строка колонки должна исчезнуть
+ * сразу, не дожидаясь минутного опроса.
+ */
+const feed = useConversationsStore()
 
 /** id диалога из адреса; компонент сам следит за его сменой. */
 const conversationId = computed(() => {
@@ -92,6 +102,37 @@ async function toggleMuted(): Promise<void> {
   }
 }
 
+/**
+ * «Показывать чат в разделе» (02.12.2026).
+ *
+ * Флаг ставит ту же отметку `hidden_at`, что крестик у строки в колонке:
+ * снятый флаг — чат исчезнет из «Сообщений», пока в нём не появится новое
+ * непрочитанное. Состояние меняем после ответа сервера: галочка — настройка,
+ * и показать её снятой, не сохранив, значит соврать.
+ */
+async function toggleShown(): Promise<void> {
+  const row = conversation.value
+
+  if (!row || isHiding.value) return
+
+  const nextHidden = !row.hidden
+
+  isHiding.value = true
+  hideError.value = null
+
+  try {
+    await feed.setHidden(row.id, nextHidden)
+    conversation.value = { ...row, hidden: nextHidden }
+  } catch (problem) {
+    hideError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось изменить показ чата в разделе'
+  } finally {
+    isHiding.value = false
+  }
+}
+
 function back(): void {
   router.back()
 }
@@ -136,8 +177,29 @@ function back(): void {
         </RouterLink>
       </div>
 
+      <!--
+        Личный чат (02.12.2026): не «уведомлять», а «показывать в разделе».
+        Флаг ставит ту же отметку, что крестик в правой колонке; скрытый чат
+        вернётся сам, когда придёт новое сообщение, и снова спрячется после
+        прочтения. У групповых чатов похода остаётся заглушение уведомлений.
+      -->
       <label
-        v-if="conversation.kind !== 'direct'"
+        v-if="conversation.kind === 'direct'"
+        class="ml-auto flex cursor-pointer items-center gap-2 text-xs text-muted"
+      >
+        <input
+          type="checkbox"
+          class="h-4 w-4 cursor-pointer accent-primary"
+          :checked="!conversation.hidden"
+          :disabled="isHiding"
+          data-test="message-shown"
+          @change="toggleShown"
+        />
+        Показывать чат в разделе
+      </label>
+
+      <label
+        v-else
         class="ml-auto flex cursor-pointer items-center gap-2 text-xs text-muted"
       >
         <input
@@ -154,6 +216,10 @@ function back(): void {
 
     <p v-if="muteError" class="text-xs text-muted" data-test="message-mute-error">
       {{ muteError }}
+    </p>
+
+    <p v-if="hideError" class="text-xs text-muted" data-test="message-hide-error">
+      {{ hideError }}
     </p>
 
     <ConversationThread

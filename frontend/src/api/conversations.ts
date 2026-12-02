@@ -125,3 +125,20 @@ export function setConversationMuted(
     method: muted ? 'POST' : 'DELETE',
   })
 }
+
+/**
+ * Скрыть личный чат из раздела «Сообщения» или вернуть его (02.12.2026).
+ *
+ * Два метода на один адрес, как у заглушения: `POST` — скрыть, `DELETE` —
+ * вернуть. Отметка одна на оба входа — крестик в списке и флаг «Показывать
+ * чат в разделе» в свойствах переписки. Скрытый чат с непрочитанным
+ * остаётся видимым, после прочтения прячется снова.
+ */
+export function setConversationHidden(
+  conversationId: string,
+  hidden: boolean,
+): Promise<void> {
+  return apiFetch<void>(`/conversations/${conversationId}/hide`, {
+    method: hidden ? 'POST' : 'DELETE',
+  })
+}

@@ -251,6 +251,52 @@ export class ConversationsService {
     });
   }
 
+  /**
+   * Скрыть личный чат из раздела «Сообщения» или вернуть его (02.12.2026).
+   *
+   * Отметка живёт в строке состава, рядом с `last_read_at` и `muted_at`, но
+   * значит другое: «не показывай строку, пока не придёт новое сообщение».
+   * Поэтому `hidden_at` не трогает ни прочтение, ни уведомления: скрытый
+   * чат с непрочитанным всё равно показывается, а после прочтения снова
+   * прячется — это правило клиента, а сервер хранит только саму отметку.
+   *
+   * Скрывать можно только личный диалог: список правой колонки — про p2p,
+   * у чатов похода местом в интерфейсе управляют вкладки похода.
+   */
+  async setHidden(
+    userId: string,
+    conversationId: number,
+    hidden: boolean,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const conversation = await this.accessible(
+        manager,
+        userId,
+        conversationId,
+      );
+
+      if (conversation.kind !== 'direct') {
+        throw new BadRequestException('Скрывать можно только личный чат');
+      }
+
+      const existing = await manager.findOne(ConversationMember, {
+        where: { conversationId: conversation.id, userId },
+      });
+
+      if (existing) {
+        existing.hiddenAt = hidden ? new Date() : null;
+        await manager.save(existing);
+        return;
+      }
+
+      await manager.insert(ConversationMember, {
+        conversationId: conversation.id,
+        userId,
+        hiddenAt: hidden ? new Date() : null,
+      });
+    });
+  }
+
   /** Отметить диалог прочитанным: `last_read_at = now`. */
   async markRead(userId: string, conversationId: number): Promise<void> {
     const recipients = await this.dataSource.transaction(async (manager) => {
@@ -968,6 +1014,7 @@ export class ConversationsService {
         ? (context.tripTitles.get(conversation.tripId) ?? null)
         : null,
       muted: Boolean(context.member?.mutedAt),
+      hidden: Boolean(context.member?.hiddenAt),
       peerLastReadAt,
       othersLastReadAt,
       myLastReadAt: since,

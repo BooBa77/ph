@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   markConversationRead: vi.fn(),
   sendConversationMessage: vi.fn(),
   setConversationMuted: vi.fn(),
+  setConversationHidden: vi.fn(),
   respondToAction: vi.fn(),
   respondAction: vi.fn(),
   editConversationMessage: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock('@/api/conversations', () => ({
   markConversationRead: mocks.markConversationRead,
   sendConversationMessage: mocks.sendConversationMessage,
   setConversationMuted: mocks.setConversationMuted,
+  setConversationHidden: mocks.setConversationHidden,
   openDirectConversation: vi.fn(),
   editConversationMessage: mocks.editConversationMessage,
   deleteConversationMessage: mocks.deleteConversationMessage,
@@ -70,6 +72,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     lastMessage: null,
     unreadCount: 0,
     muted: false,
+    hidden: false,
     peerLastReadAt: null,
     othersLastReadAt: null,
     myLastReadAt: null,
@@ -158,6 +161,7 @@ describe('MessageView', () => {
       message({ id: '9', senderId: 'me', senderName: 'Я', body: 'Буду к восьми' }),
     )
     mocks.setConversationMuted.mockResolvedValue(undefined)
+    mocks.setConversationHidden.mockResolvedValue(undefined)
     mocks.respondToAction.mockResolvedValue(action({ state: 'confirmed' }))
     mocks.respondAction.mockResolvedValue(action({ state: 'confirmed' }))
     mocks.editConversationMessage.mockResolvedValue(
@@ -353,10 +357,29 @@ describe('MessageView', () => {
     ).toBe('')
   })
 
-  it('у личного диалога галочки «Уведомлять» нет', async () => {
+  it('у личного диалога вместо «Уведомлять» — «Показывать чат в разделе»', async () => {
     const { wrapper } = await openScreen()
 
     expect(wrapper.find('[data-test="message-mute"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-shown"]').exists()).toBe(true)
+  })
+
+  /**
+   * Флаг в свойствах переписки ставит ту же отметку, что крестик в колонке
+   * (02.12.2026). Сняли — чат скрыт из раздела до нового сообщения.
+   */
+  it('флаг «Показывать чат в разделе» скрывает и возвращает чат', async () => {
+    const { wrapper } = await openScreen()
+
+    await wrapper.find('[data-test="message-shown"]').setValue(false)
+    await flushPromises()
+
+    expect(mocks.setConversationHidden).toHaveBeenCalledWith('7', true)
+
+    await wrapper.find('[data-test="message-shown"]').setValue(true)
+    await flushPromises()
+
+    expect(mocks.setConversationHidden).toHaveBeenLastCalledWith('7', false)
   })
 
   it('галочка «Уведомлять» у группового чата глушит уведомления', async () => {

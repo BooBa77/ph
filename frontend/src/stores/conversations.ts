@@ -3,14 +3,25 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { getConversation, listConversations, markConversationRead } from '@/api/conversations'
+import {
+  getConversation,
+  listConversations,
+  markConversationRead,
+  setConversationHidden,
+} from '@/api/conversations'
 import { subscribeConversationEvents } from '@/api/events'
 import type { ConversationEvent } from '@/api/events'
 import { ApiError } from '@/api/errors'
 import { useAuthStore } from '@/stores/auth'
 import type { Conversation } from '@/types/conversations'
 import type { TripMessage } from '@/types/trips'
-import { mutedConversations, unreadTotalOf, visibleConversations } from '@/utils/conversations'
+import {
+  envelopeConversations,
+  mutedConversations,
+  unreadChatsOf,
+  unreadTotalOf,
+  visibleConversations,
+} from '@/utils/conversations'
 
 /** Как часто обновлять ленту, пока вкладка открыта. */
 const REFRESH_MS = 60_000
@@ -64,6 +75,18 @@ export const useConversationsStore = defineStore('conversations', () => {
   /** Счётчик непрочитанного без заглушенных. */
   const unreadTotal = computed(() => unreadTotalOf(rows.value))
 
+  /**
+   * Раздел «Сообщения» правой колонки (02.12.2026): все p2p.
+   *
+   * Включая прочитанные; скрытые возвращаются, когда в них есть
+   * непрочитанное. Строка и есть уведомление — отдельных карточек-дублей
+   * в колонке больше нет.
+   */
+  const envelope = computed(() => envelopeConversations(rows.value))
+
+  /** Счётчик раздела — непрочитанные чаты, а не сообщения. */
+  const unreadChats = computed(() => unreadChatsOf(rows.value))
+
   async function refresh(): Promise<void> {
     try {
       const data = await listConversations()
@@ -94,6 +117,22 @@ export const useConversationsStore = defineStore('conversations', () => {
     } catch {
       // См. комментарий выше.
     }
+  }
+
+  /**
+   * Скрыть личный чат из раздела или вернуть его (02.12.2026).
+   *
+   * Сервер first, строка after: если запрос не прошёл, крестик и флаг
+   * не должны врать «скрыто». Строки в ленте может не быть (экран
+   * `/messages/:id` открыт по прямой ссылке, колонка ещё не загрузилась) —
+   * тогда просто ничего не правим, следующий `refresh` догонит.
+   */
+  async function setHidden(conversationId: string, hidden: boolean): Promise<void> {
+    await setConversationHidden(conversationId, hidden)
+
+    const row = rows.value.find((item) => item.id === conversationId)
+
+    if (row) row.hidden = hidden
   }
 
   /**
@@ -329,8 +368,11 @@ export const useConversationsStore = defineStore('conversations', () => {
     visible,
     muted,
     unreadTotal,
+    envelope,
+    unreadChats,
     refresh,
     markRead,
+    setHidden,
     rememberMessage,
     clearUnread,
     applyEvent,

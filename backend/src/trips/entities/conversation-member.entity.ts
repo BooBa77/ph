@@ -62,6 +62,18 @@ export class ConversationMember {
   @Column({ name: 'muted_at', type: 'timestamptz', nullable: true })
   mutedAt: Date | null;
 
+  /**
+   * Когда человек скрыл личный чат из раздела «Сообщения» (02.12.2026).
+   *
+   * Отдельная колонка, а не `muted_at`: заглушить уведомления и убрать
+   * строку из списка — разные вещи. `muted_at` значит «не напоминай»,
+   * `hidden_at` — «не показывай строку, пока не придёт новое сообщение».
+   * Скрытый чат возвращается сам, как только в нём появляется непрочитанное,
+   * и снова прячется после прочтения. `NULL` — чат виден в разделе.
+   */
+  @Column({ name: 'hidden_at', type: 'timestamptz', nullable: true })
+  hiddenAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

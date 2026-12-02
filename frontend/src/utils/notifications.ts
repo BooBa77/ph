@@ -245,6 +245,15 @@ export function openAlmanacSection(tripId: string): void {
  */
 export const PERSONAL_SECTION_KEY = 'personal'
 
+/**
+ * Ключ раздела «Сообщения» правой колонки (02.12.2026).
+ *
+ * Это новый «конвертик» со всеми p2p-диалогами. Отдельный ключ от прежнего
+ * `personal`: старая запись значила «свёрнуты карточки личных уведомлений»,
+ * а теперь в разделе другой список, и наследовать её свёрнутость нельзя.
+ */
+export const MESSAGES_SECTION_KEY = 'messages'
+
 /** Ключ секции похода: `trip-<id>`. */
 export function tripSectionKey(tripId: string): string {
   return `trip-${tripId}`
@@ -259,6 +268,10 @@ export function watchSectionKey(filterId: string | null): string {
 }
 
 function sectionStorageKey(sectionKey: string): string {
+  if (sectionKey === MESSAGES_SECTION_KEY) {
+    return 'ph.notifications.section.messages.open'
+  }
+
   if (sectionKey === PERSONAL_SECTION_KEY) {
     return 'ph.notifications.section.personal.open'
   }

@@ -247,4 +247,34 @@ export class ConversationsController {
   ): Promise<void> {
     return this.conversationsService.setMuted(authUser.id, id, false);
   }
+
+  /**
+   * Скрыть личный чат из раздела «Сообщения» (02.12.2026).
+   *
+   * Крестик у прочитанной строки и флаг «Показывать чат в разделе»
+   * в свойствах переписки ставят одну и ту же отметку. Скрытие не глушит
+   * уведомления: новое непрочитанное возвращает чат в список, а после
+   * прочтения он снова прячется. `muted_at` для этого не переиспользуется —
+   * у него другое значение.
+   */
+  @Post(':id/hide')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Скрыть личный чат из раздела «Сообщения»' })
+  async hide(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.conversationsService.setHidden(authUser.id, id, true);
+  }
+
+  /** Вернуть личный чат в раздел «Сообщения». */
+  @Delete(':id/hide')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Вернуть личный чат в раздел «Сообщения»' })
+  async unhide(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.conversationsService.setHidden(authUser.id, id, false);
+  }
 }
