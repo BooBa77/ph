@@ -113,25 +113,28 @@ async function startEdit(message: TripMessage): Promise<void> {
   deletingId.value = null
   error.value = null
 
-  // Форма чата скрыта, пока идёт правка; редактор правки подводим к
-  // видимой части списка, чтобы текст не оказался за краем.
+  // Форма чата скрыта, пока идёт правка. Если правится последнее
+  // сообщение — прокручиваем список до конца: под редактором остаётся
+  // запас (paddingBottom в разметке). Для старого сообщения подводим
+  // редактор к видимой части, не уводя список в самый низ.
   await nextTick()
-  const form = listEl.value?.querySelector<HTMLElement>(
-    '[data-test="chat-edit-form"]',
-  )
-
-  if (form && typeof form.scrollIntoView === 'function') {
-    form.scrollIntoView({ block: 'nearest' })
-  }
-
-  // Ещё чуть ниже: под редактором остаются «Сохранить/Отмена»; считаем
-  // по видимой области, чтобы запас был на любой высоте окна.
   const list = listEl.value
-  if (form && list && typeof form.getBoundingClientRect === 'function') {
-    const bottomLimit = window.innerHeight - 24
-    const overflow = form.getBoundingClientRect().bottom - bottomLimit
+  const form = list?.querySelector<HTMLElement>('[data-test="chat-edit-form"]')
 
-    if (overflow > 0) list.scrollTop += overflow + 24
+  if (form && list) {
+    const item = form.closest('li')
+    const isLast = item !== null && item.nextElementSibling === null
+
+    if (isLast) {
+      list.scrollTop = list.scrollHeight
+    } else if (typeof form.scrollIntoView === 'function') {
+      form.scrollIntoView({ block: 'nearest' })
+
+      const limit = list.getBoundingClientRect().bottom - 24
+      const overflow = form.getBoundingClientRect().bottom - limit
+
+      if (overflow > 0) list.scrollTop += overflow
+    }
   }
 }
 
@@ -539,6 +542,7 @@ async function toggleMuted(): Promise<void> {
       v-else
       ref="listEl"
       class="flex max-h-80 flex-col gap-2 overflow-y-auto"
+      :style="editingId !== null ? { paddingBottom: '5rem' } : undefined"
       data-test="chat-messages"
     >
       <li v-for="message in displayMessages" :key="message.id" :data-test="`chat-message-${message.id}`">

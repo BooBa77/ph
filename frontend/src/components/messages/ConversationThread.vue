@@ -284,26 +284,32 @@ async function startEdit(message: TripMessage): Promise<void> {
   error.value = null
 
   // Редактор правки выше поля ввода: после скрытия формы чата он может
-  // оказаться за краем — подводим его к видимой части списка.
+  // оказаться за краем. Если правится последнее сообщение — прокручиваем
+  // список до конца: под формой остаётся запас (paddingBottom в разметке),
+  // и «Отмена/Сохранить» не упираются в край. Для старого сообщения
+  // подводим форму к видимой части, не уводя список в самый низ.
   await nextTick()
-  const form = listEl.value?.querySelector<HTMLElement>(
+  const list = listEl.value
+  const form = list?.querySelector<HTMLElement>(
     '[data-test="message-edit-form"]',
   )
 
-  if (form && typeof form.scrollIntoView === 'function') {
-    form.scrollIntoView({ block: 'nearest' })
-  }
+  if (form && list) {
+    const item = form.closest('li')
+    const isLast = item !== null && item.nextElementSibling === null
 
-  // Ещё чуть ниже: под формой правки остаются «Сохранить/Отмена», и без
-  // запаса нижняя строка упирается в край списка или уходит за экран
-  // (замечание 02.12.2026). Считаем по видимой области, а не «+24 px»:
-  // иначе на разной высоте окна запас то есть, то нет.
-  const list = listEl.value
-  if (form && list && typeof form.getBoundingClientRect === 'function') {
-    const bottomLimit = window.innerHeight - 24
-    const overflow = form.getBoundingClientRect().bottom - bottomLimit
+    if (isLast) {
+      list.scrollTop = list.scrollHeight
+    } else if (typeof form.scrollIntoView === 'function') {
+      form.scrollIntoView({ block: 'nearest' })
 
-    if (overflow > 0) list.scrollTop += overflow + 24
+      // Запас по нижней границе списка, а не окна: список может
+      // заканчиваться выше viewport, и тогда `innerHeight` ничего не ловит.
+      const limit = list.getBoundingClientRect().bottom - 24
+      const overflow = form.getBoundingClientRect().bottom - limit
+
+      if (overflow > 0) list.scrollTop += overflow
+    }
   }
 }
 
@@ -1174,6 +1180,7 @@ watch(
           'flex flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-surface p-3',
           listClass,
         ]"
+        :style="editingId !== null ? { paddingBottom: '5rem' } : undefined"
         data-test="message-list"
         @scroll.passive="onScroll"
         @click="onMessageClick"
