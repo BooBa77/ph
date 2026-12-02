@@ -27,6 +27,7 @@ import { Message } from './entities/message.entity';
 import { Trip } from './entities/trip.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import { ConversationEventsService } from './conversation-events.service';
+import { MentionPreview } from './mention-preview';
 import { NotificationsService } from './notifications.service';
 import { tripNameOf } from './trip-name';
 import { User } from '../users/entities/user.entity';
@@ -115,6 +116,15 @@ export class ConversationsService {
     // похода не говорит, куда идти.
     const tripTitles = await this.tripTitlesOf(manager, unique);
 
+    /**
+     * Подписи упоминаний — один кеш на весь ответ (02.12.2026).
+     *
+     * В `lastMessage.body` лежит токен `[[object:716]]`, а строка ленты
+     * должна показать «Витязь». Кеш общий на список: одно и то же
+     * упоминание в разных диалогах спрашивается у базы один раз.
+     */
+    const mentions = new MentionPreview();
+
     const dtos: ConversationDto[] = [];
 
     for (const conversation of unique) {
@@ -127,6 +137,7 @@ export class ConversationsService {
             ) ?? null,
           participation,
           tripTitles,
+          mentions,
         }),
       );
     }
@@ -179,6 +190,7 @@ export class ConversationsService {
       member,
       participation,
       tripTitles,
+      mentions: new MentionPreview(),
     });
   }
 
@@ -866,6 +878,11 @@ export class ConversationsService {
       /** Участие человека в походах: нужно для отсчёта непрочитанного. */
       participation: TripParticipant[];
       tripTitles: Map<string, string>;
+      /**
+       * Подписи упоминаний для превью (02.12.2026). Кеш на ответ: список
+       * диалогов не должен спрашивать одно и то же имя на каждую строку.
+       */
+      mentions: MentionPreview;
     },
   ): Promise<ConversationDto> {
     const lastMessage = await manager.findOne(Message, {
@@ -929,6 +946,19 @@ export class ConversationsService {
         ? peerLastReadAt
         : await this.lastReadByOthers(manager, conversation.id, context.viewerId);
 
+    /**
+     * Токены в последнем сообщении — именами для строки ленты (02.12.2026).
+     *
+     * `lastMessage.body` не подменяем: это настоящая реплика, и кадр
+     * `message` приносит её в открытую переписку, где `ConversationThread`
+     * сам рисует по токену имя и ссылку. Иначе только что пришедшее
+     * сообщение потеряло бы ссылку на объект и человека. Превью — отдельным
+     * полем `lastMessagePreview`.
+     */
+    if (lastMessage !== null) {
+      await context.mentions.resolve(manager, [lastMessage.body]);
+    }
+
     const dto = ConversationDto.from(conversation, {
       peer,
       lastMessage,
@@ -941,6 +971,10 @@ export class ConversationsService {
       peerLastReadAt,
       othersLastReadAt,
       myLastReadAt: since,
+      lastMessagePreview:
+        lastMessage !== null
+          ? context.mentions.render(lastMessage.body)
+          : null,
     });
 
     /**

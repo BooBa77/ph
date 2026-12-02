@@ -152,6 +152,15 @@ describe('utils/conversations', () => {
     expect(conversationSubtitle(conversation())).toBe('Привет')
   })
 
+  it('берёт превью с именами, а не сырой токен из сообщения', () => {
+    const mentioned = conversation({
+      lastMessage: message('31', 'Идём на [[object:716]]'),
+      lastMessagePreview: 'Идём на Витязь',
+    })
+
+    expect(conversationSubtitle(mentioned)).toBe('Идём на Витязь')
+  })
+
   it('показывает время только у сегодняшних, у старых — дату', () => {
     const today = new Date()
     today.setHours(14, 5, 0, 0)

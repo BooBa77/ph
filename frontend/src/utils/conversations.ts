@@ -121,7 +121,14 @@ export function conversationSubtitle(row: Conversation): string {
     return row.tripTitle ? `${row.title} · ${row.tripTitle}` : row.title
   }
 
-  return row.lastMessage?.body.replace(/\s+/g, ' ').slice(0, 80) ?? 'Пока пусто'
+  /**
+   * Превью с сервера уже с именами вместо `[[object:…]]`/`[[user:…]]`
+   * (02.12.2026). `lastMessage.body` — запасной путь для старых ответов
+   * и кеша: тогда токен останется как есть, но лучше, чем пустая строка.
+   */
+  const preview = row.lastMessagePreview ?? row.lastMessage?.body
+
+  return preview?.replace(/\s+/g, ' ').slice(0, 80) ?? 'Пока пусто'
 }
 
 /** Время последнего сообщения: «14:05» для сегодняшних, «12.11» для старых. */

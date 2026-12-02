@@ -8,6 +8,7 @@ import { DataSource, type EntityManager, In, IsNull } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import type { UserGender } from '../users/gender.types';
 import { ConversationEventsService } from './conversation-events.service';
+import { MentionPreview } from './mention-preview';
 import { Conversation } from './entities/conversation.entity';
 import { ConversationMember } from './entities/conversation-member.entity';
 import {
@@ -222,9 +223,18 @@ export class NotificationsService {
     // зависит объяснение в карточке перевода (25.11.2026).
     const declinedTrips = await this.declinedTripsOf(manager, userId, rows);
 
+    /**
+     * Подписи упоминаний — один кеш на ответ (02.12.2026).
+     *
+     * Анонс чата сервер собирает из `messages.body`, где упоминание лежит
+     * токеном; в карточке и мобильной панели человек должен видеть имя.
+     * Кеш общий на все карточки: «Витязь» из двух чатов спрашивается один раз.
+     */
+    const mentions = new MentionPreview();
+
     const dtos: NotificationDto[] = [];
     for (const row of rows) {
-      dtos.push(await this.toDto(manager, row, declinedTrips));
+      dtos.push(await this.toDto(manager, row, declinedTrips, mentions));
     }
 
     const personal = dtos
@@ -1635,6 +1645,7 @@ export class NotificationsService {
     manager: EntityManager,
     row: Notification,
     declinedTrips: ReadonlySet<string>,
+    mentions: MentionPreview,
   ): Promise<NotificationDto> {
     const isChat = CHAT_KINDS.includes(row.kind) && row.conversationId !== null;
 
@@ -1643,8 +1654,21 @@ export class NotificationsService {
       : null;
 
     const preview = isChat
-      ? await this.previewOf(manager, row.conversationId!)
+      ? await this.previewOf(manager, row.conversationId!, mentions)
       : [];
+
+    /**
+     * Токены в тексте карточки — именами (02.12.2026).
+     *
+     * `announce` хранится в `notifications` копией текста сообщения, поэтому
+     * `[[object:716]]` доходил до свёрнутой карточки колонки и мобильной
+     * панели. Тексты в базе не переписываем: карточка должна показывать
+     * актуальное имя, а не то, что было в момент создания уведомления.
+     */
+    await mentions.resolve(manager, [row.announce, row.body]);
+
+    const announce = mentions.render(row.announce || row.body);
+    const body = mentions.render(row.body);
 
     return {
       id: row.id,
@@ -1652,8 +1676,8 @@ export class NotificationsService {
       title: row.title,
       // Старое поле миграция заполняет из `body`; пустая строка возможна
       // только у строки, вставленной в обход миграции, — отдаём `body`.
-      announce: row.announce || row.body,
-      body: row.body,
+      announce,
+      body,
       conversationId: row.conversationId,
       tripId: row.tripId,
       compensationId: row.compensationId,
@@ -1819,6 +1843,7 @@ export class NotificationsService {
   private async previewOf(
     manager: EntityManager,
     conversationId: string,
+    mentions: MentionPreview,
   ): Promise<NotificationPreviewDto[]> {
     const rows = (await manager.query(
       `SELECT m."id", m."body", m."sender_id", m."created_at", u."display_name"
@@ -1836,9 +1861,21 @@ export class NotificationsService {
       display_name: string | null;
     }>;
 
+    /**
+     * Имена вместо токенов — **до** обрезки (02.12.2026).
+     *
+     * `previewText` режет по 300 символам; если токен стоит на границе,
+     * после обрезки от него останется `[[object:71`, и заменить будет
+     * нечего. Поэтому сначала humanize, потом уже режем.
+     */
+    await mentions.resolve(
+      manager,
+      rows.map((row) => row.body),
+    );
+
     return rows.reverse().map((row) => ({
       id: String(row.id),
-      body: previewText(row.body),
+      body: previewText(mentions.render(row.body)),
       senderId: row.sender_id,
       senderName: row.display_name,
       createdAt: new Date(row.created_at).toISOString(),

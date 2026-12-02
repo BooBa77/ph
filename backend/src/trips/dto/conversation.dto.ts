@@ -64,6 +64,25 @@ export class ConversationDto {
   lastMessage: TripMessageDto | null;
 
   /**
+   * Подпись строки ленты: текст последнего сообщения с именами вместо
+   * токенов `[[object:…]]`/`[[user:…]]` (02.12.2026).
+   *
+   * Отдельное поле, а не правка `lastMessage.body`: последнее сообщение
+   * уезжает ещё и в открытую переписку кадром `message`, и там токен нужен
+   * живым — `ConversationThread` сам рисует по нему имя и ссылку. Если бы
+   * сервер подменял `body`, только что пришедшая реплика потеряла бы ссылку
+   * на объект и человека. Поэтому `lastMessage` остаётся сырым, а превью
+   * строки собирается здесь. `null` — сообщений нет или диалог пуст.
+   */
+  @ApiProperty({
+    description:
+      'Текст последнего сообщения для строки ленты: имена вместо токенов. ' +
+      'null — сообщений нет',
+    nullable: true,
+  })
+  lastMessagePreview: string | null;
+
+  /**
    * Действие диалога — одно, и какое именно, решает сервер (24.11.2026).
    *
    * Раньше лента брала действие из `lastMessage.action`, и любая следующая
@@ -203,6 +222,8 @@ export class ConversationDto {
       othersLastReadAt?: Date | null;
       /** Моя граница прочтения — от неё отсчитан `unreadCount`. */
       myLastReadAt?: Date | null;
+      /** Текст для строки ленты: имена вместо токенов (02.12.2026). */
+      lastMessagePreview?: string | null;
     },
   ): ConversationDto {
     return {
@@ -214,6 +235,7 @@ export class ConversationDto {
       lastMessage: options.lastMessage
         ? TripMessageDto.from(options.lastMessage, options.viewerId)
         : null,
+      lastMessagePreview: options.lastMessagePreview ?? null,
       action: options.action ?? null,
       unreadCount: options.unreadCount,
       tripTitle: options.tripTitle ?? null,
