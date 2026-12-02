@@ -23,7 +23,11 @@ export const SITE_SECTIONS = [
   { to: '/people', label: 'Контакты', icon: 'people' },
   { to: '/profile/personal', label: 'Профиль', icon: 'profile' },
   { to: '/profile/calendar', label: 'Календарь', icon: 'calendar' },
-  { to: '/profile/sport', label: 'Спорт', icon: 'sport' },
+  // «Достижения» вместо «Спорта» (02.12.2026, заказчик). Адрес остался
+  // `/profile/sport`: на него ведут сохранённый последний раздел и ссылки,
+  // а подпись — это то, как раздел называется для человека. Внутри —
+  // спортивный опыт и особые достижения.
+  { to: '/profile/sport', label: 'Достижения', icon: 'sport' },
   // Снаряжение и чек-листы стоят рядом: это подготовка к походу,
   // и человек ищет их вместе, а не в разных концах меню.
   { to: '/profile/gear', label: 'Снаряжение', icon: 'gear' },

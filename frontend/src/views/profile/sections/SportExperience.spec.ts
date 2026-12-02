@@ -58,6 +58,7 @@ function fullExperience() {
         string | null,
       youthTourismOrganizer: true,
       youthTourismInstructor: false,
+      achievements: ['Золотой ледоруб'],
     },
     skyrunning: { rank: 'I' as const },
     sportTourism: {
@@ -80,6 +81,7 @@ function fullExperience() {
         distanceWater: null,
         distanceCaving: null,
       },
+      achievements: ['Снежный барс СССР'],
     },
   }
 }
@@ -386,5 +388,81 @@ describe('SportExperience', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Ссылка на лицензию должна начинаться')
+  })
+
+  it('называется «Достижения», а не «Спортивный опыт»', async () => {
+    const wrapper = await mountSection()
+
+    expect(wrapper.get('h2').text()).toBe('Достижения')
+  })
+
+  it('показывает сохранённые особые достижения с подписью и плейсхолдером', async () => {
+    const wrapper = await mountSection(makeUser({ sportExperience: fullExperience() }))
+
+    const alpinism = wrapper.get('[data-test="achievements-alpinism"]')
+    const tourism = wrapper.get('[data-test="achievements-tourism"]')
+
+    expect(
+      alpinism
+        .findAll('input[data-achievement]')
+        .map((input) => (input.element as HTMLInputElement).value),
+    ).toEqual(['Золотой ледоруб'])
+    expect(alpinism.get('input[data-achievement]').attributes('placeholder')).toBe(
+      'например, Золотой ледоруб',
+    )
+    expect(alpinism.text()).toContain('Особое достижение')
+
+    expect(
+      tourism
+        .findAll('input[data-achievement]')
+        .map((input) => (input.element as HTMLInputElement).value),
+    ).toEqual(['Снежный барс СССР'])
+    expect(tourism.get('input[data-achievement]').attributes('placeholder')).toBe(
+      'например, Снежный барс СССР',
+    )
+  })
+
+  it('добавляет достижение и сохраняет список целиком', async () => {
+    const wrapper = await mountSection()
+    const field = wrapper.get('[data-test="achievements-alpinism"]')
+
+    await field.get('[data-test="achievement-add"]').trigger('click')
+    await flushPromises()
+
+    const input = field.get('input[data-achievement]')
+    await input.setValue('Участник забега на Эверест')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(mocked.updateMe).toHaveBeenCalledWith({
+      sportExperience: {
+        alpinism: { achievements: ['Участник забега на Эверест'] },
+      },
+    })
+  })
+
+  it('удаляет достижение и сохраняет оставшиеся', async () => {
+    const wrapper = await mountSection(makeUser({ sportExperience: fullExperience() }))
+    const field = wrapper.get('[data-test="achievements-alpinism"]')
+
+    await field.get('[data-test="achievement-remove"]').trigger('click')
+    await flushPromises()
+
+    expect(mocked.updateMe).toHaveBeenCalledWith({
+      sportExperience: { alpinism: { achievements: [] } },
+    })
+  })
+
+  it('не отправляет пустое добавленное достижение', async () => {
+    const wrapper = await mountSection()
+    const field = wrapper.get('[data-test="achievements-alpinism"]')
+
+    await field.get('[data-test="achievement-add"]').trigger('click')
+    await flushPromises()
+    await field.get('input[data-achievement]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    // Строка осталась в форме, но на сервер ничего не ушло: пустое — не достижение.
+    expect(mocked.updateMe).not.toHaveBeenCalled()
   })
 })

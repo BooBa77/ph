@@ -61,8 +61,14 @@ function makeRouter(): Router {
       },
       {
         // Чужой профиль: режим колонки объявлен маршрутом (01.12.2026).
-        // С 02.12.2026 у профиля есть три публичных раздела, и каждый —
+        // С 02.12.2026 у профиля четыре публичных раздела, и каждый —
         // отдельный адрес: подсветка идёт по `meta.personSection`.
+        path: '/people/:id/achievements',
+        name: 'person-achievements',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'achievements' },
+      },
+      {
         path: '/people/:id/trips',
         name: 'person-trips',
         component: { template: '<div />' },
@@ -151,7 +157,7 @@ describe('SiteSidebar', () => {
       'Контакты',
       'Профиль',
       'Календарь',
-      'Спорт',
+      'Достижения',
       'Снаряжение',
       'Кулинарная книга',
       'Чек-листы',
@@ -276,16 +282,20 @@ describe('SiteSidebar', () => {
     expect(wrapper.find('[data-test="sidebar-person-caption"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="sidebar-person-back"]').exists()).toBe(false)
 
-    // Положительный список публичного: профиль и три походных раздела.
+    // Положительный список публичного: профиль, достижения и три походных
+    // раздела.
     const links = wrapper
       .findAll('[data-test="sidebar-person"] a')
       .map((link) => link.attributes('aria-label'))
-    expect(links).toEqual(['Профиль', 'Походы', 'Общие походы', 'Одногруппники'])
+    expect(links).toEqual(['Профиль', 'Достижения', 'Походы', 'Общие походы', 'Одногруппники'])
 
     const profile = wrapper.get('[data-test="sidebar-person-profile"]')
     expect(profile.attributes('href')).toBe('/people/u-1')
     expect(profile.classes()).toContain('text-primary')
 
+    expect(wrapper.get('[data-test="sidebar-person-achievements"]').attributes('href')).toBe(
+      '/people/u-1/achievements',
+    )
     expect(wrapper.get('[data-test="sidebar-person-trips"]').attributes('href')).toBe(
       '/people/u-1/trips',
     )

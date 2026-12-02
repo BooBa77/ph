@@ -174,6 +174,19 @@ export const TOURISM_DISCIPLINES = [
 export type TourismDiscipline = (typeof TOURISM_DISCIPLINES)[number];
 
 /**
+ * Особые достижения — свободный текст, которого нет в разрядных требованиях
+ * («Чемпион мира», «Золотой ледоруб», «Снежный барс СССР»).
+ *
+ * Отдельные поля от словарей: значения не проверяются по списку, их придумывает
+ * человек. Секция своя у альпинизма и спортивного туризма — это разные истории,
+ * и смешивать их в один список значило бы потерять, к чему относится строка.
+ */
+export const SPORT_ACHIEVEMENT_MAX_LENGTH = 200;
+
+/** Сколько особых достижений можно добавить в одну секцию. */
+export const SPORT_ACHIEVEMENTS_LIMIT = 20;
+
+/**
  * Спортивный опыт в том виде, в каком он приходит в сервис.
  *
  * Все поля опциональны, потому что PATCH: прислали «альпинизм, разряд» —
@@ -200,6 +213,12 @@ export interface SportExperienceData {
     youthTourismOrganizer?: boolean;
     /** Инструктор детско-юношеского туризма (дополнительное образование). */
     youthTourismInstructor?: boolean;
+    /**
+     * Особые достижения альпинизма и скайраннинга. Присланный массив
+     * заменяет список целиком (добавили строку, убрали строку — одна
+     * отправка), `null` очищает.
+     */
+    achievements?: string[] | null;
   };
   skyrunning?: {
     rank?: SkyrunningRank | null;
@@ -210,6 +229,8 @@ export interface SportExperienceData {
     disciplines?: Partial<
       Record<TourismDiscipline, TourismDisciplineResult | null>
     >;
+    /** Особые достижения спортивного туризма: заменяют список целиком. */
+    achievements?: string[] | null;
   };
 }
 

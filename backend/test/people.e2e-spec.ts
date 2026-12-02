@@ -139,6 +139,15 @@ describe('Публичный профиль (e2e)', () => {
       [ownerId],
     );
 
+    // Спортивный опыт — для раздела «Достижения» (02.12.2026). Строка
+    // удалится вместе с человеком: FK ON DELETE CASCADE.
+    await dataSource.query(
+      `INSERT INTO user_sport_experience
+         (user_id, alpinism_rank, alpinism_achievements, tourism_rank)
+       VALUES ($1, 'КМС', ARRAY['Золотой ледоруб'], 'МС')`,
+      [ownerId],
+    );
+
     const goal = (await dataSource.query(
       `SELECT id FROM objects ORDER BY id LIMIT 1`,
     )) as Array<{ id: string }>;
@@ -317,6 +326,31 @@ describe('Публичный профиль (e2e)', () => {
       expect(card).not.toHaveProperty('routeText');
       expect(card).not.toHaveProperty('requirementsText');
     }
+  });
+
+  /**
+   * Раздел «Достижения» (02.12.2026): заказчик открыл спортивный опыт гостю.
+   * Гость видит заполненные значения, а пищевые ограничения и аллергии —
+   * нет: они остаются в публичном профиле за бортом.
+   */
+  it('публичные разделы: достижения человека видны гостю', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}/public-sections`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+
+    const experience = response.body.sportExperience;
+
+    expect(experience.alpinism.rank).toBe('КМС');
+    expect(experience.alpinism.achievements).toEqual(['Золотой ледоруб']);
+    expect(experience.sportTourism.rank).toBe('МС');
+    // Пустые поля приходят null — их прячет интерфейс, а не сервер:
+    // форма у гостя и владельца одна.
+    expect(experience.sportTourism.achievements).toEqual([]);
+    expect(experience.alpinism.maxParticipation).toBeNull();
+
+    expect(experience).not.toHaveProperty('allergies');
+    expect(experience).not.toHaveProperty('isVegetarian');
   });
 
   it('участнику закрытый поход виден: видимость считается на смотрящего', async () => {

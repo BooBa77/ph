@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 import type { TripStatus } from '../../trips/trip.types';
+import { SportExperienceResponseDto } from './sport-experience-response.dto';
 
 /**
  * Публичные разделы чужого профиля (02.12.2026) — часть 6 переработки
@@ -113,14 +114,20 @@ export class PublicTripMateDto {
 /**
  * Ответ `GET /api/users/:id/public-sections`.
  *
- * Один запрос на все три раздела: страница профиля и её подразделы читают
- * один и тот же ответ, и три отдельных запроса дали бы три состояния
- * загрузки на одном экране.
+ * Один запрос на все публичные разделы: страница профиля и её подразделы
+ * читают один и тот же ответ, и отдельные запросы дали бы несколько
+ * состояний загрузки на одном экране.
  *
  * `sharedTrips` — походы, где **оба** идут (`going`), включая личные:
  * смотрящий в них участник, а видимость личного похода для участника —
  * обычное правило проекта. Пусто у своего профиля: «общий поход с самим
  * собой» не поход.
+ *
+ * `sportExperience` — публичная часть спортивного опыта (раздел
+ * «Достижения», 02.12.2026): разряды, категории, инструкторские допущения,
+ * ссылка на лицензию и особые достижения. Пустые поля остаются `null`,
+ * секции целиком пустые прячет интерфейс: гость видит только заполненное.
+ * Пищевые ограничения, аллергии и телефон сюда не попадают.
  */
 export class UserPublicSectionsDto {
   @ApiProperty({
@@ -140,4 +147,12 @@ export class UserPublicSectionsDto {
     type: [PublicTripMateDto],
   })
   tripMates: PublicTripMateDto[];
+
+  @ApiProperty({
+    description:
+      'Спортивный опыт для раздела «Достижения». null — человек ничего не заполнял',
+    type: () => SportExperienceResponseDto,
+    nullable: true,
+  })
+  sportExperience: SportExperienceResponseDto | null;
 }

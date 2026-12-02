@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import type { PublicProfileSections, PublicProfileTrip, PublicUser } from '@/api/users'
+import type { SportExperience } from '@/types/sportExperience'
 import { useConversationsStore } from '@/stores/conversations'
 import type { Conversation } from '@/types/conversations'
 import PersonProfile from '@/views/people/PersonProfile.vue'
@@ -102,7 +103,48 @@ function makeTrip(overrides: Partial<PublicProfileTrip> = {}): PublicProfileTrip
 }
 
 function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicProfileSections {
-  return { trips: [], sharedTrips: [], tripMates: [], ...overrides }
+  return { trips: [], sharedTrips: [], tripMates: [], sportExperience: null, ...overrides }
+}
+
+/** Пустой спортивный опыт: тесты заполняют только нужные поля. */
+function makeExperience(): SportExperience {
+  return {
+    alpinism: {
+      rank: null,
+      maxParticipation: null,
+      maxLeadership: null,
+      rescueToken: false,
+      instructorMethodist: null,
+      instructorGuide: null,
+      instructorGuideLicense: null,
+      youthTourismOrganizer: false,
+      youthTourismInstructor: false,
+      achievements: [],
+    },
+    skyrunning: { rank: null },
+    sportTourism: {
+      rank: null,
+      maxCategories: {
+        hiking: null,
+        mountain: null,
+        ski: null,
+        water: null,
+        caving: null,
+        bicycle: null,
+        horse: null,
+        sailing: null,
+        autoMoto: null,
+      },
+      disciplines: {
+        nordicWalking: null,
+        distanceHiking: null,
+        distanceSki: null,
+        distanceWater: null,
+        distanceCaving: null,
+      },
+      achievements: [],
+    },
+  }
 }
 
 async function open(
@@ -112,6 +154,12 @@ async function open(
     history: createMemoryHistory(),
     routes: [
       { path: '/people', name: 'people', component: { template: '<div />' } },
+      {
+        path: '/people/:id/achievements',
+        name: 'person-achievements',
+        component: PersonProfile,
+        meta: { personSection: 'achievements' },
+      },
       {
         path: '/people/:id/trips',
         name: 'person-trips',
@@ -327,5 +375,47 @@ describe('PersonProfile', () => {
       'Не удалось загрузить разделы',
     )
     expect(wrapper.find('[data-test="person-sections-retry"]').exists()).toBe(true)
+  })
+
+  /**
+   * «Достижения» в гостевом режиме (02.12.2026).
+   *
+   * Заказчик: раздел доступен гостю, но показывает только заполненное.
+   * Пустая секция не рисуется вовсе — проверяем это на примере туризма,
+   * у которого ничего не заполнено.
+   */
+  it('раздел «Достижения» показывает заполненное и скрывает пустую секцию', async () => {
+    const experience = makeExperience()
+    experience.alpinism.rank = 'КМС'
+    experience.alpinism.achievements = ['Золотой ледоруб']
+
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ sportExperience: experience }),
+    )
+
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Достижения')
+    expect(wrapper.get('[data-test="person-achievements-alpinism"]').text()).toContain(
+      'Альпинизм и скайраннинг',
+    )
+    expect(wrapper.text()).toContain('КМС')
+    expect(wrapper.text()).toContain('Золотой ледоруб')
+    expect(wrapper.text()).toContain('Особое достижение')
+
+    // У туризма не заполнено ничего — секции нет, как и пустых строк.
+    expect(wrapper.find('[data-test="person-achievements-tourism"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="person-achievements-empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('— нет —')
+  })
+
+  it('пустые «Достижения» объясняются словами, а не пустым местом', async () => {
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    expect(wrapper.get('[data-test="person-achievements-empty"]').text()).toContain(
+      'Достижений пока нет',
+    )
+    expect(wrapper.find('[data-test="person-achievements-alpinism"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="person-achievements-tourism"]').exists()).toBe(false)
   })
 })

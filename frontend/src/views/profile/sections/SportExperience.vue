@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 import SelectField from '@/components/ui/SelectField.vue'
 import EditableField from '@/components/ui/EditableField.vue'
+import SportAchievementsField from '@/views/profile/sections/SportAchievementsField.vue'
 import { useProfilePatch } from '@/composables/useProfilePatch'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -11,6 +12,7 @@ import {
   INSTRUCTOR_METHODIST_RANKS,
   MOUNTAIN_CATEGORIES,
   SKYRUNNING_RANKS,
+  SPORT_ACHIEVEMENT_PLACEHOLDERS,
   TOURISM_CATEGORIES,
   TOURISM_DISCIPLINES,
   TOURISM_DISCIPLINE_RESULTS,
@@ -29,12 +31,17 @@ import {
 } from '@/types/sportExperience'
 
 /**
- * Спортивный опыт — отдельная вкладка кабинета.
+ * Спортивный опыт — вкладка «Достижения» кабинета.
  *
  * Раньше жил внизу «Профиля»: девятнадцать списков растягивали страницу
  * так, что до возраста и аллергий приходилось листать экран-другой, а
  * «Профиль» переставал быть про себя сегодняшнего. Теперь это про то,
  * что человек прошёл, и лежит отдельно.
+ *
+ * С 02.12.2026 раздел называется «Достижения» (заказчик): к разрядам
+ * и категориям добавились особые достижения — произвольное число строк
+ * свободного текста в каждой секции. Адрес остался `/profile/sport`:
+ * на него ведут ссылки, и переименование подписи не повод их ломать.
  */
 const auth = useAuthStore()
 const { error, saveProfile } = useProfilePatch()
@@ -153,15 +160,31 @@ async function saveTourismDiscipline(
 
   await saveProfile({ sportExperience: { sportTourism: { disciplines } } })
 }
+
+/**
+ * Особые достижения альпинизма и скайраннинга.
+ *
+ * Массив заменяет список целиком: строки добавляются и удаляются по одной,
+ * а хранятся они одним значением — так «добавил и не сохранил» не оставляет
+ * в базе полустрок.
+ */
+async function saveAlpinismAchievements(achievements: string[]) {
+  await saveProfile({ sportExperience: { alpinism: { achievements } } })
+}
+
+/** Особые достижения спортивного туризма — тот же список, своя секция. */
+async function saveTourismAchievements(achievements: string[]) {
+  await saveProfile({ sportExperience: { sportTourism: { achievements } } })
+}
 </script>
 
 <template>
   <section>
-    <h2 class="mb-2 text-xl font-semibold text-text">Спортивный опыт</h2>
+    <h2 class="mb-2 text-xl font-semibold text-text">Достижения</h2>
 
     <p class="mb-2 text-sm text-muted">
-      Заполняется по разрядным требованиям: отметь то, что уже выполнено. Пустая строка списка —
-      «нет».
+      Заполняется по разрядным требованиям: отметь то, что уже выполнено. Особым достижением
+      можно добавить то, чего в списках нет. Пустая строка списка — «нет».
     </p>
 
     <h3 class="mt-8 mb-1 border-t border-border pt-6 text-base font-medium text-text">
@@ -271,6 +294,13 @@ async function saveTourismDiscipline(
         :options="SKYRUNNING_RANKS"
         @change="saveSkyrunningRank"
       />
+
+      <SportAchievementsField
+        section="alpinism"
+        :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.alpinism"
+        :achievements="alpinism?.achievements ?? []"
+        @save="saveAlpinismAchievements"
+      />
     </div>
 
     <h3 class="mt-8 mb-1 border-t border-border pt-6 text-base font-medium text-text">
@@ -315,6 +345,13 @@ async function saveTourismDiscipline(
         @change="saveTourismDiscipline(discipline.key, $event)"
       />
     </div>
+
+    <SportAchievementsField
+      section="tourism"
+      :placeholder="SPORT_ACHIEVEMENT_PLACEHOLDERS.tourism"
+      :achievements="tourism?.achievements ?? []"
+      @save="saveTourismAchievements"
+    />
 
     <p v-if="error" class="mt-4 text-sm text-red-600">
       {{ error }}

@@ -44,8 +44,14 @@ function makeRouter(): Router {
       },
       {
         // Чужой профиль: режим меню объявлен маршрутом (01.12.2026).
-        // С 02.12.2026 разделов четыре, у каждого свой адрес и ключ
+        // С 02.12.2026 разделов пять, у каждого свой адрес и ключ
         // `meta.personSection` для подсветки.
+        path: '/people/:id/achievements',
+        name: 'person-achievements',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'achievements' },
+      },
+      {
         path: '/people/:id/trips',
         name: 'person-trips',
         component: { template: '<div />' },
@@ -314,12 +320,14 @@ describe('MobileMenu', () => {
     const links = wrapper.findAll('[data-test="mobile-menu-link"]')
     expect(links.map((link) => link.text())).toEqual([
       'Профиль',
+      'Достижения',
       'Походы',
       'Общие походы',
       'Одногруппники',
     ])
     expect(links.map((link) => link.attributes('href'))).toEqual([
       '/people/u-1',
+      '/people/u-1/achievements',
       '/people/u-1/trips',
       '/people/u-1/shared-trips',
       '/people/u-1/trip-mates',

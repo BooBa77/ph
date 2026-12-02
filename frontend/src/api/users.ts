@@ -2,6 +2,7 @@
 
 import { apiFetch } from '@/api/client'
 import type { Gender, UpdateUserRequest, User } from '@/api/types'
+import type { SportExperience } from '@/types/sportExperience'
 import type { TripStatus } from '@/types/trips'
 
 /**
@@ -94,23 +95,28 @@ export interface PublicProfileTripMate {
 }
 
 /**
- * Три публичных раздела профиля — ответ `GET /users/:id/public-sections`.
+ * Публичные разделы профиля — ответ `GET /users/:id/public-sections`.
  *
  * Один запрос на все разделы: страница профиля и её подразделы читают
- * один и тот же ответ, и три запроса дали бы три состояния загрузки на
- * одном экране. `sharedTrips` — походы, где идут оба; у своего профиля
- * пусто.
+ * один и тот же ответ, и отдельные запросы дали бы несколько состояний
+ * загрузки на одном экране. `sharedTrips` — походы, где идут оба; у своего
+ * профиля пусто.
+ *
+ * `sportExperience` — раздел «Достижения» (02.12.2026): тот же спортивный
+ * опыт, что в своём профиле, но только на чтение. `null` — человек ничего
+ * не заполнял; пустые поля внутри — `null`, и гость их не показывает.
  */
 export interface PublicProfileSections {
   trips: PublicProfileTrip[]
   sharedTrips: PublicProfileTrip[]
   tripMates: PublicProfileTripMate[]
+  sportExperience: SportExperience | null
 }
 
 /**
  * GET /api/users/:id/public-sections
  *
- * Публичная походная история человека: его походы, общие с моими походы
+ * Публичная история человека: его достижения, походы, общие с моими походы
  * и одногруппники. Видимость личных походов проверяет сервер: чужой
  * закрытый поход сюда не попадает.
  */

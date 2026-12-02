@@ -745,7 +745,11 @@ export class UsersService {
       return;
     }
 
-    const row = existing ?? repo.create({ userId });
+    const row = existing ?? repo.create({
+      userId,
+      alpinismAchievements: [],
+      tourismAchievements: [],
+    });
 
     const alpinism = data.alpinism;
     if (alpinism) {
@@ -777,6 +781,13 @@ export class UsersService {
       }
       if (alpinism.youthTourismInstructor !== undefined) {
         row.alpinismYouthTourismInstructor = alpinism.youthTourismInstructor;
+      }
+      // Особые достижения приходят списком целиком: добавили строку,
+      // убрали строку — одна отправка, поэтому массив заменяет прежний.
+      if (alpinism.achievements !== undefined) {
+        row.alpinismAchievements = normalizeAchievements(
+          alpinism.achievements,
+        );
       }
     }
 
@@ -830,6 +841,10 @@ export class UsersService {
         if (disciplines.distanceCaving !== undefined) {
           row.tourismNormDistanceCaving = disciplines.distanceCaving;
         }
+      }
+
+      if (tourism.achievements !== undefined) {
+        row.tourismAchievements = normalizeAchievements(tourism.achievements);
       }
     }
 
@@ -897,7 +912,23 @@ function isSportExperienceEmpty(row: SportExperience): boolean {
     row.tourismNormDistanceSki,
     row.tourismNormDistanceWater,
     row.tourismNormDistanceCaving,
+    row.alpinismAchievements?.length ? true : null,
+    row.tourismAchievements?.length ? true : null,
   ];
 
   return values.every((value) => value === null || value === undefined);
+}
+
+/**
+ * Привести особые достижения к тому, что ложится в базу.
+ *
+ * Пустые строки выбрасываются: «добавил поле и не заполнил» — это не
+ * достижение, и держать его в базе значило бы показывать гостю пустую
+ * строку. `null` (очистка списка) превращается в пустой массив — колонка
+ * NOT NULL, а «ничего нет» и там, и там одно состояние.
+ */
+function normalizeAchievements(values: string[] | null): string[] {
+  if (!values) return [];
+
+  return values.map((value) => value.trim()).filter((value) => value !== '');
 }

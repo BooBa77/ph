@@ -62,6 +62,14 @@ export class AlpinismExperienceResponseDto {
 
   @ApiProperty({ description: 'Инструктор детско-юношеского туризма' })
   youthTourismInstructor: boolean;
+
+  @ApiProperty({
+    description:
+      'Особые достижения альпинизма и скайраннинга. Пустой массив — ничего не добавлено',
+    type: [String],
+    example: ['Золотой ледоруб'],
+  })
+  achievements: string[];
 }
 
 export class SkyrunningExperienceResponseDto {
@@ -124,6 +132,14 @@ export class SportTourismExperienceResponseDto {
 
   @ApiProperty({ type: () => TourismDisciplinesResponseDto })
   disciplines: TourismDisciplinesResponseDto;
+
+  @ApiProperty({
+    description:
+      'Особые достижения спортивного туризма. Пустой массив — ничего не добавлено',
+    type: [String],
+    example: ['Снежный барс СССР'],
+  })
+  achievements: string[];
 }
 
 export class SportExperienceResponseDto {
@@ -159,6 +175,7 @@ export class SportExperienceResponseDto {
     alpinism.instructorGuideLicense = entity.alpinismInstructorGuideLicense;
     alpinism.youthTourismOrganizer = entity.alpinismYouthTourismOrganizer;
     alpinism.youthTourismInstructor = entity.alpinismYouthTourismInstructor;
+    alpinism.achievements = entity.alpinismAchievements ?? [];
 
     const skyrunning = new SkyrunningExperienceResponseDto();
     skyrunning.rank = entity.skyrunningRank;
@@ -185,6 +202,7 @@ export class SportExperienceResponseDto {
     sportTourism.rank = entity.tourismRank;
     sportTourism.maxCategories = maxCategories;
     sportTourism.disciplines = disciplines;
+    sportTourism.achievements = entity.tourismAchievements ?? [];
 
     const dto = new SportExperienceResponseDto();
     dto.alpinism = alpinism;

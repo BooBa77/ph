@@ -6,6 +6,8 @@ import {
   PublicTripMateDto,
   UserPublicSectionsDto,
 } from './dto/user-public-sections.dto';
+import { SportExperienceResponseDto } from './dto/sport-experience-response.dto';
+import { SportExperience } from './entities/sport-experience.entity';
 import type { TripStatus } from '../trips/trip.types';
 
 /** Сколько походов человека показываем в публичном разделе. */
@@ -82,6 +84,14 @@ const TRIP_ORDER = `
  * Заказчик: на `/people/:id` показывать «Походы», «Общие походы» и
  * «Одногруппники» — по образцу одноимённой секции «Контактов».
  *
+ * С 02.12.2026 сюда же входит раздел **«Достижения»**: спортивный опыт
+ * человека (разряды, категории, инструкторские допущения, ссылка на
+ * лицензию и особые достижения). Заказчик попросил показывать его гостю:
+ * человек заполняет, гость видит только заполненное, а пустые секции
+ * прячутся интерфейсом. Это осознанное расширение публичного: раньше опыт
+ * был личным, теперь он — витрина достижений, и пищевые ограничения,
+ * аллергии и телефон сюда по-прежнему не попадают.
+ *
  * ## Видимость похода остаётся правилом похода
  *
  * Раздел не открывает чужой поход шире, чем он открыт в приложении:
@@ -99,16 +109,17 @@ const TRIP_ORDER = `
  * ## Почему отдельная ручка, а не `GET /trips`
  *
  * У ленты другое условие: «мои походы» — организатор **или** участник
- * в любом статусе, а здесь человек должен хотя бы идти. Плюс три раздела
- * нужны одним ответом, чтобы профиль не собирал три состояния загрузки.
- * Хранение походов не меняется: всё считается по существующим таблицам.
+ * в любом статусе, а здесь человек должен хотя бы идти. Плюс все публичные
+ * разделы нужны одним ответом, чтобы профиль не собирал несколько
+ * состояний загрузки. Хранение походов не меняется: всё считается по
+ * существующим таблицам, а спортивный опыт читается своей строкой.
  */
 @Injectable()
 export class PublicSectionsService {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * Три публичных раздела человека.
+   * Публичные разделы человека.
    *
    * `isSelf` — профиль открыт его владельцем: «Общие походы» тогда пусты
    * (с самим собой общих походов не бывает), а остальные разделы остаются
@@ -121,17 +132,36 @@ export class PublicSectionsService {
   ): Promise<UserPublicSectionsDto> {
     const params = [viewerUserId, personUserId];
 
-    const [trips, sharedTrips, tripMates] = await Promise.all([
+    const [trips, sharedTrips, tripMates, sportExperience] = await Promise.all([
       this.tripsOf(params),
       isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
       this.tripMatesOf(params),
+      this.sportExperienceOf(personUserId),
     ]);
 
     return {
       trips: trips.map((row) => this.toTripCard(row)),
       sharedTrips: sharedTrips.map((row) => this.toTripCard(row)),
       tripMates: tripMates.map((row) => this.toTripMate(row)),
+      sportExperience: SportExperienceResponseDto.from(sportExperience),
     };
+  }
+
+  /**
+   * Спортивный опыт человека для раздела «Достижения».
+   *
+   * Читается строкой `user_sport_experience` — той же, что отдаёт свой
+   * профиль. Наружу уходит через общий `SportExperienceResponseDto`: форма
+   * у гостя и у владельца одна, разница только в том, что гость не может
+   * её менять и пустые значения не показывает интерфейс. `null` — человек
+   * опыт не заполнял.
+   */
+  private async sportExperienceOf(
+    personUserId: string,
+  ): Promise<SportExperience | null> {
+    return this.dataSource
+      .getRepository(SportExperience)
+      .findOne({ where: { userId: personUserId } });
   }
 
   /**

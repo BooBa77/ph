@@ -135,6 +135,24 @@ export const TOURISM_DISCIPLINES: readonly {
   { key: 'distanceCaving', label: 'Дистанция спелео' },
 ]
 
+/**
+ * Особые достижения: свободный текст, которого нет в разрядных требованиях
+ * («Золотой ледоруб», «Снежный барс СССР»). Пределы совпадают с бэкендом
+ * (`SPORT_ACHIEVEMENTS_LIMIT` и `SPORT_ACHIEVEMENT_MAX_LENGTH` в
+ * `sport-experience.types.ts`): длину проверяет и поле ввода, и DTO.
+ */
+export const SPORT_ACHIEVEMENTS_LIMIT = 20
+export const SPORT_ACHIEVEMENT_MAX_LENGTH = 200
+
+/** Подпись поля, одна на все строки списка. */
+export const SPORT_ACHIEVEMENT_LABEL = 'Особое достижение'
+
+/** Плейсхолдеры по секциям: у альпинизма и туризма свои примеры. */
+export const SPORT_ACHIEVEMENT_PLACEHOLDERS = {
+  alpinism: 'например, Золотой ледоруб',
+  tourism: 'например, Снежный барс СССР',
+} as const
+
 export interface AlpinismExperience {
   rank: AlpinismRank | null
   maxParticipation: MountainCategory | null
@@ -157,6 +175,8 @@ export interface AlpinismExperience {
   youthTourismOrganizer: boolean
   /** Инструктор детско-юношеского туризма (дополнительное образование). */
   youthTourismInstructor: boolean
+  /** Особые достижения альпинизма и скайраннинга. */
+  achievements: string[]
 }
 
 export interface SkyrunningExperience {
@@ -167,6 +187,8 @@ export interface SportTourismExperience {
   rank: TourismRank | null
   maxCategories: Record<TourismKind, TourismCategory | null>
   disciplines: Record<TourismDiscipline, TourismDisciplineResult | null>
+  /** Особые достижения спортивного туризма. */
+  achievements: string[]
 }
 
 /**
@@ -194,5 +216,6 @@ export interface SportExperiencePatch {
     rank?: TourismRank | null
     maxCategories?: Partial<Record<TourismKind, TourismCategory | null>>
     disciplines?: Partial<Record<TourismDiscipline, TourismDisciplineResult | null>>
+    achievements?: string[] | null
   }
 }

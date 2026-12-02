@@ -1,9 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsOptional,
+  IsString,
   IsUrl,
   MaxLength,
   ValidateNested,
@@ -15,6 +18,8 @@ import {
   INSTRUCTOR_METHODIST_RANKS,
   MOUNTAIN_CATEGORIES,
   SKYRUNNING_RANKS,
+  SPORT_ACHIEVEMENT_MAX_LENGTH,
+  SPORT_ACHIEVEMENTS_LIMIT,
   TOURISM_CATEGORIES,
   TOURISM_DISCIPLINE_RESULTS,
   TOURISM_RANKS,
@@ -141,6 +146,25 @@ export class AlpinismExperienceDto {
   @IsOptional()
   @IsBoolean()
   youthTourismInstructor?: boolean;
+
+  @ApiProperty({
+    description:
+      'Особые достижения альпинизма и скайраннинга. Присланный массив заменяет список целиком, null — очищает',
+    type: [String],
+    example: ['Золотой ледоруб', 'Чемпион мира'],
+    required: false,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(SPORT_ACHIEVEMENTS_LIMIT, {
+    message: `Особых достижений может быть не больше ${SPORT_ACHIEVEMENTS_LIMIT}`,
+  })
+  @IsString({ each: true })
+  @MaxLength(SPORT_ACHIEVEMENT_MAX_LENGTH, {
+    each: true,
+    message: `Особое достижение не должно превышать ${SPORT_ACHIEVEMENT_MAX_LENGTH} символов`,
+  })
+  achievements?: string[] | null;
 }
 
 export class SkyrunningExperienceDto {
@@ -332,6 +356,25 @@ export class SportTourismExperienceDto {
   @ValidateNested()
   @Type(() => TourismDisciplinesDto)
   disciplines?: TourismDisciplinesDto;
+
+  @ApiProperty({
+    description:
+      'Особые достижения спортивного туризма. Присланный массив заменяет список целиком, null — очищает',
+    type: [String],
+    example: ['Снежный барс СССР', 'Участник забега на Эверест'],
+    required: false,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(SPORT_ACHIEVEMENTS_LIMIT, {
+    message: `Особых достижений может быть не больше ${SPORT_ACHIEVEMENTS_LIMIT}`,
+  })
+  @IsString({ each: true })
+  @MaxLength(SPORT_ACHIEVEMENT_MAX_LENGTH, {
+    each: true,
+    message: `Особое достижение не должно превышать ${SPORT_ACHIEVEMENT_MAX_LENGTH} символов`,
+  })
+  achievements?: string[] | null;
 }
 
 export class SportExperienceDto {

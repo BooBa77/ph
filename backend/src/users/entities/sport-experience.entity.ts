@@ -14,6 +14,7 @@ import {
   INSTRUCTOR_METHODIST_RANKS,
   MOUNTAIN_CATEGORIES,
   SKYRUNNING_RANKS,
+  SPORT_ACHIEVEMENTS_LIMIT,
   TOURISM_CATEGORIES,
   TOURISM_DISCIPLINE_RESULTS,
   TOURISM_RANKS,
@@ -130,6 +131,14 @@ import {
   'chk_sport_experience_tourism_norm_distance_caving',
   `"tourism_norm_distance_caving" IN (${sqlValues(TOURISM_DISCIPLINE_RESULTS)})`,
 )
+@Check(
+  'chk_sport_experience_alpinism_achievements_count',
+  `cardinality("alpinism_achievements") <= ${SPORT_ACHIEVEMENTS_LIMIT}`,
+)
+@Check(
+  'chk_sport_experience_tourism_achievements_count',
+  `cardinality("tourism_achievements") <= ${SPORT_ACHIEVEMENTS_LIMIT}`,
+)
 export class SportExperience {
   @PrimaryColumn({ name: 'user_id', type: 'uuid' })
   userId: string;
@@ -227,6 +236,24 @@ export class SportExperience {
     default: false,
   })
   alpinismYouthTourismInstructor: boolean;
+
+  /**
+   * Особые достижения альпинизма и скайраннинга — свободный текст, которого
+   * нет в разрядных требованиях («Золотой ледоруб», «Чемпион мира»).
+   *
+   * Массив `text[]`, а не отдельная таблица: строк не бывает сотен, порядок
+   * задаёт человек, а читаются они всегда вместе со всей строкой опыта —
+   * join на каждый профиль был бы дороже, чем польза. В отличие от словарей,
+   * CHECK проверяет только количество: текст придумывает человек, и списка,
+   * по которому его можно сверить, нет.
+   */
+  @Column({
+    name: 'alpinism_achievements',
+    type: 'text',
+    array: true,
+    default: () => "'{}'",
+  })
+  alpinismAchievements: string[];
 
   // ─── Скайраннинг ───
 
@@ -354,4 +381,13 @@ export class SportExperience {
     nullable: true,
   })
   tourismNormDistanceCaving: TourismDisciplineResult | null;
+
+  /** Особые достижения спортивного туризма: тот же свободный текст. */
+  @Column({
+    name: 'tourism_achievements',
+    type: 'text',
+    array: true,
+    default: () => "'{}'",
+  })
+  tourismAchievements: string[];
 }

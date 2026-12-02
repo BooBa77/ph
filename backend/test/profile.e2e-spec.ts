@@ -233,6 +233,7 @@ describe('Профиль: диета и спортивный опыт (e2e)', ()
         instructorGuideLicense: null,
         youthTourismOrganizer: false,
         youthTourismInstructor: false,
+        achievements: [],
       },
       skyrunning: { rank: 'I' },
       sportTourism: {
@@ -255,6 +256,7 @@ describe('Профиль: диета и спортивный опыт (e2e)', ()
           distanceWater: null,
           distanceCaving: null,
         },
+        achievements: [],
       },
     });
 
@@ -276,6 +278,7 @@ describe('Профиль: диета и спортивный опыт (e2e)', ()
       instructorGuideLicense: null,
       youthTourismOrganizer: false,
       youthTourismInstructor: false,
+      achievements: [],
     });
     expect(
       response.body.sportExperience.sportTourism.maxCategories.hiking,
@@ -410,6 +413,71 @@ describe('Профиль: диета и спортивный опыт (e2e)', ()
     // Пустая строка (все NULL и снятая галочка) удаляется: «опыт не
     // заполнен» и «заполнен пустым» — одно состояние.
     expect(response.body.sportExperience).toBeNull();
+    expect(await experienceRows()).toBe(0);
+  });
+
+  /**
+   * Особые достижения (02.12.2026): свободный текст, произвольное число
+   * строк. Массив приходит целиком, пустые строки отбрасываются, `null`
+   * очищает список; пустой список не держит строку опыта.
+   */
+  it('сохраняет особые достижения и очищает их', async () => {
+    const response = await patchMe({
+      sportExperience: {
+        alpinism: { achievements: [' Золотой ледоруб ', '  '] },
+        sportTourism: { achievements: ['Снежный барс СССР'] },
+      },
+    }).expect(200);
+
+    expect(response.body.sportExperience.alpinism.achievements).toEqual([
+      'Золотой ледоруб',
+    ]);
+    expect(response.body.sportExperience.sportTourism.achievements).toEqual([
+      'Снежный барс СССР',
+    ]);
+    expect(await experienceRows()).toBe(1);
+
+    const cleared = await patchMe({
+      sportExperience: { alpinism: { achievements: [] } },
+    }).expect(200);
+
+    // Пустой список альпинизма не затирает достижения туризма: PATCH
+    // частичный, как и у остальных полей.
+    expect(cleared.body.sportExperience.alpinism.achievements).toEqual([]);
+    expect(cleared.body.sportExperience.sportTourism.achievements).toEqual([
+      'Снежный барс СССР',
+    ]);
+
+    const nulled = await patchMe({
+      sportExperience: { sportTourism: { achievements: null } },
+    }).expect(200);
+
+    // Кроме достижений ничего не заполнено — строка удаляется целиком.
+    expect(nulled.body.sportExperience).toBeNull();
+    expect(await experienceRows()).toBe(0);
+  });
+
+  it('проверяет количество и длину особых достижений', async () => {
+    await patchMe({
+      sportExperience: {
+        alpinism: {
+          achievements: Array.from(
+            { length: 21 },
+            (_, index) => `Достижение ${index}`,
+          ),
+        },
+      },
+    }).expect(400);
+
+    await patchMe({
+      sportExperience: { alpinism: { achievements: ['x'.repeat(201)] } },
+    }).expect(400);
+
+    await patchMe({
+      sportExperience: { alpinism: { achievements: [42] } },
+    }).expect(400);
+
+    // Ни один отказ не создал строку.
     expect(await experienceRows()).toBe(0);
   });
 
