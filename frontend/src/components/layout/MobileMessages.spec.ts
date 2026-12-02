@@ -4,6 +4,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import MobileMessages from '@/components/layout/MobileMessages.vue'
+import { useConversationsStore } from '@/stores/conversations'
 import type { Conversation } from '@/types/conversations'
 import type { AppNotification, NotificationSectionDto } from '@/types/notifications'
 
@@ -182,14 +183,16 @@ describe('MobileMessages — секции походов', () => {
     expect(panel.find('[data-test^="mobile-notifications-"]').exists()).toBe(false)
   })
 
-  it('все чаты прочитаны — конверт остаётся, счётчика нет', async () => {
+  it('все чаты прочитаны — конверта в углу нет', async () => {
     listConversations.mockResolvedValue({
       conversations: [directChat({ unreadCount: 0 })],
     })
 
     const panel = await mountPanel()
 
-    expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(true)
+    // 02.12.2026: прочитанные диалоги живут секцией «Сообщения» на Главной,
+    // в углу конверт не висит.
+    expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(false)
     expect(
       panel.find('[data-test="mobile-notifications-personal-badge"]').exists(),
     ).toBe(false)
@@ -287,23 +290,22 @@ describe('MobileMessages — секции походов', () => {
   })
 
   /**
-   * Скрыли последний прочитанный чат — показывать нечего, панель
-   * закрывается сама, конверт исчезает (02.12.2026).
+   * 02.12.2026: конверт — только признак непрочитанного. Как только
+   * непрочитанных не осталось, кнопка исчезает; список прочитанных
+   * доступен секцией «Сообщения» на Главной.
    */
-  it('скрытие последнего чата закрывает панель и убирает конверт', async () => {
-    listConversations.mockResolvedValue({
-      conversations: [directChat({ unreadCount: 0 })],
-    })
-
+  it('после прочтения конверт исчезает, панель можно закрыть', async () => {
     const panel = await mountPanel()
     await panel.get('[data-test="mobile-notifications-personal"]').trigger('click')
 
-    await panel.get('[data-test="mobile-messages-chat-hide-7"]').trigger('click')
+    const feed = useConversationsStore()
+    feed.rows = [directChat({ unreadCount: 0 })]
     await flushPromises()
 
-    expect(setConversationHidden).toHaveBeenCalledWith('7', true)
-    expect(panel.find('[data-test="mobile-messages-panel"]').exists()).toBe(false)
     expect(panel.find('[data-test="mobile-notifications-personal"]').exists()).toBe(false)
+
+    await panel.get('[data-test="mobile-messages-close"]').trigger('click')
+    expect(panel.find('[data-test="mobile-messages-panel"]').exists()).toBe(false)
   })
 
   it('на экране диалога ни иконок, ни панели', async () => {

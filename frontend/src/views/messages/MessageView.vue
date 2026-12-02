@@ -103,7 +103,7 @@ async function toggleMuted(): Promise<void> {
 }
 
 /**
- * «Показывать чат в разделе» (02.12.2026).
+ * «Показывать чат в уведомлениях» (02.12.2026).
  *
  * Флаг ставит ту же отметку `hidden_at`, что крестик у строки в колонке:
  * снятый флаг — чат исчезнет из «Сообщений», пока в нём не появится новое
@@ -155,15 +155,40 @@ function back(): void {
       class="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3"
       data-test="message-header"
     >
-      <UserAvatar
+      <!--
+        Собеседник кликабелен (заказчик, 02.12.2026): из переписки можно
+        перейти в его профиль. У чата похода человека в шапке нет — там
+        остаётся название чата и ссылка на поход.
+      -->
+      <RouterLink
         v-if="conversation.peer"
-        :src="conversation.peer.avatarUrl"
-        :alt="conversation.peer.displayName"
-        :size="40"
-      />
+        :to="{ name: 'person', params: { id: conversation.peer.id } }"
+        class="shrink-0"
+        :aria-label="`Профиль: ${conversation.peer.displayName}`"
+        data-test="message-peer-avatar"
+      >
+        <UserAvatar
+          :src="conversation.peer.avatarUrl"
+          :alt="conversation.peer.displayName"
+          :size="40"
+        />
+      </RouterLink>
 
       <div class="flex min-w-0 flex-col">
-        <h1 class="truncate text-lg font-semibold text-text" data-test="message-title">
+        <RouterLink
+          v-if="conversation.peer"
+          :to="{ name: 'person', params: { id: conversation.peer.id } }"
+          class="min-w-0 truncate text-lg font-semibold text-text underline-offset-2 transition-colors hover:text-primary hover:underline"
+          data-test="message-peer"
+        >
+          {{ heading }}
+        </RouterLink>
+
+        <h1
+          v-else
+          class="truncate text-lg font-semibold text-text"
+          data-test="message-title"
+        >
           {{ heading }}
         </h1>
 
@@ -195,7 +220,7 @@ function back(): void {
           data-test="message-shown"
           @change="toggleShown"
         />
-        Показывать чат в разделе
+        Показывать чат в уведомлениях
       </label>
 
       <label

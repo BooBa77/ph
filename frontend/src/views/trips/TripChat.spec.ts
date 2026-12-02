@@ -354,6 +354,8 @@ describe('TripChat', () => {
 
     const input = wrapper.find('[data-test="chat-edit-input"]')
     expect((input.element as HTMLTextAreaElement).value).toBe('Опечатка')
+    // Форма чата скрыта, пока идёт правка (02.12.2026).
+    expect(wrapper.find('[data-test="chat-send"]').exists()).toBe(false)
 
     await input.setValue('  Исправлено  ')
     await wrapper.find('[data-test="chat-edit-save"]').trigger('click')
@@ -367,6 +369,7 @@ describe('TripChat', () => {
     )
     expect(wrapper.find('[data-test="chat-message-1"]').text()).toContain('Исправлено')
     expect(wrapper.find('[data-test="chat-edit-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="chat-send"]').exists()).toBe(true)
   })
 
   it('у прочитанного своего сообщения нет иконок, а жирный снят', async () => {

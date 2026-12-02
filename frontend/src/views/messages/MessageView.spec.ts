@@ -127,6 +127,7 @@ async function openScreen(path = '/messages/7') {
     history: createMemoryHistory(),
     routes: [
       { path: '/messages/:id', name: 'messages', component: MessageView },
+      { path: '/people/:id', name: 'person', component: { template: '<div />' } },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
       { path: '/', name: 'home', component: { template: '<div />' } },
     ],
@@ -174,7 +175,11 @@ describe('MessageView', () => {
     const { wrapper } = await openScreen()
 
     expect(mocks.getConversation).toHaveBeenCalledWith('7')
-    expect(wrapper.find('[data-test="message-title"]').text()).toBe('Анна')
+    // Собеседник в шапке — ссылка в его профиль (заказчик, 02.12.2026).
+    expect(wrapper.get('[data-test="message-peer"]').text()).toBe('Анна')
+    expect(wrapper.get('[data-test="message-peer"]').attributes('href')).toBe(
+      '/people/peer',
+    )
     expect(wrapper.find('[data-test="message-trip"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="message-list"]').text()).toContain('Привет')
   })
@@ -302,11 +307,11 @@ describe('MessageView', () => {
 
       expect(wrapper.find('[data-test="message-edit"]').exists()).toBe(true)
       expect(wrapper.find('[data-test="message-delete"]').exists()).toBe(true)
-      // Кнопки-иконки: 24×24, `currentColor`, с подписью для скринридера.
+      // Иконки меню «⋯»: 20×20 (02.12.2026), `currentColor`, с подписью.
       const button = wrapper.find('[data-test="message-edit"]')
       expect(button.attributes('title')).toBe('Изменить сообщение')
       expect(button.attributes('aria-label')).toBe('Изменить сообщение')
-      expect(wrapper.find('[data-test="message-edit"] svg').attributes('width')).toBe('24')
+      expect(wrapper.find('[data-test="message-edit"] svg').attributes('width')).toBe('20')
       expect(wrapper.find('[data-test="message-edit"] svg').attributes('stroke')).toBe(
         'currentColor',
       )

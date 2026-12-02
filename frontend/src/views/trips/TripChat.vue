@@ -105,13 +105,24 @@ function canModify(message: TripMessage): boolean {
   return message.action === null || message.action === undefined
 }
 
-function startEdit(message: TripMessage): void {
+async function startEdit(message: TripMessage): Promise<void> {
   if (!canModify(message) || isSavingEdit.value) return
 
   editingId.value = message.id
   editDraft.value = message.body
   deletingId.value = null
   error.value = null
+
+  // Форма чата скрыта, пока идёт правка; редактор правки подводим к
+  // видимой части списка, чтобы текст не оказался за краем.
+  await nextTick()
+  const form = listEl.value?.querySelector<HTMLElement>(
+    '[data-test="chat-edit-form"]',
+  )
+
+  if (form && typeof form.scrollIntoView === 'function') {
+    form.scrollIntoView({ block: 'nearest' })
+  }
 }
 
 function cancelEdit(): void {
@@ -689,7 +700,9 @@ async function toggleMuted(): Promise<void> {
       </li>
     </ol>
 
-    <form class="flex flex-col gap-2" @submit.prevent="send">
+    <!-- Пока правится сообщение, форма чата скрыта (02.12.2026): второй
+         набор инструментов внизу мешал видеть редактируемую строку. -->
+    <form v-if="editingId === null" class="flex flex-col gap-2" @submit.prevent="send">
       <MarkdownEditor
         v-model="draft"
         :objects="false"

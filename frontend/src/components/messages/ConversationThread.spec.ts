@@ -461,10 +461,19 @@ describe('ConversationThread', () => {
     const form = wrapper.find('[data-test="message-edit-input"]')
 
     expect(form.exists()).toBe(true)
+    // Пока идёт правка, форма чата с инструментами скрыта (02.12.2026).
+    expect(wrapper.find('[data-test="message-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="message-send"]').exists()).toBe(false)
     expect(form.find('[data-test="md-bold"]').exists()).toBe(true)
     expect(form.find('[data-test="md-date"]').exists()).toBe(true)
     expect(form.find('[data-test="md-emoji"]').exists()).toBe(true)
     expect(form.find('[data-test="md-object"]').exists()).toBe(true)
     expect(form.find('[data-test="md-editor"]').text()).toContain('Опечатка')
+
+    await wrapper.get('[data-test="message-edit-cancel"]').trigger('click')
+    await flushPromises()
+
+    // Отменили — форма чата снова на месте.
+    expect(wrapper.find('[data-test="message-input"]').exists()).toBe(true)
   })
 })
