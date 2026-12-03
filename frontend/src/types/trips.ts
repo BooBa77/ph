@@ -125,6 +125,15 @@ export interface GeoObject {
   name: string
   type: string
   url: string | null
+  /**
+   * Координаты WGS 84; `null` — у источника их нет. Необязательны, потому
+   * что `GeoObject` собирают и локально (например, уже выбранная цель
+   * похода), а не только читают из ответа API.
+   */
+  latitude?: number | null
+  longitude?: number | null
+  /** `exact` — GPS-точка сайта, `scheme` — пересчёт со схемы (приближение). */
+  coordSource?: 'exact' | 'scheme' | null
   parentId: string | null
   parentName: string | null
 }

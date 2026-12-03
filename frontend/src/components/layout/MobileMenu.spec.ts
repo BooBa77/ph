@@ -141,8 +141,9 @@ describe('MobileMenu', () => {
     await openMenu(wrapper)
 
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Разделы сайта')
-    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(10)
+    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
     expect(wrapper.text()).toContain('Походы')
+    expect(wrapper.text()).toContain('Объекты')
     expect(wrapper.text()).toContain('Настройки')
   })
 
@@ -155,7 +156,7 @@ describe('MobileMenu', () => {
 
     // Тот же список, что в колонке на десктопе: один пункт добавляется
     // по флагу профиля, а не отдельным списком в этом компоненте.
-    expect(links).toHaveLength(11)
+    expect(links).toHaveLength(12)
     expect(links.at(-1)?.text()).toBe('Админка')
     expect(links.at(-1)?.attributes('href')).toBe('/admin')
   })
@@ -165,7 +166,7 @@ describe('MobileMenu', () => {
     const { wrapper } = await mountMenu()
     await openMenu(wrapper)
 
-    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(10)
+    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
     expect(wrapper.text()).not.toContain('Админка')
   })
 
@@ -199,7 +200,7 @@ describe('MobileMenu', () => {
     // Два меню не подменяют друг друга: шапка всегда открывает сайт.
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Разделы сайта')
     expect(wrapper.findAll('[data-test="mobile-menu-tab"]')).toHaveLength(0)
-    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(10)
+    expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
   })
 
   it('подсвечивает активную вкладку похода', async () => {

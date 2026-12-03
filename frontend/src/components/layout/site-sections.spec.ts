@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest'
+
+import { SITE_SECTIONS, siteSections } from '@/components/layout/site-sections'
+
+/**
+ * Пункт «Объекты» в меню (03.12.2026).
+ *
+ * Место в списке — решение заказчика: объекты стоят после «Походов» и до
+ * «Контактов», потому что это места, куда идут в поход. Порядок проверяем
+ * по индексам, а не глазами: перестановка пункта не ломает ни типы, ни
+ * сборку, и заметить её можно только так.
+ */
+describe('site-sections: объекты', () => {
+  it('пункт «Объекты» идёт сразу после «Походов»', () => {
+    const trips = SITE_SECTIONS.findIndex((section) => section.to === '/trips')
+    const objects = SITE_SECTIONS.findIndex((section) => section.to === '/objects')
+
+    expect(objects).toBe(trips + 1)
+  })
+
+  it('«Объекты» стоят до «Контактов»', () => {
+    const objects = SITE_SECTIONS.findIndex((section) => section.to === '/objects')
+    const people = SITE_SECTIONS.findIndex((section) => section.to === '/people')
+
+    expect(objects).toBeLessThan(people)
+  })
+
+  it('у пункта иконка заснеженной вершины и адрес /objects', () => {
+    const objects = SITE_SECTIONS.find((section) => section.to === '/objects')
+
+    expect(objects).toMatchObject({ label: 'Объекты', icon: 'peak' })
+  })
+
+  it('админка по-прежнему добавляется в конец, а не растворяется в списке', () => {
+    const sections = siteSections(true)
+
+    expect(sections.at(-1)?.to).toBe('/admin')
+    expect(siteSections(false).some((section) => section.to === '/admin')).toBe(false)
+  })
+})

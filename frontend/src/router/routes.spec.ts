@@ -45,3 +45,29 @@ describe('маршруты админки', () => {
     expect(requiresAuth).toBe(true)
   })
 })
+
+/**
+ * Адрес раздела «Объекты» (03.12.2026).
+ *
+ * Раздел верхнего уровня, а не ребёнок «Походов»: у него свой пункт меню,
+ * и подсветка должна работать на самом `/objects`. Выбранный объект живёт
+ * в query (`?object=`), поэтому сам маршрут один — без `/:id`, иначе
+ * перезагрузка страницы теряла бы карточку.
+ */
+describe('маршрут объектов', () => {
+  it('/objects — раздел верхнего уровня', () => {
+    expect(router.resolve('/objects').name).toBe('objects')
+    expect(router.resolve('/objects').matched).toHaveLength(1)
+  })
+
+  it('объект выбирается query-параметром, а не отдельным адресом', () => {
+    const resolved = router.resolve('/objects?object=1774')
+
+    expect(resolved.name).toBe('objects')
+    expect(resolved.query.object).toBe('1774')
+  })
+
+  it('раздел закрыт авторизацией', () => {
+    expect(router.resolve('/objects').meta.requiresAuth).toBe(true)
+  })
+})
