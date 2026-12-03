@@ -11,8 +11,8 @@ import type { GeoObject } from '@/types/trips'
  *
  * Заказчик: новый раздел сайдбара с иконкой заснеженной вершины. На странице
  * выбор объекта, затем карточка: тип, название, местоположение и ссылка на
- * «Природу Байкала». **GPS-координаты — главное**, ради чего раздел и
- * делался, поэтому они вынесены отдельным блоком, а не спрятаны в строку.
+ * «Природу Байкала». **Координаты нужны ради карты**, поэтому карта —
+ * отдельный блок, а не строка в тексте.
  *
  * **Выбранный объект живёт в адресе** (`?object=<id>`), а не только в памяти:
  * ссылку на объект можно послать, а перезагрузка не сбрасывает карточку.
@@ -22,11 +22,14 @@ import type { GeoObject } from '@/types/trips'
  * **Точность показывается честно.** У сайта два источника координат: точные
  * GPS-точки (`exact`) и пересчёт со схемы района (`scheme`). Второе — ошибка
  * в сотни метров, и рисовать его как точное нельзя: в горах по такой точке
- * ходят не туда. Поэтому у приближения стоит «≈» и подпись «по схеме сайта».
+ * ходят не туда. Поэтому у приближения стоит «≈», подпись «по схеме сайта»
+ * и карта на шаг шире.
  *
- * **Своей карты нет.** Раздел не рисует карту, а даёт координаты текстом и
- * ссылки на OSM и Яндекс.Карты: встроенная карта — отдельная инфраструктура,
- * а здесь нужны факты и переход, а не ещё один движок.
+ * **Карта — nakarte.me во фрейме** (03.12.2026, выбор заказчика). Цифры
+ * координат из карточки убраны: он сказал, что они не нужны, а нужна карта.
+ * Свой движок не поднимаем: `iframe` с точкой в адресе не требует ни тайлов,
+ * ни ключей. Ссылка «Открыть на nakarte.me» — на случай, если фрейм не
+ * загрузился или нужен весь экран.
  *
  * **Район — это тоже объект.** Заказчик (03.12.2026): район в карточке должен
  * быть кликабельным и открывать свой объект. Переход по районам — это стек,
@@ -57,24 +60,29 @@ const coordinates = computed(() => {
 
 const hasCoordinates = computed(() => coordinates.value !== null)
 
-/** Широта и долгота — шесть знаков: это точность исходных данных. */
-const coordinatesText = computed(() => {
+/**
+ * Карта — nakarte.me во фрейме (03.12.2026).
+ *
+ * Заказчик: цифры координат человеку не нужны, они искались ради карты;
+ * способ — «попробовать фрейм с картой в секции объекта».
+ *
+ * Точка задаётся параметром `nktp=широта/долгота/имя` (путевая точка),
+ * положение — `m=зум/широта/долгота`, контролы свернуть — `min=1/1/1/1`;
+ * формат из https://docs.nakarte.me/hashParams.html. Слои не задаём: пусть
+ * остаётся тот, что сайт показывает по умолчанию.
+ *
+ * **Приближение открываем на шаг шире.** Точка `scheme` ошибается на сотни
+ * метров; масштаб 13 рисовал бы её как точную. Ширина карты — часть честной
+ * пометки, а не украшение.
+ */
+const nakarteUrl = computed(() => {
   const point = coordinates.value
-  return point === null ? '' : `${point.lat.toFixed(6)}, ${point.lng.toFixed(6)}`
-})
+  const object = selected.value
+  if (point === null || object === null) return null
 
-/** Ссылка на OSM с точкой и масштабом 13: район вершины, а не весь Байкал. */
-const osmUrl = computed(() => {
-  const point = coordinates.value
-  if (point === null) return '#'
-  return `https://www.openstreetmap.org/?mlat=${point.lat}&mlon=${point.lng}#map=13/${point.lat}/${point.lng}`
-})
-
-/** Яндекс ждёт `pt=долгота,широта` — порядок обратный привычному. */
-const yandexUrl = computed(() => {
-  const point = coordinates.value
-  if (point === null) return '#'
-  return `https://yandex.ru/maps/?pt=${point.lng},${point.lat}&z=13&l=map`
+  const zoom = object.coordSource === 'scheme' ? 12 : 13
+  const name = encodeURIComponent(object.name)
+  return `https://nakarte.me/#m=${zoom}/${point.lat}/${point.lng}&nktp=${point.lat}/${point.lng}/${name}&min=1/1/1/1`
 })
 
 async function loadObject(id: string, remember?: string): Promise<void> {
@@ -252,13 +260,23 @@ function clearSelection(): void {
         </div>
 
         <div class="mt-4 rounded-xl border border-border bg-bg p-3">
-          <p class="text-xs uppercase tracking-wide text-muted">GPS-координаты</p>
+          <p class="text-xs uppercase tracking-wide text-muted">На карте</p>
 
           <template v-if="hasCoordinates">
-            <p class="mt-1 font-mono text-lg text-text" data-test="object-coordinates">
-              {{ coordinatesText }}
-            </p>
-            <p class="text-xs text-muted">широта, долгота · WGS 84</p>
+            <div
+              class="mt-2 overflow-hidden rounded-lg border border-border bg-white"
+              data-test="object-map"
+            >
+              <iframe
+                :src="nakarteUrl ?? undefined"
+                :title="`Карта: ${selected.name}`"
+                class="block h-72 w-full border-0 sm:h-80"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                allowfullscreen
+                data-test="object-map-frame"
+              />
+            </div>
 
             <p
               v-if="selected.coordSource === 'scheme'"
@@ -266,30 +284,23 @@ function clearSelection(): void {
               data-test="object-approx"
             >
               ≈ По схеме сайта — точность порядка сотни метров, для навигации
-              не годится.
+              не годится. Поэтому карта открыта шире.
             </p>
             <p v-else class="mt-2 text-sm text-green-700" data-test="object-exact">
               Точные GPS-координаты сайта.
             </p>
 
-            <div class="mt-3 flex flex-wrap gap-2" data-test="object-map-links">
+            <p class="mt-2">
               <a
-                :href="osmUrl"
+                :href="nakarteUrl ?? '#'"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="rounded-lg border border-border bg-white px-2 py-1 text-xs text-primary transition-colors hover:border-primary"
+                class="text-sm text-primary underline decoration-primary/40 underline-offset-2"
+                data-test="object-map-link"
               >
-                На карте OSM
+                Открыть на nakarte.me
               </a>
-              <a
-                :href="yandexUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="rounded-lg border border-border bg-white px-2 py-1 text-xs text-primary transition-colors hover:border-primary"
-              >
-                На карте Яндекса
-              </a>
-            </div>
+            </p>
           </template>
 
           <p v-else class="mt-1 text-sm text-muted" data-test="object-no-coordinates">

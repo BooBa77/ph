@@ -85,28 +85,33 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-type"]').text()).toBe('вершина')
     expect(wrapper.find('[data-test="object-name"]').text()).toBe('Мунку-Сардык')
     expect(wrapper.find('[data-test="object-location"]').text()).toContain('Мунку-Сардык')
-    expect(wrapper.find('[data-test="object-coordinates"]').text()).toBe(
-      '51.719281, 100.596998',
-    )
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
   })
 
-  it('точные координаты подписаны как точные и ведут на OSM и Яндекс', async () => {
+  it('карта — nakarte во фрейме, с точкой и именем объекта', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([MUNKU])
 
     const wrapper = mount(ObjectsView)
     await flushPromises()
 
-    expect(wrapper.find('[data-test="object-exact"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="object-approx"]').exists()).toBe(false)
+    const frame = wrapper.find('[data-test="object-map-frame"]')
+    const src = frame.attributes('src') ?? ''
 
-    const [osm, yandex] = wrapper.find('[data-test="object-map-links"]').findAll('a')
-    expect(osm?.attributes('href')).toContain('mlat=51.719281')
-    expect(yandex?.attributes('href')).toContain('pt=100.596998,51.719281')
-    expect(osm?.attributes('target')).toBe('_blank')
+    expect(src).toContain('https://nakarte.me/#m=13/51.719281/100.596998')
+    expect(src).toContain('nktp=51.719281/100.596998/%D0%9C%D1%83%D0%BD%D0%BA%D1%83')
+    expect(src).toContain('min=1/1/1/1')
+    expect(frame.attributes('title')).toBe('Карта: Мунку-Сардык')
+    expect(frame.attributes('loading')).toBe('lazy')
+    expect(wrapper.find('[data-test="object-exact"]').exists()).toBe(true)
+
+    const link = wrapper.find('[data-test="object-map-link"]')
+    expect(link.attributes('href')).toBe(src)
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toContain('noopener')
   })
 
-  it('приближение помечено «≈» и подписью «по схеме сайта»', async () => {
+  it('приближение помечено «≈» и открыто на шаг шире', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([
       { ...MUNKU, latitude: 51.7196, longitude: 100.5982, coordSource: 'scheme' },
@@ -119,6 +124,9 @@ describe('ObjectsView', () => {
     expect(approx.text()).toContain('≈')
     expect(approx.text()).toContain('По схеме сайта')
     expect(wrapper.find('[data-test="object-exact"]').exists()).toBe(false)
+
+    const src = wrapper.find('[data-test="object-map-frame"]').attributes('src') ?? ''
+    expect(src).toContain('#m=12/51.7196/100.5982')
   })
 
   it('без координат не рисует ссылки на карты и говорит об этом прямо', async () => {
@@ -131,7 +139,8 @@ describe('ObjectsView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="object-no-coordinates"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="object-map-links"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-map-link"]').exists()).toBe(false)
   })
 
   it('без url не рисует ссылку на источник, но подпись про данные остаётся', async () => {
