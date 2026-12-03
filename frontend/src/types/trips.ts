@@ -154,17 +154,26 @@ export function geoObjectLabel(object: GeoObject): string {
 /**
  * Поход, в чьём маршруте есть объект.
  *
- * Это строка списка, а не карточка ленты: имени похода (цели), дат и
- * отметки отмены хватает, чтобы понять «когда и куда». Ни анонса, ни
- * состава, ни цен сервер сюда не отдаёт — под объектом это лишнее.
+ * Это строка списка, а не карточка ленты: участников и дат хватает, чтобы
+ * понять «кто и когда». Цель в строке не показывается — под объектом она
+ * почти всегда совпадает с его именем (замечание заказчика 03.12.2026),
+ * поэтому `title` остался только запасным именем строки.
+ *
+ * Список — только завершённые неотменённые походы; `completedAt` поэтому
+ * всегда заполнен, а поля отмены здесь нет.
  */
+export interface ObjectRelationTripParticipant {
+  id: string
+  displayName: string
+}
+
 export interface ObjectRelationTrip {
   id: string
   title: string
+  participants: ObjectRelationTripParticipant[]
   startsAt: string | null
   endsAt: string | null
   completedAt: string | null
-  cancelledAt: string | null
 }
 
 /**

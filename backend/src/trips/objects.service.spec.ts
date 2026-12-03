@@ -13,8 +13,9 @@ import { ObjectsService } from './objects.service';
  *
  * У списков вокруг объекта (походы и люди) проверяется то, что нельзя
  * увидеть в ответе, но можно потерять в запросе: правило видимости похода,
- * условие «был» (`completed_at`, `cancelled_at`, `going`), сортировка
- * и счётчик `total` отдельно от усечённого `items`.
+ * «только состоявшиеся» (`completed_at`, `cancelled_at`), состав строки
+ * похода, условие «был» (`going`), сортировка и счётчик `total` отдельно
+ * от усечённого `items`.
  */
 const repository = {
   existsBy: vi.fn(),
@@ -109,10 +110,13 @@ describe('ObjectsService: походы и люди вокруг объекта',
         {
           id: '193',
           title: 'Хамар-Дабан',
+          participants: [
+            { id: 'user-mikhail', displayName: 'Михаил' },
+            { id: 'user-anna', displayName: 'Анна' },
+          ],
           startsAt: new Date('2026-11-14T02:00:00.000Z'),
           endsAt: new Date('2026-11-18T10:00:00.000Z'),
           completedAt: new Date('2026-11-22T07:40:39.847Z'),
-          cancelledAt: null,
           total: '3',
         },
       ])
@@ -133,10 +137,13 @@ describe('ObjectsService: походы и люди вокруг объекта',
         {
           id: '193',
           title: 'Хамар-Дабан',
+          participants: [
+            { id: 'user-mikhail', displayName: 'Михаил' },
+            { id: 'user-anna', displayName: 'Анна' },
+          ],
           startsAt: '2026-11-14T02:00:00.000Z',
           endsAt: '2026-11-18T10:00:00.000Z',
           completedAt: '2026-11-22T07:40:39.847Z',
-          cancelledAt: null,
         },
       ],
       total: 3,
@@ -179,19 +186,36 @@ describe('ObjectsService: походы и люди вокруг объекта',
     }
   });
 
-  it('походы отсортированы от нового к старому, отменённые не выброшены', async () => {
+  it('походы — только завершённые и неотменённые', async () => {
     repository.existsBy.mockResolvedValue(true);
     dataSource.query.mockResolvedValue([]);
 
     await service.relations('1', 'viewer-uuid');
 
     const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    expect(tripsSql).toContain('t.completed_at IS NOT NULL');
+    expect(tripsSql).toContain('t.cancelled_at IS NULL');
+    // Подписи «Завершён» больше нет — значит, и поля отмены в строке нет.
+    expect(tripsSql).not.toContain('t.cancelled_at AS "cancelledAt"');
     expect(tripsSql).toContain(
       'ORDER BY COALESCE(t.starts_at, t.completed_at) DESC NULLS LAST',
     );
-    // Отменённый поход не фильтруется: объект был в его маршруте.
-    expect(tripsSql).not.toContain('t.cancelled_at IS NULL');
-    expect(tripsSql).toContain('t.cancelled_at AS "cancelledAt"');
+  });
+
+  it('в строке похода — идущие участники, организатор первым', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    await service.relations('1', 'viewer-uuid');
+
+    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    expect(tripsSql).toContain('json_agg');
+    expect(tripsSql).toContain("person.status = 'going'");
+    // Организатор идёт первым, если он в составе; остальные — по имени.
+    expect(tripsSql).toContain(
+      'ORDER BY (person.user_id = t.organizer_user_id) DESC',
+    );
+    expect(tripsSql).toContain('participant.display_name ASC');
   });
 
   it('люди — только участники завершённых, неотменённых походов', async () => {

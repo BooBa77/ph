@@ -12,10 +12,11 @@ import ObjectsView from '@/views/objects/ObjectsView.vue'
  * источник. Отдельно — пустое состояние «Выбери объект»: без него пустая
  * страница выглядит сломанной.
  *
- * С 03.12.2026 под карточкой — «Походы» и «Люди». Здесь проверяется не
- * вёрстка, а поведение: строки ведут на `/trips/:id` и `/people/:id`,
- * пустые секции не рисуются, больше десяти строк сворачиваются, а
- * усечённый сервером список не выдаёт себя за полный.
+ * С 03.12.2026 под карточкой — «Походы» и «Бывалые туристы». Здесь
+ * проверяется не вёрстка, а поведение: строки походов показывают имена
+ * участников (организатор первым), а не цель; строки ведут на `/trips/:id`
+ * и `/people/:id`; пустые секции не рисуются, больше десяти строк
+ * сворачиваются, а усечённый сервером список не выдаёт себя за полный.
  *
  * `useRoute`/`useRouter` подменены: экран читает `?object=` и пишет его
  * обратно, а настоящий роутер в юнит-тесте тянет всю историю переходов.
@@ -97,19 +98,22 @@ const CHILD_LAKE = {
 const RELATION_TRIP = {
   id: '193',
   title: 'Хамар-Дабан',
+  participants: [
+    { id: 'user-mikhail', displayName: 'Михаил' },
+    { id: 'user-anna', displayName: 'Анна' },
+  ],
   startsAt: '2026-11-14T02:00:00.000Z',
   endsAt: '2026-11-18T10:00:00.000Z',
   completedAt: '2026-11-22T07:40:39.847Z',
-  cancelledAt: null,
 }
 
-const RELATION_TRIP_PLAN = {
+const RELATION_TRIP_NO_DATES = {
   id: '194',
   title: 'Хамар-Дабан',
+  participants: [{ id: 'user-anna', displayName: 'Анна' }],
   startsAt: null,
   endsAt: null,
-  completedAt: null,
-  cancelledAt: null,
+  completedAt: '2026-11-22T07:40:39.847Z',
 }
 
 const RELATION_PERSON = {
@@ -215,7 +219,7 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-map-link"]').exists()).toBe(false)
   })
 
-  it('без url не рисует ссылку на источник, но подпись про данные остаётся', async () => {
+  it('без url не рисует ссылку на источник и не оставляет подписи про данные', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([{ ...MUNKU, url: null }])
 
@@ -223,9 +227,20 @@ describe('ObjectsView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="object-source-link"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="object-source-note"]').text()).toContain(
-      'nature.baikal.ru',
-    )
+    // Замечание заказчика 03.12.2026: подписи «Данные и ссылка: …» больше нет.
+    expect(wrapper.find('[data-test="object-source-note"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Данные и ссылка')
+  })
+
+  it('у объекта с url есть только ссылка на источник, без подписи', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-source-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-source-note"]').exists()).toBe(false)
   })
 
   it('выбор объекта пишет id в адрес и показывает карточку', async () => {
@@ -382,11 +397,11 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
   })
 
-  it('под карточкой показывает походы и людей и ведёт на их страницы', async () => {
+  it('поход показывает участников, а не цель; люди называются «Бывалые туристы»', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([MUNKU])
     mocks.getObjectRelations.mockResolvedValue({
-      trips: { items: [RELATION_TRIP, RELATION_TRIP_PLAN], total: 2 },
+      trips: { items: [RELATION_TRIP, RELATION_TRIP_NO_DATES], total: 2 },
       people: { items: [RELATION_PERSON], total: 1 },
     })
 
@@ -399,14 +414,18 @@ describe('ObjectsView', () => {
 
     const trips = wrapper.find('[data-test="object-trips"]')
     expect(trips.text()).toContain('Походы')
-    expect(trips.text()).toContain('Хамар-Дабан')
-    // Завершённый поход подписан отметкой завершения, а не стадией.
-    expect(trips.text()).toContain('Завершён')
+    // Замечание заказчика: цель под объектом повторяет имя объекта, поэтому
+    // поход представляют идущие люди, организатор первым.
+    expect(trips.text()).toContain('Михаил, Анна')
+    expect(trips.text()).not.toContain('Хамар-Дабан')
+    // «Завершён» в этом списке не пишется: других походов тут нет.
+    expect(trips.text()).not.toContain('Завершён')
     // Поход без дат честно говорит об этом.
     expect(trips.text()).toContain('Без дат')
 
     const people = wrapper.find('[data-test="object-people"]')
-    expect(people.text()).toContain('Люди')
+    expect(people.text()).toContain('Бывалые туристы')
+    expect(people.text()).not.toContain('Люди')
     expect(people.text()).toContain('Анна')
     expect(people.text()).toContain('последний поход')
 
@@ -416,6 +435,25 @@ describe('ObjectsView', () => {
       { name: 'trip', params: { id: '194' } },
       { name: 'person', params: { id: 'user-anna' } },
     ])
+  })
+
+  it('если у похода не осталось идущих, строку называет цель', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: {
+        items: [{ ...RELATION_TRIP, participants: [] }],
+        total: 1,
+      },
+      people: emptyRelations().people,
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-trips"]').text()).toContain('Хамар-Дабан')
   })
 
   it('пустые списки не рисуются вовсе', async () => {

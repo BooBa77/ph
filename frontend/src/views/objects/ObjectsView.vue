@@ -45,14 +45,22 @@ import { formatTripDate, tripDatesText } from '@/utils/tripDisplay'
  * через поиск начинает стек заново.
  *
  * **Описания и фотографии не копируются** — только факты (тип, имя, район,
- * координаты) и ссылка на источник. Подпись под карточкой это фиксирует.
+ * координаты) и ссылка на источник. Отдельной подписи про источник нет:
+ * замечание заказчика 03.12.2026 — достаточно ссылки «Открыть объект
+ * на nature.baikal.ru».
  *
- * **Под карточкой — два списка (03.12.2026):** «Походы», в чьи маршруты
- * попадал объект, и «Люди», которые там побывали. Их считает сервер одним
- * ответом (`GET /api/objects/:id/relations`) и сам проверяет видимость
- * похода: приватный поход постороннему не придёт ни в одном из списков.
+ * **Под карточкой — два списка (03.12.2026):** «Походы» — завершённые
+ * походы, в чьи маршруты попадал объект, и «Бывалые туристы», которые там
+ * побывали. Их считает сервер одним ответом
+ * (`GET /api/objects/:id/relations`) и сам проверяет видимость похода:
+ * приватный поход постороннему не придёт ни в одном из списков.
  * Списки — продолжение карточки, а не отдельный экран, поэтому живут под
  * ней и грузятся вместе с детьми.
+ *
+ * **Поход представляют участники, а не цель** (замечание 03.12.2026):
+ * под объектом цель почти всегда совпадает с его именем, поэтому в строке
+ * имена идущих людей, организатор первым. «Завершён» не пишется — других
+ * походов в этом списке нет.
  */
 const route = useRoute()
 const router = useRouter()
@@ -126,8 +134,9 @@ const visiblePeople = computed(() =>
 
 /**
  * Пустые секции не рисуются вовсе: «Походы (0)» под каждой вершиной —
- * это шум. Если объект есть только в незавершённых планах, секция походов
- * будет, а «Людей» не будет; так и должно быть.
+ * это шум. В списке походов только завершённые, в «Бывалых туристах» —
+ * те, кто в них шёл; если объект был только в планах, не будет ни одной
+ * секции.
  */
 const hasRelations = computed(() => trips.value.length > 0 || people.value.length > 0)
 
@@ -355,17 +364,31 @@ function togglePeople(): void {
 }
 
 /**
- * Подпись строки похода: состояние и даты.
+ * Подпись строки похода: только даты.
  *
- * «Завершён» и «Отменён» — не `status` из базы, а отметки: в этом списке
- * важнее, состоялся поход или нет, чем стадия его подготовки. Поход без
- * дат подписывается честно — «Без дат», а не пустым местом.
+ * «Завершён» убран замечанием заказчика 03.12.2026: список состоит только
+ * из завершённых походов, и подпись повторяла бы это в каждой строке.
+ * Поход без дат подписывается честно — «Без дат», а не пустым местом.
  */
 function tripWhen(trip: ObjectRelationTrip): string {
-  const dates = tripDatesText(trip)
-  if (trip.cancelledAt) return dates ? `Отменён · ${dates}` : 'Отменён'
-  if (trip.completedAt) return dates ? `Завершён · ${dates}` : 'Завершён'
-  return dates || 'Без дат'
+  return tripDatesText(trip) || 'Без дат'
+}
+
+/**
+ * Кого показывать в строке похода: имена участников, организатор первым.
+ *
+ * Цель под объектом почти всегда совпадает с его именем, поэтому поход
+ * представляют люди (замечание заказчика 03.12.2026). Порядок уже задан
+ * сервером: организатор первым, если он идёт, дальше по имени. Если
+ * в завершённом походе почему-то не осталось идущих, остаётся имя цели —
+ * пустая строка была бы хуже.
+ */
+function tripPeople(trip: ObjectRelationTrip): string {
+  // `?? []` — на случай ответа из старого кеша: поле появилось вместе
+  // с замечанием, и кешированный ответ без него не должен ронять карточку.
+  const participants = trip.participants ?? []
+  if (participants.length === 0) return trip.title
+  return participants.map((participant) => participant.displayName).join(', ')
 }
 
 /** «Последний поход 14 ноября 2026 г.» — по дате человек и в списке. */
@@ -571,10 +594,6 @@ function clearSelection(): void {
             Открыть объект на nature.baikal.ru
           </a>
         </p>
-
-        <p class="mt-3 text-xs text-muted" data-test="object-source-note">
-          Данные и ссылка: nature.baikal.ru
-        </p>
       </article>
 
       <div v-if="hasRelations" class="mt-4 max-w-2xl space-y-4" data-test="object-relations">
@@ -592,7 +611,9 @@ function clearSelection(): void {
                 class="flex flex-col gap-0.5 rounded-lg px-2 py-1.5 no-underline transition-colors hover:bg-bg"
                 data-test="object-trip"
               >
-                <span class="truncate text-sm text-primary">{{ trip.title }}</span>
+                <span class="truncate text-sm text-primary" :title="tripPeople(trip)">
+                  {{ tripPeople(trip) }}
+                </span>
                 <span class="text-xs text-muted">{{ tripWhen(trip) }}</span>
               </RouterLink>
             </li>
@@ -622,7 +643,7 @@ function clearSelection(): void {
           class="rounded-2xl border border-border bg-surface p-4"
           data-test="object-people"
         >
-          <p class="text-xs uppercase tracking-wide text-muted">Люди</p>
+          <p class="text-xs uppercase tracking-wide text-muted">Бывалые туристы</p>
 
           <ul class="mt-2">
             <li v-for="person in visiblePeople" :key="person.id">
