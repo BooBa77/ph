@@ -1,10 +1,20 @@
 # Прод-стек PeakHunter.
 #
-# Это копия файла, который лежит на сервере:
-#   /home/dl_admin_tsy/ph-prod/docker-compose.yml
+# Источник истины — этот файл в репозитории. После перехода на чекаут
+# (deploy/README.md, §4) на сервере он лежит в git-чекауте и запускается так:
+#   cd /home/dl_admin_tsy/ph
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+#
 # Имя в репозитории другое (docker-compose.prod.yml), чтобы не путать
-# с dev-стеком в корне. На сервере файл называется docker-compose.yml —
-# так `docker compose` находит его без флага -f.
+# с dev-стеком в корне (docker-compose.yml). На сервере флаг -f
+# обязателен: иначе `docker compose` искал бы docker-compose.yml.
+#
+# `name` закрепляет имя compose-проекта. От него зависят имена
+# контейнеров (ph-prod-*) и томов (ph-prod_ph_postgres_data,
+# ph-prod_ph_uploads). Без него имя взялось бы из каталога чекаута:
+# `git clone ... ph` дал бы проект `ph` и НОВЫЕ пустые тома, то есть
+# прод остался бы без базы. Менять это значение нельзя.
 #
 # СЕКРЕТОВ ЗДЕСЬ НЕТ: значения приходят из .env, который лежит рядом на
 # сервере и в репозиторий не попадает (он в .gitignore). Переменные,
@@ -16,16 +26,19 @@
 #   EMAIL_SMTP_USER, EMAIL_SMTP_PASSWORD, EMAIL_SMTP_FROM
 #
 # Деплой (на сервере):
-#   cd /home/dl_admin_tsy/ph-prod
-#   docker compose pull && docker compose up -d
+#   cd /home/dl_admin_tsy/ph
+#   docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
 # ВАЖНО: pull только скачивает образ, но не пересоздаёт контейнеры.
 # Без up -d прод продолжит работать на старом образе.
 #
 # Все порты слушают только 127.0.0.1: наружу смотрит хостовый nginx
 # (см. nginx.host.conf), он же терминирует TLS.
 #
-# При изменении этого файла скопируйте его на сервер, иначе копии
-# разъедутся — ровно так прод однажды остался без авторизации.
+# При изменении этого файла на сервере нужен `git pull` в чекауте. Копии
+# руками больше не поддерживаются — именно так прод однажды остался без
+# авторизации.
+
+name: ph-prod
 
 services:
   frontend:

@@ -1,0 +1,4 @@
+# Скрипты на сервере запускаются напрямую, поэтому перевод строки в них
+# обязан быть LF. При core.autocrlf=true на Windows Git иначе положит в
+# рабочий каталог CRLF, и bash упадёт на «bad interpreter».
+*.sh text eol=lf
