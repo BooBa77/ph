@@ -46,6 +46,18 @@ const MUNKU = {
   parentName: 'Мунку-Сардык',
 }
 
+const DISTRICT = {
+  id: '1760',
+  name: 'Мунку-Сардык',
+  type: 'район',
+  url: null,
+  latitude: null,
+  longitude: null,
+  coordSource: null,
+  parentId: null,
+  parentName: null,
+}
+
 describe('ObjectsView', () => {
   beforeEach(() => {
     mocks.listObjects.mockReset()
@@ -72,7 +84,7 @@ describe('ObjectsView', () => {
     expect(mocks.listObjectsByIds).toHaveBeenCalledWith(['1774'])
     expect(wrapper.find('[data-test="object-type"]').text()).toBe('вершина')
     expect(wrapper.find('[data-test="object-name"]').text()).toBe('Мунку-Сардык')
-    expect(wrapper.find('[data-test="object-location"]').text()).toBe('Мунку-Сардык')
+    expect(wrapper.find('[data-test="object-location"]').text()).toContain('Мунку-Сардык')
     expect(wrapper.find('[data-test="object-coordinates"]').text()).toBe(
       '51.719281, 100.596998',
     )
@@ -154,5 +166,65 @@ describe('ObjectsView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="object-error"]').text()).toContain('нет в справочнике')
+  })
+
+  it('район кликабельный, открывает свой объект и показывает «Назад»', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockImplementation(async (ids: string[]) =>
+      ids[0] === '1760' ? [DISTRICT] : [MUNKU],
+    )
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    const district = wrapper.find('[data-test="object-district"]')
+    expect(district.text()).toBe('Мунку-Сардык')
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(false)
+
+    await district.trigger('click')
+    await flushPromises()
+
+    expect(mocks.listObjectsByIds).toHaveBeenLastCalledWith(['1760'])
+    expect(wrapper.find('[data-test="object-type"]').text()).toBe('район')
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: { object: '1760' } })
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(true)
+
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    await wrapper.find('[data-test="object-back"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.listObjectsByIds).toHaveBeenLastCalledWith(['1774'])
+    expect(wrapper.find('[data-test="object-name"]').text()).toBe('Мунку-Сардык')
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(false)
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: { object: '1774' } })
+  })
+
+  it('район без parentId — текст, а не ссылка в никуда', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([{ ...MUNKU, parentId: null }])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-location"]').text()).toContain('Мунку-Сардык')
+    expect(wrapper.find('[data-test="object-district"]').exists()).toBe(false)
+  })
+
+  it('выбор через поиск начинает путь заново — «Назад» не возвращает в старую цепочку', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockImplementation(async (ids: string[]) =>
+      ids[0] === '1760' ? [DISTRICT] : [MUNKU],
+    )
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+    await wrapper.find('[data-test="object-district"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(true)
+
+    wrapper.findComponent(GeoObjectPicker).vm.$emit('select', MUNKU)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(false)
   })
 })

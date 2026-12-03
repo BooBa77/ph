@@ -4,31 +4,35 @@ import { describe, expect, it } from 'vitest'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 
 /**
- * Иконка «Объекты» — заснеженная вершина (03.12.2026).
+ * Иконка «Объекты» — горный хребет (03.12.2026, второй заход).
  *
- * Проверяем не красоту, а контракт набора: сетка 24, `currentColor`,
- * толщина 2.4, рисунок из двух фигур (гора и снег). Толщина и цвет важны
- * не сами по себе: иконка стоит в колонке рядом с остальными, и другая
- * толщина сразу читается как чужая. Снег отдельной ломаной — чтобы гора
- * не слилась с «предупреждением» (замкнутый треугольник без детали).
+ * Заказчик забраковал прошлый знак: ровный треугольник и симметричная ломаная
+ * снега читались как «треугольник из учебника геометрии». Новый рисунок —
+ * залитый силуэт с главной вершиной, второй слева и снегом-вырезом.
+ *
+ * Проверяем контракт набора: сетка 24, `currentColor`, заливка (на 20 px
+ * контур такого силуэта рассыпается), снег — дырка в массе (`evenodd`),
+ * а не вторая фигура поверх.
  */
 describe('SidebarIcon: peak', () => {
-  it('рисует вершину и снег в общей сетке', () => {
+  it('рисует хребет в общей сетке', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'peak' } })
     const svg = wrapper.find('svg')
 
     expect(svg.attributes('viewBox')).toBe('0 0 24 24')
-    expect(svg.attributes('fill')).toBe('none')
-    expect(svg.attributes('stroke')).toBe('currentColor')
     expect(svg.attributes('stroke-width')).toBe('2.4')
-    expect(wrapper.findAll('path')).toHaveLength(2)
+    expect(wrapper.findAll('path')).toHaveLength(1)
   })
 
-  it('замкнутая гора и отдельная ломаная снега', () => {
+  it('залитый силуэт с вырезом-снежником', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'peak' } })
-    const [mountain, snow] = wrapper.findAll('path')
+    const mountain = wrapper.find('path')
 
-    expect(mountain?.attributes('d')).toContain('Z')
-    expect(snow?.attributes('d')).not.toContain('Z')
+    expect(mountain.attributes('fill')).toBe('currentColor')
+    expect(mountain.attributes('stroke')).toBe('none')
+    expect(mountain.attributes('fill-rule')).toBe('evenodd')
+    expect(mountain.attributes('d')).toContain('Z')
+    // Две вершины: вторая слева ниже главной, поэтому у ломаной три подъёма.
+    expect(mountain.attributes('d')?.match(/[Ll]/g)?.length).toBeGreaterThanOrEqual(3)
   })
 })

@@ -28,6 +28,12 @@ import type { GeoObject } from '@/types/trips'
  * ссылки на OSM и Яндекс.Карты: встроенная карта — отдельная инфраструктура,
  * а здесь нужны факты и переход, а не ещё один движок.
  *
+ * **Район — это тоже объект.** Заказчик (03.12.2026): район в карточке должен
+ * быть кликабельным и открывать свой объект. Переход по районам — это стек,
+ * поэтому после него появляется «Назад»: вернуться к горе, с которой начали,
+ * иначе путь «вершина → район → соседний район» становится тупиком. Выбор
+ * через поиск начинает стек заново.
+ *
  * **Описания и фотографии не копируются** — только факты (тип, имя, район,
  * координаты) и ссылка на источник. Подпись под карточкой это фиксирует.
  */
@@ -37,6 +43,10 @@ const router = useRouter()
 const selected = ref<GeoObject | null>(null)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
+
+/** Посещённые объекты: последний — тот, куда вернёт «Назад». */
+const trail = ref<string[]>([])
+const canGoBack = computed(() => trail.value.length > 0)
 
 /** Пара координат, если она есть: так дальше не приходится проверять дважды. */
 const coordinates = computed(() => {
@@ -67,14 +77,19 @@ const yandexUrl = computed(() => {
   return `https://yandex.ru/maps/?pt=${point.lng},${point.lat}&z=13&l=map`
 })
 
-async function loadObject(id: string): Promise<void> {
+async function loadObject(id: string, remember?: string): Promise<void> {
   isLoading.value = true
   error.value = null
 
   try {
     const found = await listObjectsByIds([id])
     selected.value = found[0] ?? null
-    if (!found[0]) error.value = 'Такого объекта нет в справочнике'
+    if (!found[0]) {
+      error.value = 'Такого объекта нет в справочнике'
+      return
+    }
+
+    if (remember !== undefined) trail.value = [...trail.value, remember]
   } catch {
     selected.value = null
     error.value = 'Не удалось загрузить объект'
@@ -119,12 +134,42 @@ watch(
  * превращает историю браузера в свалку.
  */
 function choose(object: GeoObject): void {
+  // Новый поиск — новая точка отсчёта: «Назад» вело бы в прошлую цепочку.
+  trail.value = []
   selected.value = object
   error.value = null
   void router.replace({ query: { ...route.query, object: object.id } })
 }
 
+/**
+ * Район в карточке — это объект справочника. Открываем его как обычный выбор,
+ * но запоминаем, откуда пришли: район — родитель, а не сосед по списку.
+ */
+async function openParent(): Promise<void> {
+  const current = selected.value
+  if (current?.parentId == null || isLoading.value) return
+
+  const parentId = current.parentId
+  await loadObject(parentId, current.id)
+  if (selected.value?.id !== parentId) return
+
+  void router.replace({ query: { ...route.query, object: parentId } })
+}
+
+/** «Назад»: шаг по стеку районов, а не назад в истории браузера. */
+async function goBack(): Promise<void> {
+  const previous = trail.value.at(-1)
+  if (previous === undefined || isLoading.value) return
+
+  await loadObject(previous)
+  if (selected.value?.id !== previous) return
+
+  trail.value = trail.value.slice(0, -1)
+  void router.replace({ query: { ...route.query, object: previous } })
+}
+
 function clearSelection(): void {
+  trail.value = []
   selected.value = null
   error.value = null
   void router.replace({ query: {} })
@@ -136,9 +181,8 @@ function clearSelection(): void {
     <h2 class="mb-2 text-xl font-semibold text-text">Объекты</h2>
 
     <p class="mb-4 max-w-2xl text-sm text-muted">
-      Вершины, перевалы, скальники, озёра и реки Прибайкалья — справочник мест,
-      куда идут в поход. Координаты взяты с «Природы Байкала»; приближённые
-      помечены.
+      Вершины, перевалы, скальники, озёра и реки Прибайкалья. Справочник взят
+      с «Природы Байкала» из уважения к Вячеславу Петухину
     </p>
 
     <div class="mb-4 max-w-2xl">
@@ -160,6 +204,16 @@ function clearSelection(): void {
         class="max-w-2xl rounded-2xl border border-border bg-surface p-4"
         data-test="object-card"
       >
+        <button
+          v-if="canGoBack"
+          type="button"
+          class="mb-3 inline-flex cursor-pointer items-center gap-1 rounded-lg text-sm text-muted transition-colors hover:text-text"
+          data-test="object-back"
+          @click="goBack"
+        >
+          <span aria-hidden="true">←</span> Назад
+        </button>
+
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <p class="text-xs uppercase tracking-wide text-muted" data-test="object-type">
@@ -173,7 +227,17 @@ function clearSelection(): void {
               class="mt-1 text-sm text-muted"
               data-test="object-location"
             >
-              {{ selected.parentName }}
+              Район:
+              <button
+                v-if="selected.parentId"
+                type="button"
+                class="cursor-pointer text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:decoration-primary"
+                data-test="object-district"
+                @click="openParent"
+              >
+                {{ selected.parentName }}
+              </button>
+              <span v-else>{{ selected.parentName }}</span>
             </p>
           </div>
 
