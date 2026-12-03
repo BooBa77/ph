@@ -1,5 +1,5 @@
 import { apiFetch } from '@/api/client'
-import type { GeoObject } from '@/types/trips'
+import type { GeoObject, ObjectRelations } from '@/types/trips'
 
 /**
  * GET /api/objects
@@ -43,4 +43,16 @@ export async function listObjectChildren(id: string): Promise<GeoObject[]> {
     `/objects/${encodeURIComponent(id)}/children`,
   )
   return response.objects
+}
+
+/**
+ * GET /api/objects/:id/relations
+ *
+ * Походы, в чьих маршрутах был объект, и люди, которые там побывали.
+ * Один запрос на два списка: под карточкой это один блок, и два состояния
+ * загрузки на одном экране не нужны. Видимость походов сервер проверяет
+ * сам — приватный поход постороннему не придёт ни в одном из списков.
+ */
+export async function getObjectRelations(id: string): Promise<ObjectRelations> {
+  return apiFetch<ObjectRelations>(`/objects/${encodeURIComponent(id)}/relations`)
 }

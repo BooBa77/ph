@@ -149,6 +149,49 @@ export function geoObjectLabel(object: GeoObject): string {
   return object.parentName ? `${object.name} · ${object.parentName}` : object.name
 }
 
+// ───────────────────── походы и люди вокруг объекта (03.12.2026) ─────────────────────
+
+/**
+ * Поход, в чьём маршруте есть объект.
+ *
+ * Это строка списка, а не карточка ленты: имени похода (цели), дат и
+ * отметки отмены хватает, чтобы понять «когда и куда». Ни анонса, ни
+ * состава, ни цен сервер сюда не отдаёт — под объектом это лишнее.
+ */
+export interface ObjectRelationTrip {
+  id: string
+  title: string
+  startsAt: string | null
+  endsAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+}
+
+/**
+ * Человек, побывавший у объекта: участник завершённого похода.
+ *
+ * `lastTripAt` — дата последнего похода сюда; по ней же отсортирован
+ * список. Люди без аккаунта сюда не попадают: открывать их некуда.
+ */
+export interface ObjectRelationPerson {
+  id: string
+  displayName: string
+  avatarUrl: string | null
+  lastTripAt: string
+}
+
+/**
+ * Ответ `GET /api/objects/:id/relations`.
+ *
+ * `total` — сколько нашлось всего. Список на сервере ограничен, поэтому
+ * «Показать все (N)» берёт число отсюда, а не из длины `items`: иначе
+ * кнопка обещала бы больше строк, чем пришло.
+ */
+export interface ObjectRelations {
+  trips: { items: ObjectRelationTrip[]; total: number }
+  people: { items: ObjectRelationPerson[]; total: number }
+}
+
 /**
  * Вариант дат — прогноз.
  *

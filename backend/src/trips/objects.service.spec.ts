@@ -5,19 +5,27 @@ import type { GeoObject } from './entities/geo-object.entity';
 import { ObjectsService } from './objects.service';
 
 /**
- * Дочерние объекты (03.12.2026).
+ * Объекты справочника (03.12.2026).
  *
- * Проверяем не SQL, а контракт: у существующего родителя дети приходят
- * в форме `GeoObjectDto` с именем родителя, у несуществующего — 404,
- * а не пустой список. Пустой список на опечатку в id выглядел бы как
- * «у района нет детей» и увёл бы от настоящей ошибки.
+ * Проверяем не SQL целиком, а контракт: у существующего родителя дети
+ * приходят в форме `GeoObjectDto` с именем родителя, у несуществующего —
+ * 404, а не пустой список.
+ *
+ * У списков вокруг объекта (походы и люди) проверяется то, что нельзя
+ * увидеть в ответе, но можно потерять в запросе: правило видимости похода,
+ * условие «был» (`completed_at`, `cancelled_at`, `going`), сортировка
+ * и счётчик `total` отдельно от усечённого `items`.
  */
 const repository = {
   existsBy: vi.fn(),
   find: vi.fn(),
 };
 
-const service = new ObjectsService(repository as never);
+const dataSource = {
+  query: vi.fn(),
+};
+
+const service = new ObjectsService(repository as never, dataSource as never);
 
 function child(overrides: Partial<GeoObject> = {}): GeoObject {
   return {
@@ -76,5 +84,143 @@ describe('ObjectsService: дочерние объекты', () => {
       NotFoundException,
     );
     expect(repository.find).not.toHaveBeenCalled();
+  });
+});
+
+describe('ObjectsService: походы и люди вокруг объекта', () => {
+  beforeEach(() => {
+    repository.existsBy.mockReset();
+    dataSource.query.mockReset();
+  });
+
+  it('несуществующий объект — 404, запросов нет', async () => {
+    repository.existsBy.mockResolvedValue(false);
+
+    await expect(
+      service.relations('999999', 'viewer-uuid'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
+
+  it('отдаёт походы и людей с датами ISO и total отдельно от items', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query
+      .mockResolvedValueOnce([
+        {
+          id: '193',
+          title: 'Хамар-Дабан',
+          startsAt: new Date('2026-11-14T02:00:00.000Z'),
+          endsAt: new Date('2026-11-18T10:00:00.000Z'),
+          completedAt: new Date('2026-11-22T07:40:39.847Z'),
+          cancelledAt: null,
+          total: '3',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'user-1',
+          displayName: 'Анна',
+          avatarUrl: '/uploads/anna.webp',
+          lastTripAt: new Date('2026-11-14T02:00:00.000Z'),
+          total: '2',
+        },
+      ]);
+
+    const result = await service.relations('1', 'viewer-uuid');
+
+    expect(result.trips).toEqual({
+      items: [
+        {
+          id: '193',
+          title: 'Хамар-Дабан',
+          startsAt: '2026-11-14T02:00:00.000Z',
+          endsAt: '2026-11-18T10:00:00.000Z',
+          completedAt: '2026-11-22T07:40:39.847Z',
+          cancelledAt: null,
+        },
+      ],
+      total: 3,
+    });
+    expect(result.people).toEqual({
+      items: [
+        {
+          id: 'user-1',
+          displayName: 'Анна',
+          avatarUrl: '/uploads/anna.webp',
+          lastTripAt: '2026-11-14T02:00:00.000Z',
+        },
+      ],
+      total: 2,
+    });
+
+    expect(dataSource.query).toHaveBeenCalledTimes(2);
+    expect(dataSource.query.mock.calls[0]?.[1]).toEqual(['viewer-uuid', '1']);
+    expect(dataSource.query.mock.calls[1]?.[1]).toEqual(['viewer-uuid', '1']);
+  });
+
+  it('видимость похода спрашивается в обоих списках — та же, что у ленты', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    await service.relations('1', 'viewer-uuid');
+
+    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    const peopleSql = dataSource.query.mock.calls[1]?.[0] as string;
+
+    for (const sql of [tripsSql, peopleSql]) {
+      expect(sql).toContain("t.visibility = 'public'");
+      expect(sql).toContain('t.organizer_user_id = $1');
+      expect(sql).toContain('viewer.user_id = $1');
+      // Объект — цель или упоминание в маршруте, а не только цель.
+      expect(sql).toContain('t.goal_object_id = $2');
+      expect(sql).toContain('trip_route_elements');
+      // Проверить по-другому приватный поход в юните нельзя: прячет его
+      // именно этот фрагмент запроса.
+    }
+  });
+
+  it('походы отсортированы от нового к старому, отменённые не выброшены', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    await service.relations('1', 'viewer-uuid');
+
+    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    expect(tripsSql).toContain(
+      'ORDER BY COALESCE(t.starts_at, t.completed_at) DESC NULLS LAST',
+    );
+    // Отменённый поход не фильтруется: объект был в его маршруте.
+    expect(tripsSql).not.toContain('t.cancelled_at IS NULL');
+    expect(tripsSql).toContain('t.cancelled_at AS "cancelledAt"');
+  });
+
+  it('люди — только участники завершённых, неотменённых походов', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    await service.relations('1', 'viewer-uuid');
+
+    const peopleSql = dataSource.query.mock.calls[1]?.[0] as string;
+    expect(peopleSql).toContain('t.completed_at IS NOT NULL');
+    expect(peopleSql).toContain('t.cancelled_at IS NULL');
+    expect(peopleSql).toContain("person.status = 'going'");
+    expect(peopleSql).toContain('GROUP BY person.user_id');
+    expect(peopleSql).toContain('ORDER BY hits.last_trip_at DESC');
+    expect(peopleSql).toContain('max(COALESCE(t.starts_at, t.completed_at))');
+    // Строка ведёт в /people/:id — у человека без аккаунта профиля нет.
+    expect(peopleSql).toContain('u.deleted_at IS NULL');
+    expect(peopleSql).toContain('u.is_virtual = false');
+  });
+
+  it('пустые списки — это нули, а не выдуманные строки', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    const result = await service.relations('1774', 'viewer-uuid');
+
+    expect(result).toEqual({
+      trips: { items: [], total: 0 },
+      people: { items: [], total: 0 },
+    });
   });
 });

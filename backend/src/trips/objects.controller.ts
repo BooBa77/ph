@@ -1,7 +1,10 @@
 import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
+import { ObjectRelationsDto } from './dto/object-relations.dto';
 import { ObjectsService } from './objects.service';
 
 /**
@@ -42,5 +45,23 @@ export class ObjectsController {
     @Param('id', ParseIntPipe) id: number,
   ): Promise<GeoObjectListDto> {
     return this.objectsService.children(String(id));
+  }
+
+  /**
+   * Походы и люди вокруг объекта (03.12.2026).
+   *
+   * Смотрящий нужен, потому что оба списка подчиняются видимости похода:
+   * приватный поход и его участники постороннему не показываются. Одним
+   * ответом, а не двумя ручками: под карточкой это один блок с двумя
+   * списками, и два состояния загрузки на одном экране не нужны.
+   */
+  @Get(':id/relations')
+  @ApiOperation({ summary: 'Походы и люди вокруг объекта' })
+  @ApiOkResponse({ type: ObjectRelationsDto })
+  async relations(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<ObjectRelationsDto> {
+    return this.objectsService.relations(String(id), authUser.id);
   }
 }

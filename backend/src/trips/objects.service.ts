@@ -1,16 +1,32 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 
 import {
   GeoObjectDto,
   GeoObjectListDto,
   GeoObjectQueryDto,
 } from './dto/geo-object.dto';
+import {
+  ObjectRelationPersonDto,
+  ObjectRelationsDto,
+  ObjectRelationTripDto,
+} from './dto/object-relations.dto';
 import { GeoObject } from './entities/geo-object.entity';
 
 /** Сколько объектов отдавать, если клиент не попросил иначе. */
 const DEFAULT_LIMIT = 50;
+
+/**
+ * Потолок списков вокруг объекта.
+ *
+ * Под объектом показываются две истории: походы и люди. Их число растёт
+ * годами, а платить за это должен не браузер: одна популярная вершина
+ * может накопить сотни походов. 200 строк — уже больше, чем человек
+ * пролистает, но всё ещё дешёвый ответ; `total` при этом честно говорит,
+ * сколько нашлось всего, и интерфейс не выдаёт обрезанный список за полный.
+ */
+const RELATIONS_LIMIT = 200;
 
 /**
  * Справочник географических объектов — только чтение.
@@ -27,6 +43,7 @@ export class ObjectsService {
   constructor(
     @InjectRepository(GeoObject)
     private readonly objectsRepository: Repository<GeoObject>,
+    private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -105,4 +122,224 @@ export class ObjectsService {
 
     return { objects: found.map((object) => GeoObjectDto.from(object)) };
   }
+
+  /**
+   * Походы и люди вокруг объекта (03.12.2026).
+   *
+   * Заказчик: под карточкой — «Походы», в чьи маршруты попадал объект,
+   * и «Люди», которые там были. Объект считается частью маршрута, если он
+   * цель похода (`trips.goal_object_id`) **или** упомянут в тексте
+   * (`trip_route_elements`, производная от `route_text`).
+   *
+   * **Один ответ на два списка.** Это один экран и одно состояние загрузки:
+   * два запроса с клиента дали бы два независимых «мигания» подряд. Здесь
+   * тоже два SQL-запроса, но они уходят параллельно и собираются в один
+   * ответ; N+1 нет — строки списка сразу несут имя цели и человека.
+   *
+   * **Видимость — та же, что у ленты** (`TripsService.list`): публичный
+   * поход, свой как организатор или тот, где смотрящий участник. Приватный
+   * поход постороннему не показывается ни в походах, ни в людях: участники
+   * закрытого похода — тоже факт закрытого похода.
+   *
+   * **Люди — только «были»:** завершённый, не отменённый поход и участие
+   * `going`. Идущий в планах или отменивший поход человек сюда не попадает:
+   * «побывал» — это про состоявшееся. Организатор попадает на общих
+   * основаниях: если он тоже шёл, он такой же участник.
+   *
+   * Люди без аккаунта (`users.is_virtual`) и удалённые пропускаются: строку
+   * списка нужно открыть в `/people/:id`, а у них профиля нет. Это то же
+   * правило, что у «Одногруппников» в публичном профиле.
+   *
+   * Несуществующий объект — 404, а не два пустых списка: опечатка в id
+   * выглядела бы как «здесь никто не был».
+   */
+  async relations(
+    id: string,
+    viewerUserId: string,
+  ): Promise<ObjectRelationsDto> {
+    const exists = await this.objectsRepository.existsBy({ id });
+    if (!exists) throw new NotFoundException('Объект не найден');
+
+    const [trips, people] = await Promise.all([
+      this.relationTrips(id, viewerUserId),
+      this.relationPeople(id, viewerUserId),
+    ]);
+
+    return {
+      trips: {
+        items: trips.rows.map((row) => this.toRelationTrip(row)),
+        total: this.totalOf(trips.rows),
+      },
+      people: {
+        items: people.rows.map((row) => this.toRelationPerson(row)),
+        total: this.totalOf(people.rows),
+      },
+    };
+  }
+
+  /**
+   * Походы с объектом в маршруте.
+   *
+   * Порядок — по дате похода от новой к старой: `starts_at` (решение по
+   * датам), затем `completed_at` (у завершённого без дат другой отметки
+   * нет). Походы без дат — в конце по свежести создания: у «мечты» нет
+   * даты, по которой её можно назвать новой, но и терять её в списке
+   * незачем.
+   *
+   * Отменённые не исключаются: объект был в их маршруте, и это факт
+   * истории. На экране такая строка подписана «Отменён».
+   */
+  private async relationTrips(
+    id: string,
+    viewerUserId: string,
+  ): Promise<{ rows: RelationTripRow[] }> {
+    const rows = (await this.dataSource.query(
+      `SELECT t.id,
+              o.name AS "title",
+              t.starts_at AS "startsAt",
+              t.ends_at AS "endsAt",
+              t.completed_at AS "completedAt",
+              t.cancelled_at AS "cancelledAt",
+              count(*) OVER() AS "total"
+         FROM trips t
+         JOIN objects o ON o.id = t.goal_object_id
+        WHERE ${this.objectInRoute()}
+          AND ${this.visibleToViewer()}
+        ORDER BY COALESCE(t.starts_at, t.completed_at) DESC NULLS LAST,
+                 t.created_at DESC,
+                 t.id DESC
+        LIMIT ${RELATIONS_LIMIT}`,
+      [viewerUserId, id],
+    )) as RelationTripRow[];
+
+    return { rows };
+  }
+
+  /**
+   * Люди, побывавшие у объекта.
+   *
+   * `last_trip_at` — дата последнего похода сюда (по ней же сортировка):
+   * человек, ходивший трижды, — одна строка, а не три. Дата берётся как
+   * `max(COALESCE(starts_at, completed_at))`: завершённый поход без
+   * решённых дат существует, и тогда единственная дата — отметка
+   * завершения.
+   */
+  private async relationPeople(
+    id: string,
+    viewerUserId: string,
+  ): Promise<{ rows: RelationPersonRow[] }> {
+    const rows = (await this.dataSource.query(
+      `WITH hits AS (
+         SELECT person.user_id,
+                max(COALESCE(t.starts_at, t.completed_at)) AS last_trip_at
+           FROM trips t
+           JOIN trip_participants person
+             ON person.trip_id = t.id
+            AND person.status = 'going'
+          WHERE t.completed_at IS NOT NULL
+            AND t.cancelled_at IS NULL
+            AND ${this.objectInRoute()}
+            AND ${this.visibleToViewer()}
+          GROUP BY person.user_id
+       )
+       SELECT hits.user_id AS "id",
+              u.display_name AS "displayName",
+              u.avatar_url AS "avatarUrl",
+              hits.last_trip_at AS "lastTripAt",
+              count(*) OVER() AS "total"
+         FROM hits
+         JOIN users u ON u.id = hits.user_id
+        WHERE u.deleted_at IS NULL
+          AND u.is_virtual = false
+        ORDER BY hits.last_trip_at DESC, u.display_name ASC
+        LIMIT ${RELATIONS_LIMIT}`,
+      [viewerUserId, id],
+    )) as RelationPersonRow[];
+
+    return { rows };
+  }
+
+  /**
+   * Объект в маршруте похода. `$2` — id объекта в обоих запросах.
+   *
+   * Цель и упоминание — не одно и то же («иду на пик, по дороге загляну
+   * на Витязь»), но человеку, который открыл объект, нужны оба случая.
+   * По `trip_route_elements.object_id` есть отдельный индекс, поэтому
+   * `EXISTS` не seq scan.
+   */
+  private objectInRoute(): string {
+    return `(t.goal_object_id = $2
+      OR EXISTS (
+        SELECT 1 FROM trip_route_elements element
+         WHERE element.trip_id = t.id AND element.object_id = $2
+      ))`;
+  }
+
+  /**
+   * Поход виден смотрящему: публичный, свой или тот, где он участник.
+   *
+   * Копия правила ленты (`TripsService.list`) и публичных разделов профиля.
+   * Отдельным методом, а не двумя копиями в запросах: разойдись эти два
+   * места — один список показал бы приватный поход, а другой нет. `$1` —
+   * id смотрящего в обоих запросах.
+   */
+  private visibleToViewer(): string {
+    return `(t.visibility = 'public'
+      OR t.organizer_user_id = $1
+      OR EXISTS (
+        SELECT 1 FROM trip_participants viewer
+         WHERE viewer.trip_id = t.id AND viewer.user_id = $1
+      ))`;
+  }
+
+  /** `count(*) OVER()` приходит из pg строкой: `bigint` больше `number`. */
+  private totalOf(rows: { total: string }[]): number {
+    return rows.length === 0 ? 0 : Number(rows[0].total);
+  }
+
+  private toRelationTrip(row: RelationTripRow): ObjectRelationTripDto {
+    return {
+      id: row.id,
+      title: row.title,
+      startsAt: this.toIso(row.startsAt),
+      endsAt: this.toIso(row.endsAt),
+      completedAt: this.toIso(row.completedAt),
+      cancelledAt: this.toIso(row.cancelledAt),
+    };
+  }
+
+  private toRelationPerson(row: RelationPersonRow): ObjectRelationPersonDto {
+    return {
+      id: row.id,
+      displayName: row.displayName,
+      avatarUrl: row.avatarUrl,
+      lastTripAt: new Date(row.lastTripAt).toISOString(),
+    };
+  }
+
+  private toIso(value: Date | null): string | null {
+    return value === null ? null : new Date(value).toISOString();
+  }
+}
+
+/**
+ * Строки запросов вокруг объекта. Даты `pg` отдаёт `Date`, `bigint` —
+ * строкой, поэтому приведение делает сервис, а не шаблон ответа.
+ */
+interface RelationTripRow {
+  id: string;
+  title: string;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  completedAt: Date | null;
+  cancelledAt: Date | null;
+  total: string;
+}
+
+interface RelationPersonRow {
+  id: string;
+  displayName: string;
+  avatarUrl: string | null;
+  lastTripAt: Date;
+  total: string;
 }

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
@@ -12,6 +12,11 @@ import ObjectsView from '@/views/objects/ObjectsView.vue'
  * источник. Отдельно — пустое состояние «Выбери объект»: без него пустая
  * страница выглядит сломанной.
  *
+ * С 03.12.2026 под карточкой — «Походы» и «Люди». Здесь проверяется не
+ * вёрстка, а поведение: строки ведут на `/trips/:id` и `/people/:id`,
+ * пустые секции не рисуются, больше десяти строк сворачиваются, а
+ * усечённый сервером список не выдаёт себя за полный.
+ *
  * `useRoute`/`useRouter` подменены: экран читает `?object=` и пишет его
  * обратно, а настоящий роутер в юнит-тесте тянет всю историю переходов.
  * `listObjects` нужен моку, потому что его импортирует дочерний
@@ -21,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
   listObjectChildren: vi.fn(),
+  getObjectRelations: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
 }))
@@ -29,11 +35,15 @@ vi.mock('@/api/objects', () => ({
   listObjects: mocks.listObjects,
   listObjectsByIds: mocks.listObjectsByIds,
   listObjectChildren: mocks.listObjectChildren,
+  getObjectRelations: mocks.getObjectRelations,
 }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: mocks.query }),
   useRouter: () => ({ replace: mocks.replace }),
+  // `RouterLink` импортируется компонентом; в тестах он подменяется
+  // `RouterLinkStub`, но модуль-мок обязан отдать хоть что-то.
+  RouterLink: { name: 'RouterLink', props: ['to'], render: () => null },
 }))
 
 const MUNKU = {
@@ -84,12 +94,44 @@ const CHILD_LAKE = {
   parentName: 'Мунку-Сардык',
 }
 
+const RELATION_TRIP = {
+  id: '193',
+  title: 'Хамар-Дабан',
+  startsAt: '2026-11-14T02:00:00.000Z',
+  endsAt: '2026-11-18T10:00:00.000Z',
+  completedAt: '2026-11-22T07:40:39.847Z',
+  cancelledAt: null,
+}
+
+const RELATION_TRIP_PLAN = {
+  id: '194',
+  title: 'Хамар-Дабан',
+  startsAt: null,
+  endsAt: null,
+  completedAt: null,
+  cancelledAt: null,
+}
+
+const RELATION_PERSON = {
+  id: 'user-anna',
+  displayName: 'Анна',
+  avatarUrl: null,
+  lastTripAt: '2026-11-14T02:00:00.000Z',
+}
+
+/** Пустой ответ по умолчанию: большинство тестов не про списки. */
+function emptyRelations() {
+  return { trips: { items: [], total: 0 }, people: { items: [], total: 0 } }
+}
+
 describe('ObjectsView', () => {
   beforeEach(() => {
     mocks.listObjects.mockReset()
     mocks.listObjectsByIds.mockReset()
     mocks.listObjectChildren.mockReset()
     mocks.listObjectChildren.mockResolvedValue([])
+    mocks.getObjectRelations.mockReset()
+    mocks.getObjectRelations.mockResolvedValue(emptyRelations())
     mocks.replace.mockReset()
     mocks.query = {}
   })
@@ -338,5 +380,144 @@ describe('ObjectsView', () => {
 
     expect(wrapper.find('[data-test="object-children"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
+  })
+
+  it('под карточкой показывает походы и людей и ведёт на их страницы', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: { items: [RELATION_TRIP, RELATION_TRIP_PLAN], total: 2 },
+      people: { items: [RELATION_PERSON], total: 1 },
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(mocks.getObjectRelations).toHaveBeenCalledWith('1774')
+
+    const trips = wrapper.find('[data-test="object-trips"]')
+    expect(trips.text()).toContain('Походы')
+    expect(trips.text()).toContain('Хамар-Дабан')
+    // Завершённый поход подписан отметкой завершения, а не стадией.
+    expect(trips.text()).toContain('Завершён')
+    // Поход без дат честно говорит об этом.
+    expect(trips.text()).toContain('Без дат')
+
+    const people = wrapper.find('[data-test="object-people"]')
+    expect(people.text()).toContain('Люди')
+    expect(people.text()).toContain('Анна')
+    expect(people.text()).toContain('последний поход')
+
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links.map((link) => link.props('to'))).toEqual([
+      { name: 'trip', params: { id: '193' } },
+      { name: 'trip', params: { id: '194' } },
+      { name: 'person', params: { id: 'user-anna' } },
+    ])
+  })
+
+  it('пустые списки не рисуются вовсе', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-relations"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-trips"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-people"]').exists()).toBe(false)
+  })
+
+  it('походов больше десяти — показывает десять и «Показать все»', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: {
+        items: Array.from({ length: 12 }, (_, index) => ({
+          ...RELATION_TRIP,
+          id: String(200 + index),
+          title: `Поход ${index + 1}`,
+        })),
+        total: 12,
+      },
+      people: emptyRelations().people,
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="object-trip"]')).toHaveLength(10)
+
+    const more = wrapper.find('[data-test="object-trips-more"]')
+    expect(more.text()).toContain('Показать все (12)')
+    await more.trigger('click')
+
+    expect(wrapper.findAll('[data-test="object-trip"]')).toHaveLength(12)
+    expect(wrapper.find('[data-test="object-trips-more"]').text()).toContain('Свернуть')
+  })
+
+  it('людей больше десяти — сворачивает так же', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: emptyRelations().trips,
+      people: {
+        items: Array.from({ length: 11 }, (_, index) => ({
+          ...RELATION_PERSON,
+          id: `user-${index}`,
+          displayName: `Человек ${index + 1}`,
+        })),
+        total: 11,
+      },
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="object-person"]')).toHaveLength(10)
+
+    const more = wrapper.find('[data-test="object-people-more"]')
+    expect(more.text()).toContain('Показать все (11)')
+    await more.trigger('click')
+
+    expect(wrapper.findAll('[data-test="object-person"]')).toHaveLength(11)
+    expect(wrapper.find('[data-test="object-people-more"]').text()).toContain('Свернуть')
+  })
+
+  it('усечённый сервером список не выдаёт себя за полный', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: {
+        items: Array.from({ length: 10 }, (_, index) => ({
+          ...RELATION_TRIP,
+          id: String(200 + index),
+        })),
+        // Сервер отдал 10 строк, а всего нашлось 25: кнопка считает total.
+        total: 25,
+      },
+      people: emptyRelations().people,
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    const more = wrapper.find('[data-test="object-trips-more"]')
+    expect(more.text()).toContain('Показать все (25)')
+    await more.trigger('click')
+
+    expect(wrapper.find('[data-test="object-trips-partial"]').text()).toContain(
+      'Показаны первые 10 из 25',
+    )
   })
 })

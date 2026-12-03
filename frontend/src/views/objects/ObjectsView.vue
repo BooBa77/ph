@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
-import { listObjectChildren, listObjectsByIds } from '@/api/objects'
+import { getObjectRelations, listObjectChildren, listObjectsByIds } from '@/api/objects'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
-import type { GeoObject } from '@/types/trips'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
+import type {
+  GeoObject,
+  ObjectRelationPerson,
+  ObjectRelationTrip,
+  ObjectRelations,
+} from '@/types/trips'
+import { formatTripDate, tripDatesText } from '@/utils/tripDisplay'
 
 /**
  * «Объекты» — справочник мест, куда идут в поход (03.12.2026).
@@ -39,6 +46,13 @@ import type { GeoObject } from '@/types/trips'
  *
  * **Описания и фотографии не копируются** — только факты (тип, имя, район,
  * координаты) и ссылка на источник. Подпись под карточкой это фиксирует.
+ *
+ * **Под карточкой — два списка (03.12.2026):** «Походы», в чьи маршруты
+ * попадал объект, и «Люди», которые там побывали. Их считает сервер одним
+ * ответом (`GET /api/objects/:id/relations`) и сам проверяет видимость
+ * похода: приватный поход постороннему не придёт ни в одном из списков.
+ * Списки — продолжение карточки, а не отдельный экран, поэтому живут под
+ * ней и грузятся вместе с детьми.
  */
 const route = useRoute()
 const router = useRouter()
@@ -56,15 +70,20 @@ const children = ref<GeoObject[]>([])
 const childrenLoaded = ref(false)
 const expandedGroups = ref<Set<string>>(new Set())
 
+/** Походы и люди вокруг открытого объекта — один ответ сервера. */
+const relations = ref<ObjectRelations | null>(null)
+const showAllTrips = ref(false)
+const showAllPeople = ref(false)
+
 /**
- * Сколько детей показывать в группе до «Показать все».
+ * Сколько строк показывать в списке до «Показать все».
  *
- * У района бывает 877 детей (Тункинские Гольцы), и рисовать их все сразу —
- * значит отдать браузеру тысячу кнопок ради карточки, которую пролистали
- * насквозь. Десять — тот же порог, что заказчик назвал для будущих списков
- * походов и людей.
+ * У района бывает 877 детей (Тункинские Гольцы), а у популярной вершины
+ * копятся сотни походов; рисовать всё сразу — значит отдать браузеру
+ * тысячу кнопок ради карточки, которую пролистали насквозь. Десять —
+ * порог, названный заказчиком и для детей, и для этих списков.
  */
-const CHILD_LIMIT = 10
+const LIST_LIMIT = 10
 
 /** Группы по типу: порядок задан бэкендом (тип, потом имя). */
 const childGroups = computed(() => {
@@ -90,6 +109,27 @@ const childGroups = computed(() => {
 const showMapBlock = computed(
   () => childrenLoaded.value && children.value.length === 0,
 )
+
+/** Списки вокруг объекта: что пришло и сколько всего нашлось. */
+const trips = computed(() => relations.value?.trips.items ?? [])
+const tripsTotal = computed(() => relations.value?.trips.total ?? 0)
+const people = computed(() => relations.value?.people.items ?? [])
+const peopleTotal = computed(() => relations.value?.people.total ?? 0)
+
+/** Первые десять строк, пока список не раскрыли целиком. */
+const visibleTrips = computed(() =>
+  showAllTrips.value ? trips.value : trips.value.slice(0, LIST_LIMIT),
+)
+const visiblePeople = computed(() =>
+  showAllPeople.value ? people.value : people.value.slice(0, LIST_LIMIT),
+)
+
+/**
+ * Пустые секции не рисуются вовсе: «Походы (0)» под каждой вершиной —
+ * это шум. Если объект есть только в незавершённых планах, секция походов
+ * будет, а «Людей» не будет; так и должно быть.
+ */
+const hasRelations = computed(() => trips.value.length > 0 || people.value.length > 0)
 
 /** Пара координат, если она есть: так дальше не приходится проверять дважды. */
 const coordinates = computed(() => {
@@ -246,16 +286,47 @@ async function loadChildren(id: string): Promise<void> {
   }
 }
 
+/**
+ * Походы и люди грузятся на каждый выбор — параллельно с детьми.
+ *
+ * Ответ нужен сразу: это продолжение карточки, а не вкладка, которую
+ * открывают вручную. Сбой не превращается в общую ошибку объекта — карточка
+ * остаётся, просто без списков: объект важнее своей истории.
+ *
+ * Номер запроса отсекает гонку при быстром переключении: ответ на прошлый
+ * объект не должен переписать списки текущего.
+ */
+let relationsRequest = 0
+
+async function loadRelations(id: string): Promise<void> {
+  const request = ++relationsRequest
+
+  relations.value = null
+  showAllTrips.value = false
+  showAllPeople.value = false
+
+  try {
+    const found = await getObjectRelations(id)
+    if (request !== relationsRequest) return
+    relations.value = found
+  } catch {
+    if (request !== relationsRequest) return
+    relations.value = null
+  }
+}
+
 watch(
   () => selected.value?.id,
   (id) => {
     if (id === undefined) {
       children.value = []
       childrenLoaded.value = false
+      relations.value = null
       return
     }
 
     void loadChildren(id)
+    void loadRelations(id)
   },
 )
 
@@ -263,9 +334,9 @@ function isGroupOpen(type: string): boolean {
   return expandedGroups.value.has(type)
 }
 
-/** Первые `CHILD_LIMIT` детей, пока группу не раскрыли целиком. */
+/** Первые `LIST_LIMIT` детей, пока группу не раскрыли целиком. */
 function visibleChildren(group: { type: string; objects: GeoObject[] }): GeoObject[] {
-  return isGroupOpen(group.type) ? group.objects : group.objects.slice(0, CHILD_LIMIT)
+  return isGroupOpen(group.type) ? group.objects : group.objects.slice(0, LIST_LIMIT)
 }
 
 function toggleGroup(type: string): void {
@@ -273,6 +344,33 @@ function toggleGroup(type: string): void {
   if (next.has(type)) next.delete(type)
   else next.add(type)
   expandedGroups.value = next
+}
+
+function toggleTrips(): void {
+  showAllTrips.value = !showAllTrips.value
+}
+
+function togglePeople(): void {
+  showAllPeople.value = !showAllPeople.value
+}
+
+/**
+ * Подпись строки похода: состояние и даты.
+ *
+ * «Завершён» и «Отменён» — не `status` из базы, а отметки: в этом списке
+ * важнее, состоялся поход или нет, чем стадия его подготовки. Поход без
+ * дат подписывается честно — «Без дат», а не пустым местом.
+ */
+function tripWhen(trip: ObjectRelationTrip): string {
+  const dates = tripDatesText(trip)
+  if (trip.cancelledAt) return dates ? `Отменён · ${dates}` : 'Отменён'
+  if (trip.completedAt) return dates ? `Завершён · ${dates}` : 'Завершён'
+  return dates || 'Без дат'
+}
+
+/** «Последний поход 14 ноября 2026 г.» — по дате человек и в списке. */
+function lastTripText(person: ObjectRelationPerson): string {
+  return `последний поход ${formatTripDate(person.lastTripAt)}`
 }
 
 /**
@@ -404,7 +502,7 @@ function clearSelection(): void {
               </ul>
 
               <button
-                v-if="group.objects.length > CHILD_LIMIT"
+                v-if="group.objects.length > LIST_LIMIT"
                 type="button"
                 class="mb-2 ml-3 cursor-pointer text-xs text-muted underline decoration-border underline-offset-2 transition-colors hover:text-text"
                 data-test="object-children-more"
@@ -478,6 +576,94 @@ function clearSelection(): void {
           Данные и ссылка: nature.baikal.ru
         </p>
       </article>
+
+      <div v-if="hasRelations" class="mt-4 max-w-2xl space-y-4" data-test="object-relations">
+        <section
+          v-if="trips.length > 0"
+          class="rounded-2xl border border-border bg-surface p-4"
+          data-test="object-trips"
+        >
+          <p class="text-xs uppercase tracking-wide text-muted">Походы</p>
+
+          <ul class="mt-2">
+            <li v-for="trip in visibleTrips" :key="trip.id">
+              <RouterLink
+                :to="{ name: 'trip', params: { id: trip.id } }"
+                class="flex flex-col gap-0.5 rounded-lg px-2 py-1.5 no-underline transition-colors hover:bg-bg"
+                data-test="object-trip"
+              >
+                <span class="truncate text-sm text-primary">{{ trip.title }}</span>
+                <span class="text-xs text-muted">{{ tripWhen(trip) }}</span>
+              </RouterLink>
+            </li>
+          </ul>
+
+          <button
+            v-if="tripsTotal > LIST_LIMIT"
+            type="button"
+            class="mt-1 cursor-pointer rounded-lg px-2 py-1 text-xs text-muted underline decoration-border underline-offset-2 transition-colors hover:text-text"
+            data-test="object-trips-more"
+            @click="toggleTrips"
+          >
+            {{ showAllTrips ? 'Свернуть' : `Показать все (${tripsTotal})` }}
+          </button>
+
+          <p
+            v-if="showAllTrips && trips.length < tripsTotal"
+            class="mt-1 px-2 text-xs text-muted"
+            data-test="object-trips-partial"
+          >
+            Показаны первые {{ trips.length }} из {{ tripsTotal }}
+          </p>
+        </section>
+
+        <section
+          v-if="people.length > 0"
+          class="rounded-2xl border border-border bg-surface p-4"
+          data-test="object-people"
+        >
+          <p class="text-xs uppercase tracking-wide text-muted">Люди</p>
+
+          <ul class="mt-2">
+            <li v-for="person in visiblePeople" :key="person.id">
+              <RouterLink
+                :to="{ name: 'person', params: { id: person.id } }"
+                class="flex items-center gap-3 rounded-lg px-2 py-1.5 no-underline transition-colors hover:bg-bg"
+                data-test="object-person"
+              >
+                <UserAvatar :src="person.avatarUrl" :alt="person.displayName" :size="32" />
+
+                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span class="truncate text-sm text-primary">
+                    {{ person.displayName }}
+                  </span>
+                  <span class="text-xs text-muted">
+                    {{ lastTripText(person) }}
+                  </span>
+                </span>
+              </RouterLink>
+            </li>
+          </ul>
+
+          <button
+            v-if="peopleTotal > LIST_LIMIT"
+            type="button"
+            class="mt-1 cursor-pointer rounded-lg px-2 py-1 text-xs text-muted underline decoration-border underline-offset-2 transition-colors hover:text-text"
+            data-test="object-people-more"
+            @click="togglePeople"
+          >
+            {{ showAllPeople ? 'Свернуть' : `Показать все (${peopleTotal})` }}
+          </button>
+
+          <p
+            v-if="showAllPeople && people.length < peopleTotal"
+            class="mt-1 px-2 text-xs text-muted"
+            data-test="object-people-partial"
+          >
+            Показаны первые {{ people.length }} из {{ peopleTotal }}
+          </p>
+        </section>
+      </div>
     </template>
 
     <div v-else class="max-w-2xl rounded-2xl border border-dashed border-border p-6" data-test="objects-empty">
