@@ -1,0 +1,129 @@
+<HTML>
+  <HEAD>
+    <!-- Global site tag (gtag.js) - Google Analytics -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=UA-145311734-1"></script>
+<script>  window.dataLayer = window.dataLayer || [];  function gtag(){dataLayer.push(arguments);}  gtag('js', new Date());  gtag('config', 'UA-145311734-1');</script>
+<link rel="icon" href="/favicon.ico" type="image/x-icon"><link rel="stylesheet" href="/main.css?1581913054" type="text/css">
+    <STYLE>
+      .abs {width:122px}
+      DIV.abs {position:absolute}
+      .tinyph {width:99px;overflow:hidden;color:white}
+      .abs IMG, .tinyph IMG {border:solid 1px black}
+    </STYLE>
+    <script src="https://maps.google.com/maps/api/js?key=AIzaSyBkB_nFqLMmtdj-owYz68SjD-_j6fjF6Zg&language=ru" ></script>
+  </HEAD>
+  <body onload=onLoad() onunloadtmp=g.Unload()>
+    <SCRIPT>rg='munku';rn='Мунку-Сардык';itm='Карты';tit=rn+' | '+'Карты GoogleMaps';addnm=1;</SCRIPT><TITLE>Природа Байкала | Карты</TITLE></HEAD><BODY id=bd><TABLE WIDTH=99%><TR><TD ALIGN=CENTER><TABLE CLASS=tit><TR><TD><DIV STYLE=position:relative><DIV STYLE=position:absolute;top:0;left:786;z-index:-1><IMG SRC=/bk.gif></DIV></DIV><TABLE CLASS=popm CELLSPACING=0 CELLPADDING=0><TR VALIGN=TOP>
+<TD CLASS=popmtit><A HREF=/reg.shtml><B>Районы</B></A></TD><TD CLASS=popmtit><A HREF=/scheme.shtml?><B>Карты</B></A></TD><TD CLASS=popmtit><A HREF=/mats.shtml?mt=ph&list=art><B>Фотографии</B></A></TD><TD CLASS=popmtit><A HREF=/mats.shtml?mt=text><B>Материалы</B></A></TD><TD CLASS=popmtit><A HREF=/objs.shtml?obj=river><B>Объекты</B></A></TD><TD CLASS=popmtit><A HREF=/toponim.shtml><B>Интересы</B></A></TD><TD CLASS=popmtit><A HREF=/timetable/?type=el><B>Инфо</B></A></TD><TD CLASS=popmtit><A HREF=/forum/?id=selected><B>Форумы</B></A></TD><TD CLASS=popmtit><A HREF=/authors/><B>Посетители</B></A></TD><TD CLASS=popmtit><A HREF=/structure.shtml><B>О&nbsp</B></A></TD>
+</TR></TABLE><TABLE class=CAPTABLE><TR><TD><IMG SRC=/elk.gif WIDTH=80 HEIGHT=49></TD><TD ALIGN=RIGHT VALIGN=TOP><H1><A HREF=/ CLASS=CAP0>Природа Байкала</A></H1>
+<BR><A HREF=/munku CLASS=CAP1>Мунку-Сардык &nbsp;</A>
+</TD></TR></TABLE></TD></TR></TABLE><TABLE CELLSPACING=0 CELLPADDING=0 STYLE="margin:-4px 28px 16px 0px"><TR><TD WIDTH=37></TD><TD BGCOLOR=#666699 WIDTH=777 HEIGHT=1></TD></TR></TABLE></TD></TR></TABLE>
+<TABLE><TR><TD CLASS=tline>Карты</TD></TR></TABLE>
+<TABLE CELLSPACING=0><TR><TD CLASS=lmenu><TABLE CLASS=dmenu CELLSPACING=1 WIDTH=165><TR><TD CLASS=dmenutit>Карты</TD></TR>
+<TR><TD CLASS=dmenu><A HREF=/scheme.shtml?>Общая схема</A></TD></TR>
+<TR><TD CLASS=dmenu><A HREF=/schemebig.shtml>Схема всех районов</A></TD></TR>
+<TR><TD CLASS=dmenu><A HREF=/map.shtml?path=1&edit=1>Построение маршрута</A></TD></TR>
+<TR><TD CLASS=dmenu><A HREF=/map.shtml?show=ph>Фотографии на схеме</A></TD></TR>
+<TR><TD CLASS=dmenu><A HREF=/map.shtml?show=gpswpt>GPS-точки на схеме</A></TD></TR>
+</TABLE><BR>
+</NOSCRIPT><SPAN ID=path></SPAN><script>reflist='peaks/munku/phs';sh=1;nm(['<IMG STYLE=width:14;height:14 SRC=1.gif OnClick=sh++;if(2<sh)sh=0;this.src=sh+\'.gif\';showhidephs() ID=phot> Фото объекта']);
+needkoor=[]
+pobj=[]
+
+
+function addL(m){g.event.addListener(m,'click',function(){open('/obj.shtml?obj='+m.obj+'&id='+m.oid,'_blank')})}
+var g = google.maps // google.map interface
+var map // map variable
+var sq=new g.MarkerImage('map/square.png',new g.Size(9,9),new g.Point(0,0),new g.Point(4,4));
+var tsq=new g.MarkerImage('map/tsquare.png',new g.Size(9,9),new g.Point(0,0),new g.Point(4,4));
+//var markers=[] //initialized markers
+function onLoad(){
+    fitMapFrame();
+    initBaseMap(15,51.819207,100.69924);
+    map.panTo(latlong(304,1384));
+}
+LvlSz=new Array(20);j=128;for(i=0;i<20;i++){LvlSz[i]=j;j+=j}
+d.write(tbs);show='peak37501';
+var x0=100.498, y0=52.002, mas=44.7227191413238, masY=0.000203828623518687, masX=0.0147383935151069, ang=0, m2=0, m3=0, m4=-0.005, m5=0;
+
+function init_marks() {
+    
+    edit=0;
+    genMarks(map.getBounds());
+    
+    
+    
+    showobj='peakmunku';
+    
+    
+    phs=[[51.7195,100.5984,54610,'',"Вид с Мунку-Сардык"],[51.7407,100.5869,123003,'sseast',"Панорама ледника Мунку-Сардык"],[51.6721,100.9849,72874,'n',"Вид от Монд в панораме"],[51.7217,100.5965,10947,'e',"Вершина"],[51.943,100.8467,66645,'sw',"Утро"],[51.4579,100.7047,122960,'',"Пики Мунку-Сардык и Пограничный со стороны МНР"],[51.7665,100.6546,58823,'s',"Белый Иркут и Мугувек"],[51.736,100.6009,4860,'s',"Непогода"],[51.7536,100.6095,57971,'s',"Вид с Катьки-Дуры"],[51.7145,100.5982,122957,'s',"Вершина Мунку-Сардык с монгольской стороны"],[52.0749,101.1821,74385,'swwest',"Вид от окрестностей Самарты"],[51.7313,100.6031,105097,'sswest',"Верхняя часть висячей долины озера Эхой"],[51.7388,100.6032,101495,'',"Та самая очередь"],[51.7456,100.9852,122242,'swwest',"На Мунку метель"],[51.7195,100.5978,64892,'',"Панорама с Мунку-Сардык"],[51.7877,100.6033,55563,'s',"Вид с перевала Среднего"],[51.7522,100.598,55564,'s',"Вид с перевала Горного"],[51.7745,100.6625,2739,'sw',"Панорама с плато между Белым и Средним Иркутом"],[51.9593,100.9856,43268,'',"Вечно белый голец"],[51.6864,100.9354,120191,'',"Гравийка Монды - Орлик с видом на Мунку-Сардык"],[51.7356,100.5969,114079,'s',"Май 1955 г."],[51.739,100.6032,37677,'s',"Вид от озера Эхой"],[51.7409,100.5871,[107286,107321],'',["Панорама от Крыльев Советов до Мунку","07.05.2019"]],[51.8268,101.4256,85484,'',"Вид с п. Маттерхорн на хребет Мунку-Сардык"],[51.7236,100.6021,110914,'sswest',"Мунку-Сардык"],[51.7219,100.5962,37501,'n',"По гребню"]];showphs()
+    addMaps();
+}
+
+
+
+function save(){
+    d.body.onbeforeunload=null;
+opener.i('IPATH',';'+strp());window.close();}
+function scrl(x,y){map.panTo(new g.LatLng(x,y))}
+function latlong(xp,yp){x=xp*Math.cos(ang)+yp*Math.sin(ang);
+	y=yp*Math.cos(ang)-xp*Math.sin(ang);
+	y-=x*m4; dx=(x-y*m3)/(mas+m5*y);
+	dy=y+m2*y*dx;
+	latK=y0-dy*masY;lngK=dx*masX+x0;
+	return new g.LatLng(latK,lngK);
+}
+</SCRIPT><TABLE CLASS=objs CELLPADDING=0 CELLSPACING=0><TR><TD id=objtd><script type="text/javascript" src="/map/showobjg.js?1674544961"></script><script type="text/javascript" src="/static/modal.js?1622646751"></script><script type="text/javascript" src="/static/mapg.js?1623229778"></script></TD></TR></TABLE></TD><TD STYLE=padding:0><TABLE CELLSPACING=0><TR><TD ROWSPAN=2 CLASS=intsh><TABLE><TD></TD></TABLE></TD>
+<TD style='padding:0; max-width: unset;' CLASS=body><div id=map style=width:998px;height:878px></div></TD></TR>
+<TR><TD CLASS=intsh>
+    <TABLE ALIGN=RIGHT><TR><TD></TD></TR></TABLE></TD></TR>
+<TR><TD colspan=2>
+<STYLE>
+.settings-container {
+    padding-top: 10px;
+    margin: 0 5px;
+}
+.inline-helper {
+    display:inline-block;
+    vertical-align:middle;
+    height: 100%;
+}
+
+.inline-helper > a > img {
+    vertical-align: middle;
+}
+
+.inline-helper > a > img[src*=png] {
+    opacity:0.7;
+    background-color:black;
+}
+
+.crosshair {
+    min-width: 50%;
+}
+
+.muted {
+    opacity:0.4;
+}
+
+
+</STYLE>
+    <div class='settings-container'>
+    <span class='inline-helper'><a onclick=goNakarte(this) href='#/' title='Посмотреть этот участок в nakarte.me'><img src=/static/img/map.svg /></a></span>
+    <span class='inline-helper'><a onclick=showModalGpx(this) href='#/' title='Добавить на карту GPX-файл'><img src=/static/img/compass.svg /></a></span>
+    <span class='inline-helper crosshair'><a id=crosshair class=muted onclick='return showCrosshair(this)' href='#/' title='Показать координаты центра карты'><img src=/static/img/crosshair.svg></a><span style='padding-left:5px'></span></span>
+    
+    <span style='float:right'>
+    <span class='inline-helper'><a onclick='showMapSettings()' title='Настройки карты'><img src=/static/img/settings.svg /></a></span>
+    </span>
+    </div>
+    <hr>
+    <label><input name='selmap' type='radio' id=google value='hybrid' onclick=selectMap(this.id)> &copy; Google Maps</label><br>
+    <label><input name='selmap' type='radio' id=otm value='otm' onclick=selectMap(this.id) checked> &copy; <a href='https://www.openstreetmap.org/copyright' target='_blank'>OpenStreetMap</a> contributors</label><br>
+    <label><input name='selmap' type='radio' id=genshtab value='genshtab' onclick=selectMap(this.id)> Топокарты Генштаба (via &copy; <a href='https://qms.nextgis.com/geoservices/563' target='_blank'>Topomapper</a>)</label><br>
+    
+    <label><input type='checkbox' onclick=toggleGeoref(event)>Режим геопривязки</label><br>
+</TD></TR>
+</TABLE></TD></TR></TABLE>
+  </body>
+</HTML>

@@ -31,6 +31,26 @@ import {
   'chk_objects_no_self_parent',
   `"parent_id" IS NULL OR "parent_id" <> "id"`,
 )
+// Проверки координат объявлены и здесь, и в миграции `ObjectsCoordinates`:
+// TypeORM при `schema:log` считает constraint, которого нет в метаданных,
+// лишним и предлагает его удалить. Текст обязан совпадать с миграцией —
+// иначе `schema:log` начнёт предлагать пересоздание на каждом прогоне.
+@Check(
+  'chk_objects_latitude',
+  `"latitude" IS NULL OR ("latitude" >= -90 AND "latitude" <= 90)`,
+)
+@Check(
+  'chk_objects_longitude',
+  `"longitude" IS NULL OR ("longitude" >= -180 AND "longitude" <= 180)`,
+)
+@Check(
+  'chk_objects_coord_source',
+  `"coord_source" IS NULL OR "coord_source" IN ('exact', 'scheme')`,
+)
+@Check(
+  'chk_objects_coords_pair',
+  `("latitude" IS NULL) = ("longitude" IS NULL) AND ("coord_source" IS NULL OR "latitude" IS NOT NULL)`,
+)
 export class GeoObject {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -53,6 +73,49 @@ export class GeoObject {
    */
   @Column({ type: 'varchar', length: 500, nullable: true })
   url: string | null;
+
+  /**
+   * Координаты объекта (03.12.2026).
+   *
+   * Пара всегда заполняется целиком или не заполняется вовсе — это держит
+   * CHECK `chk_objects_coords_pair` в миграции `ObjectsCoordinates`.
+   * `numeric` в PostgreSQL приходит строкой, поэтому трансформер приводит
+   * значение к числу: наружу и в JSON должна уходить координата, а не
+   * «51.719281» в кавычках.
+   */
+  @Column({
+    type: 'numeric',
+    precision: 9,
+    scale: 6,
+    nullable: true,
+    transformer: {
+      to: (value: number | null) => value,
+      from: (value: string | null) => (value === null ? null : Number(value)),
+    },
+  })
+  latitude: number | null;
+
+  @Column({
+    type: 'numeric',
+    precision: 9,
+    scale: 6,
+    nullable: true,
+    transformer: {
+      to: (value: number | null) => value,
+      from: (value: string | null) => (value === null ? null : Number(value)),
+    },
+  })
+  longitude: number | null;
+
+  /**
+   * Откуда взялась пара координат: `exact` — GPS-точка со страницы объекта,
+   * `scheme` — пересчёт со схемы района (приближение в сотни метров).
+   *
+   * `null` — координат нет. Список закрыт CHECK-ом: интерфейс обязан
+   * показывать точность честно, и «неизвестно откуда» он показывать не умеет.
+   */
+  @Column({ name: 'coord_source', type: 'varchar', length: 10, nullable: true })
+  coordSource: 'exact' | 'scheme' | null;
 
   /**
    * Родитель в иерархии. Индекс нужен не для красоты: без него проверка

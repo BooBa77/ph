@@ -36,6 +36,37 @@ export class GeoObjectDto {
   })
   url: string | null;
 
+  /**
+   * Координаты объекта (03.12.2026) — главное, ради чего сделан раздел
+   * «Объекты». `null` — у сайта их нет: выдумывать нельзя, в горах по
+   * выдуманной точке ходят не туда.
+   */
+  @ApiProperty({
+    description: 'Широта, градусы WGS 84',
+    example: 51.719281,
+    nullable: true,
+  })
+  latitude: number | null;
+
+  @ApiProperty({
+    description: 'Долгота, градусы WGS 84',
+    example: 100.596998,
+    nullable: true,
+  })
+  longitude: number | null;
+
+  /**
+   * Происхождение координат: `exact` — GPS-точка сайта, `scheme` — пересчёт
+   * со схемы района (приближение). Фронтенд по нему решает, показывать ли
+   * «≈» и подпись «по схеме сайта»: точность — часть данных, а не оформления.
+   */
+  @ApiProperty({
+    description: 'Источник координат: exact или scheme',
+    enum: ['exact', 'scheme'],
+    nullable: true,
+  })
+  coordSource: 'exact' | 'scheme' | null;
+
   @ApiProperty({
     description: 'Id родителя в иерархии справочника',
     example: '9',
@@ -57,6 +88,9 @@ export class GeoObjectDto {
       name: object.name,
       type: object.type,
       url: object.url,
+      latitude: object.latitude,
+      longitude: object.longitude,
+      coordSource: object.coordSource,
       parentId: object.parentId,
       parentName: object.parent?.name ?? null,
     };

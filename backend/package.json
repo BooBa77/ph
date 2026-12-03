@@ -30,6 +30,7 @@
     "seed:gear-types": "node scripts/seed-gear-types.mjs",
     "seed:gear-groups": "node scripts/seed-gear-groups.mjs",
     "import:nature": "node scripts/nature-import.mjs",
+    "import:nature-coords": "node scripts/nature-coords.mjs",
     "check:trips-schema": "node scripts/check-trips-schema.mjs",
     "start": "nest start",
     "start:dev": "nest start --watch",
