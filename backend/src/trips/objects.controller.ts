@@ -1,10 +1,23 @@
-import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
 import { ObjectRelationsDto } from './dto/object-relations.dto';
+import { ObjectSiteNewsListDto } from './dto/object-site-news.dto';
+import { ObjectVisitDto } from './dto/object-visit.dto';
 import { ObjectsService } from './objects.service';
 
 /**
@@ -29,6 +42,31 @@ export class ObjectsController {
   @ApiOkResponse({ type: GeoObjectListDto })
   async list(@Query() query: GeoObjectQueryDto): Promise<GeoObjectListDto> {
     return this.objectsService.list(query);
+  }
+
+  /**
+   * Новые объекты сайта — сообщение в админку (04.12.2026).
+   *
+   * Строки пишет cron-скрипт `nature-watch.mjs`; здесь админка их читает
+   * и закрывает. Объявлено до `:id/...`, иначе `site-news` попал бы
+   * в `ParseIntPipe` и превратился в 400.
+   */
+  @Get('site-news')
+  @ApiOperation({ summary: 'Новые объекты «Природы Байкала» для админки' })
+  @ApiOkResponse({ type: ObjectSiteNewsListDto })
+  async siteNews(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<ObjectSiteNewsListDto> {
+    return this.objectsService.siteNews(authUser.id);
+  }
+
+  @Delete('site-news')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Отметить новые объекты просмотренными' })
+  async acknowledgeSiteNews(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<{ closed: number }> {
+    return this.objectsService.acknowledgeSiteNews(authUser.id);
   }
 
   /**
@@ -63,5 +101,39 @@ export class ObjectsController {
     @Param('id', ParseIntPipe) id: number,
   ): Promise<ObjectRelationsDto> {
     return this.objectsService.relations(String(id), authUser.id);
+  }
+
+  /**
+   * Отметить «я здесь был» (04.12.2026).
+   *
+   * Доступна только для точечных типов и только пока человек не был здесь
+   * походом: если поход есть, сервис удаляет ручную строку и отвечает 409.
+   * Дата необязательна — пустая означает «не помню».
+   *
+   * `POST`, а не `PUT`: команда «я был» идемпотентна по результату (одна
+   * строка на пару «человек + объект»), но читается как действие.
+   */
+  @Post(':id/visit')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Отметить «я здесь был»' })
+  async visit(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ObjectVisitDto,
+  ): Promise<{ ok: true }> {
+    await this.objectsService.visit(String(id), authUser.id, dto);
+    return { ok: true };
+  }
+
+  /** Снять свою ручную отметку — крестик у имени в «Бывалых туристах». */
+  @Delete(':id/visit')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Снять ручную отметку «я здесь был»' })
+  async cancelVisit(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<{ ok: true }> {
+    await this.objectsService.cancelVisit(String(id), authUser.id);
+    return { ok: true };
   }
 }

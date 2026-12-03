@@ -2,7 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
-import { getObjectRelations, listObjectChildren, listObjectsByIds } from '@/api/objects'
+import { ApiError } from '@/api/errors'
+import {
+  cancelObjectVisited,
+  getObjectRelations,
+  listObjectChildren,
+  listObjectsByIds,
+  markObjectVisited,
+} from '@/api/objects'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import type {
@@ -108,15 +115,62 @@ const childGroups = computed(() => {
 })
 
 /**
- * Блок карты — только у листа. У района, хребта и любого другого родителя
- * карты нет: «район» — это не точка, а область, и фрейм с одной точкой
- * выдавал бы её за координату. Заказчик это подтвердил (03.12.2026).
+ * Точечные объекты: только у них карта — точка и только им разрешена
+ * ручная отметка «я здесь был» (заказчик 03.12.2026, 04.12.2026).
+ *
+ * «Скала» заказчика — это наш «скальник»: тип переименован 16.10.2026,
+ * но старое написание оставлено, чтобы старые данные не потеряли карту.
+ * Озеро, река, хребет и район точкой не являются — карты у них нет вовсе,
+ * и подписи «сайт координат не публикует» тоже: она обещала бы карту,
+ * которой для этого типа не будет.
+ */
+const POINT_TYPES = new Set(['вершина', 'перевал', 'водопад', 'скальник', 'скала', 'пещера'])
+
+/** Месяцы в предложном падеже: «был(а) в июне 2026». */
+const MONTHS_PREPOSITIONAL = [
+  'январе',
+  'феврале',
+  'марте',
+  'апреле',
+  'мае',
+  'июне',
+  'июле',
+  'августе',
+  'сентябре',
+  'октябре',
+  'ноябре',
+  'декабре',
+]
+
+/** Месяцы для выбора в форме: «июнь». */
+const MONTHS_NOMINATIVE = [
+  'январь',
+  'февраль',
+  'март',
+  'апрель',
+  'май',
+  'июнь',
+  'июль',
+  'август',
+  'сентябрь',
+  'октябрь',
+  'ноябрь',
+  'декабрь',
+]
+
+const isPointType = computed(() => POINT_TYPES.has(selected.value?.type ?? ''))
+
+/**
+ * Блок карты — только у листа и только у точечного типа. У района, хребта
+ * и любого другого родителя карты нет: «район» — это не точка, а область,
+ * и фрейм с одной точкой выдавал бы её за координату. Заказчик это
+ * подтвердил (03.12.2026).
  *
  * Пока дети не пришли, блок не рисуем вовсе: иначе у района на миг
  * появлялась бы «карта без координат», а потом прыгала в список детей.
  */
 const showMapBlock = computed(
-  () => childrenLoaded.value && children.value.length === 0,
+  () => childrenLoaded.value && children.value.length === 0 && isPointType.value,
 )
 
 /** Списки вокруг объекта: что пришло и сколько всего нашлось. */
@@ -140,6 +194,96 @@ const visiblePeople = computed(() =>
  * секции.
  */
 const hasRelations = computed(() => trips.value.length > 0 || people.value.length > 0)
+
+/**
+ * Русское склонение по числу: 1 поход, 2 похода, 5 походов.
+ *
+ * `forms` — [один, два-четыре, много]. Отдельная функция, а не `Intl.PluralRules`:
+ * правила для « бывалый/бывалых» те же, а формы всё равно задаются руками.
+ */
+function plural(count: number, forms: [string, string, string]): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) return forms[0]
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return forms[1]
+  return forms[2]
+}
+
+/** Заголовок секции походов: «6 походов» (заказчик 04.12.2026). */
+const tripsTitle = computed(
+  () => `${tripsTotal.value} ${plural(tripsTotal.value, ['поход', 'похода', 'походов'])}`,
+)
+
+/**
+ * Заголовок секции бывалых: «2 бывалых (50,01% от всех)».
+ *
+ * Доля приходит с сервера: клиент видит усечённый список и общего числа
+ * пользователей не знает. Проценты — с двумя знаками, как просил заказчик.
+ */
+const peopleTitle = computed(() => {
+  const count = peopleTotal.value
+  const share = relations.value?.people.sharePercent ?? 0
+  const percent = share.toLocaleString('ru-RU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+  return `${count} ${plural(count, ['бывалый', 'бывалых', 'бывалых'])} (${percent}% от всех)`
+})
+
+/**
+ * Кнопка «Я здесь был» — между походами и бывалыми (заказчик 04.12.2026).
+ *
+ * Только для точечных объектов и только пока человек здесь не бывалый:
+ * поход делает отметку ненужной, а свою ручную строку он видит в списке.
+ * `viewerVisited` считает сервер — по усечённому списку это не проверить.
+ *
+ * Пока отношения не загрузились, кнопки нет: иначе она мигала бы у того,
+ * кто как раз идёт вниз к своему имени.
+ */
+const canMarkVisit = computed(
+  () => isPointType.value && relations.value !== null && !relations.value.people.viewerVisited,
+)
+
+/**
+ * Блок под карточкой нужен и тогда, когда списков нет: у точечного объекта
+ * без походов и без людей должна остаться кнопка «Я здесь был», иначе
+ * первому посетителю нечем отметиться.
+ */
+const showRelationsBlock = computed(() => hasRelations.value || canMarkVisit.value)
+
+/** Диалог отметки: вопрос «Дату помнишь?», потом форма или сразу сохранение. */
+const visitStage = ref<'hidden' | 'question' | 'form'>('hidden')
+const visitPrecision = ref<'year' | 'month' | 'day'>('year')
+const visitYear = ref('')
+const visitMonth = ref('')
+const visitDay = ref('')
+const visitSaving = ref(false)
+const visitError = ref<string | null>(null)
+/** Чью строку сейчас снимаем — чтобы крестик не крутился у всех сразу. */
+const cancellingPersonId = ref<string | null>(null)
+
+/**
+ * Человек в списке бывалых: у похода — дата похода, у ручной отметки — то,
+ * что человек помнит. «Был(а)» без рода: пола в ответе нет, а выдумывать
+ * его по имени — хуже, чем нейтральная форма.
+ */
+function personWhen(person: ObjectRelationPerson): string {
+  if (person.source === 'trip') {
+    return person.lastTripAt === null
+      ? 'последний поход, дата не указана'
+      : `последний поход ${formatTripDate(person.lastTripAt)}`
+  }
+
+  if (person.visitYear === null) return 'был(а), дату не помнит'
+  if (person.visitMonth === null) return `был(а) в ${person.visitYear}`
+  if (person.visitDay === null) {
+    return `был(а) в ${MONTHS_PREPOSITIONAL[person.visitMonth - 1]} ${person.visitYear}`
+  }
+
+  return `был(а) ${formatTripDate(
+    new Date(Date.UTC(person.visitYear, person.visitMonth - 1, person.visitDay)).toISOString(),
+  )}`
+}
 
 /** Пара координат, если она есть: так дальше не приходится проверять дважды. */
 const coordinates = computed(() => {
@@ -314,6 +458,8 @@ async function loadRelations(id: string): Promise<void> {
   relations.value = null
   showAllTrips.value = false
   showAllPeople.value = false
+  visitStage.value = 'hidden'
+  visitError.value = null
 
   try {
     const found = await getObjectRelations(id)
@@ -364,6 +510,132 @@ function togglePeople(): void {
   showAllPeople.value = !showAllPeople.value
 }
 
+/** Закрыть диалог отметки, ничего не сохраняя. */
+function resetVisitForm(): void {
+  visitStage.value = 'hidden'
+  visitPrecision.value = 'year'
+  visitYear.value = ''
+  visitMonth.value = ''
+  visitDay.value = ''
+  visitError.value = null
+}
+
+/** Нажали «Я здесь был» — спрашиваем, помнит ли человек дату. */
+function openVisitQuestion(): void {
+  visitError.value = null
+  visitPrecision.value = 'year'
+  visitYear.value = ''
+  visitMonth.value = ''
+  visitDay.value = ''
+  visitStage.value = 'question'
+}
+
+/** «Да» — показываем ввод: год, год и месяц или полная дата. */
+function rememberVisitDate(): void {
+  visitStage.value = 'form'
+}
+
+/**
+ * Отметка без даты: «Нет, не помню». Сразу сохраняем — человек уже ответил
+ * на единственный вопрос, который у нас был.
+ */
+function forgetVisitDate(): void {
+  void submitVisit({})
+}
+
+/**
+ * Сохранить отметку. После успеха перечитываем отношения: человек обязан
+ * появиться в «Бывалых туристах», а кнопка — исчезнуть. Ошибку показываем
+ * рядом с формой, а не общей ошибкой объекта: карточка цела.
+ */
+async function submitVisit(payload: {
+  year?: number | null
+  month?: number | null
+  day?: number | null
+}): Promise<void> {
+  const id = selected.value?.id
+  if (id === undefined || visitSaving.value) return
+
+  visitSaving.value = true
+  visitError.value = null
+
+  try {
+    await markObjectVisited(id, payload)
+    resetVisitForm()
+    await loadRelations(id)
+  } catch (error) {
+    visitError.value =
+      error instanceof ApiError ? error.message : 'Не удалось сохранить отметку'
+  } finally {
+    visitSaving.value = false
+  }
+}
+
+/**
+ * «Да» плюс введённая дата. Проверяем здесь то, что видит человек: год
+ * в разумных пределах, месяц 1–12, день существует в этом месяце и дата
+ * не в будущем. Сервер проверяет то же самое — это не замена, а ранний
+ * ответ, чтобы не гонять запрос ради «31 февраля».
+ */
+function saveVisitWithDate(): void {
+  const year = Number(visitYear.value)
+  const now = new Date()
+
+  if (!Number.isInteger(year) || year < 1900 || year > now.getFullYear()) {
+    visitError.value = 'Укажи год от 1900 до текущего'
+    return
+  }
+
+  const payload: { year: number; month?: number; day?: number } = { year }
+
+  if (visitPrecision.value !== 'year') {
+    const month = Number(visitMonth.value)
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      visitError.value = 'Выбери месяц'
+      return
+    }
+    payload.month = month
+
+    if (visitPrecision.value === 'day') {
+      const day = Number(visitDay.value)
+      const lastDay = new Date(year, month, 0).getDate()
+      if (!Number.isInteger(day) || day < 1 || day > lastDay) {
+        visitError.value = 'Такой даты нет'
+        return
+      }
+      payload.day = day
+    }
+  }
+
+  const chosen = Date.UTC(year, (payload.month ?? 1) - 1, payload.day ?? 1)
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  if (chosen > today) {
+    visitError.value = 'Дата посещения не может быть в будущем'
+    return
+  }
+
+  void submitVisit(payload)
+}
+
+/** Крестик у своего имени: снять ручную отметку. Поход так не снимается. */
+async function cancelVisit(person: ObjectRelationPerson): Promise<void> {
+  const id = selected.value?.id
+  if (id === undefined || cancellingPersonId.value !== null) return
+
+  cancellingPersonId.value = person.id
+  visitError.value = null
+
+  try {
+    await cancelObjectVisited(id)
+    await loadRelations(id)
+  } catch (error) {
+    visitError.value =
+      error instanceof ApiError ? error.message : 'Не удалось снять отметку'
+  } finally {
+    cancellingPersonId.value = null
+  }
+}
+
 /**
  * Подпись строки похода: только даты.
  *
@@ -390,11 +662,6 @@ function tripPeople(trip: ObjectRelationTrip): string {
   const participants = trip.participants ?? []
   if (participants.length === 0) return trip.title
   return participants.map((participant) => participant.displayName).join(', ')
-}
-
-/** «Последний поход 14 ноября 2026 г.» — по дате человек и в списке. */
-function lastTripText(person: ObjectRelationPerson): string {
-  return `последний поход ${formatTripDate(person.lastTripAt)}`
 }
 
 /**
@@ -424,8 +691,8 @@ function clearSelection(): void {
     <h2 class="mb-2 text-xl font-semibold text-text">Объекты</h2>
 
     <p class="mb-4 max-w-2xl text-sm text-muted">
-      Вершины, перевалы, скальники, озёра и реки Прибайкалья. Справочник взят
-      с «Природы Байкала» из уважения к Вячеславу Петухину
+      Вершины, перевалы, скальники, озёра и реки Прибайкалья.<br />
+      Справочник взят с «Природы Байкала» из уважения к Вячеславу Петухину
     </p>
 
     <div class="mb-4 max-w-2xl">
@@ -597,13 +864,15 @@ function clearSelection(): void {
         </p>
       </article>
 
-      <div v-if="hasRelations" class="mt-4 max-w-2xl space-y-4" data-test="object-relations">
+      <div v-if="showRelationsBlock" class="mt-4 max-w-2xl space-y-4" data-test="object-relations">
         <section
           v-if="trips.length > 0"
           class="rounded-2xl border border-border bg-surface p-4"
           data-test="object-trips"
         >
-          <p class="text-xs uppercase tracking-wide text-muted">Походы</p>
+          <p class="text-xs uppercase tracking-wide text-muted" data-test="object-trips-title">
+            {{ tripsTitle }}
+          </p>
 
           <ul class="mt-2">
             <li v-for="trip in visibleTrips" :key="trip.id">
@@ -646,18 +915,177 @@ function clearSelection(): void {
           </p>
         </section>
 
+        <!--
+          «Я здесь был» — между походами и бывалыми (заказчик 04.12.2026).
+          Только для точечных объектов и только пока человек здесь не был:
+          у бывалого кнопки нет вовсе, а не «неактивна».
+        -->
+        <section
+          v-if="canMarkVisit || visitStage !== 'hidden'"
+          class="rounded-2xl border border-border bg-surface p-4"
+          data-test="object-visit"
+        >
+          <template v-if="visitStage === 'hidden'">
+            <button
+              type="button"
+              class="w-full cursor-pointer rounded-lg border border-primary px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/5"
+              data-test="object-visit-start"
+              @click="openVisitQuestion"
+            >
+              Я здесь был
+            </button>
+          </template>
+
+          <template v-else-if="visitStage === 'question'">
+            <p class="text-sm font-medium text-text" data-test="object-visit-question">
+              Дату помнишь?
+            </p>
+
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90"
+                data-test="object-visit-yes"
+                @click="rememberVisitDate"
+              >
+                Да
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg border border-border px-3 py-1.5 text-sm text-text transition-colors hover:border-primary"
+                :disabled="visitSaving"
+                data-test="object-visit-no"
+                @click="forgetVisitDate"
+              >
+                Нет
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+                data-test="object-visit-cancel"
+                @click="resetVisitForm"
+              >
+                Отмена
+              </button>
+            </div>
+          </template>
+
+          <template v-else>
+            <p class="text-sm font-medium text-text">Когда ты был(а)?</p>
+
+            <div class="mt-3 space-y-3">
+              <div class="flex flex-wrap gap-3 text-sm text-text">
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    v-model="visitPrecision"
+                    type="radio"
+                    value="year"
+                    data-test="object-visit-precision-year"
+                  />
+                  Только год
+                </label>
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    v-model="visitPrecision"
+                    type="radio"
+                    value="month"
+                    data-test="object-visit-precision-month"
+                  />
+                  Год и месяц
+                </label>
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    v-model="visitPrecision"
+                    type="radio"
+                    value="day"
+                    data-test="object-visit-precision-day"
+                  />
+                  Полная дата
+                </label>
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <input
+                  v-model="visitYear"
+                  type="number"
+                  inputmode="numeric"
+                  min="1900"
+                  max="2100"
+                  placeholder="Год"
+                  class="w-24 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text"
+                  data-test="object-visit-year"
+                />
+
+                <select
+                  v-if="visitPrecision !== 'year'"
+                  v-model="visitMonth"
+                  class="rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text"
+                  data-test="object-visit-month"
+                >
+                  <option value="">Месяц</option>
+                  <option v-for="(month, index) in MONTHS_NOMINATIVE" :key="month" :value="String(index + 1)">
+                    {{ month }}
+                  </option>
+                </select>
+
+                <input
+                  v-if="visitPrecision === 'day'"
+                  v-model="visitDay"
+                  type="number"
+                  inputmode="numeric"
+                  min="1"
+                  max="31"
+                  placeholder="День"
+                  class="w-20 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text"
+                  data-test="object-visit-day"
+                />
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                  :disabled="visitSaving"
+                  data-test="object-visit-save"
+                  @click="saveVisitWithDate"
+                >
+                  {{ visitSaving ? 'Сохраняем…' : 'Сохранить' }}
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+                  data-test="object-visit-cancel"
+                  @click="resetVisitForm"
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <p v-if="visitError" class="mt-2 text-sm text-red-600" data-test="object-visit-error">
+            {{ visitError }}
+          </p>
+        </section>
+
         <section
           v-if="people.length > 0"
           class="rounded-2xl border border-border bg-surface p-4"
           data-test="object-people"
         >
-          <p class="text-xs uppercase tracking-wide text-muted">Бывалые туристы</p>
+          <p class="text-xs uppercase tracking-wide text-muted" data-test="object-people-title">
+            {{ peopleTitle }}
+          </p>
 
           <ul class="mt-2">
-            <li v-for="person in visiblePeople" :key="person.id">
+            <li
+              v-for="person in visiblePeople"
+              :key="person.id"
+              class="flex items-center gap-1"
+            >
               <RouterLink
                 :to="{ name: 'person', params: { id: person.id } }"
-                class="flex items-center gap-3 rounded-lg px-2 py-1.5 no-underline transition-colors hover:bg-bg"
+                class="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 no-underline transition-colors hover:bg-bg"
                 data-test="object-person"
               >
                 <UserAvatar :src="person.avatarUrl" :alt="person.displayName" :size="32" />
@@ -667,10 +1095,27 @@ function clearSelection(): void {
                     {{ person.displayName }}
                   </span>
                   <span class="text-xs text-muted">
-                    {{ lastTripText(person) }}
+                    {{ personWhen(person) }}
                   </span>
                 </span>
               </RouterLink>
+
+              <!--
+                Крестик — только у своей ручной строки (canCancel с сервера).
+                Поход не снимается: он факт, а не воспоминание.
+              -->
+              <button
+                v-if="person.canCancel"
+                type="button"
+                class="mr-1 shrink-0 cursor-pointer rounded-lg px-1.5 py-1 text-xs text-muted transition-colors hover:text-red-600 disabled:opacity-50"
+                :disabled="cancellingPersonId === person.id"
+                :title="`Снять отметку «${person.displayName}»`"
+                :aria-label="`Снять отметку «${person.displayName}»`"
+                data-test="object-person-cancel"
+                @click="cancelVisit(person)"
+              >
+                ✕
+              </button>
             </li>
           </ul>
 

@@ -31,6 +31,11 @@ function makeRouter(): Router {
             name: 'admin-activities',
             component: { template: '<div />' },
           },
+          {
+            path: 'objects',
+            name: 'admin-objects',
+            component: { template: '<div />' },
+          },
         ],
       },
     ],
@@ -87,7 +92,7 @@ describe('AdminHome', () => {
     expect(wrapper.find('[data-test="admin-forbidden"]').exists()).toBe(true)
   })
 
-  it('админу показывает оба раздела админки ссылками', async () => {
+  it('админу показывает все разделы админки ссылками', async () => {
     useAuthStore().setAuth(makeUser(true), 'token')
     const wrapper = await mountHome()
 
@@ -97,8 +102,10 @@ describe('AdminHome', () => {
     expect(links.map((link) => link.attributes('href'))).toEqual([
       '/admin/gear',
       '/admin/activities',
+      '/admin/objects',
     ])
     expect(links[0]?.text()).toContain('Типы снаряжения')
     expect(links[1]?.text()).toContain('Модерация иконок')
+    expect(links[2]?.text()).toContain('Новые объекты сайта')
   })
 })

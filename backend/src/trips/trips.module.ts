@@ -7,6 +7,8 @@ import { UsersModule } from '../users/users.module';
 import { Conversation } from './entities/conversation.entity';
 import { ConversationMember } from './entities/conversation-member.entity';
 import { GeoObject } from './entities/geo-object.entity';
+import { ObjectVisit } from './entities/object-visit.entity';
+import { ObjectSiteNews } from './entities/object-site-news.entity';
 import { Message } from './entities/message.entity';
 import { MessageAction } from './entities/message-action.entity';
 import { Notification } from './entities/notification.entity';
@@ -92,6 +94,8 @@ import { ObjectsService } from './objects.service';
   imports: [
     TypeOrmModule.forFeature([
       GeoObject,
+      ObjectVisit,
+      ObjectSiteNews,
       Role,
       RoleTabPermission,
       Trip,

@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   listObjectsByIds: vi.fn(),
   listObjectChildren: vi.fn(),
   getObjectRelations: vi.fn(),
+  markObjectVisited: vi.fn(),
+  cancelObjectVisited: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
 }))
@@ -37,6 +39,8 @@ vi.mock('@/api/objects', () => ({
   listObjectsByIds: mocks.listObjectsByIds,
   listObjectChildren: mocks.listObjectChildren,
   getObjectRelations: mocks.getObjectRelations,
+  markObjectVisited: mocks.markObjectVisited,
+  cancelObjectVisited: mocks.cancelObjectVisited,
 }))
 
 vi.mock('vue-router', () => ({
@@ -122,12 +126,39 @@ const RELATION_PERSON = {
   id: 'user-anna',
   displayName: 'Анна',
   avatarUrl: null,
+  source: 'trip' as const,
   lastTripAt: '2026-11-14T02:00:00.000Z',
+  visitYear: null,
+  visitMonth: null,
+  visitDay: null,
+  canCancel: false,
+}
+
+/** Ручная отметка — своя, её можно снять крестиком. */
+const MANUAL_PERSON = {
+  id: 'user-me',
+  displayName: 'Я',
+  avatarUrl: null,
+  source: 'manual' as const,
+  lastTripAt: null,
+  visitYear: 2024,
+  visitMonth: null,
+  visitDay: null,
+  canCancel: true,
 }
 
 /** Пустой ответ по умолчанию: большинство тестов не про списки. */
 function emptyRelations() {
-  return { trips: { items: [], total: 0 }, people: { items: [], total: 0 } }
+  return {
+    trips: { items: [], total: 0 },
+    people: {
+      items: [],
+      total: 0,
+      usersTotal: 390,
+      sharePercent: 0,
+      viewerVisited: false,
+    },
+  }
 }
 
 describe('ObjectsView', () => {
@@ -138,6 +169,10 @@ describe('ObjectsView', () => {
     mocks.listObjectChildren.mockResolvedValue([])
     mocks.getObjectRelations.mockReset()
     mocks.getObjectRelations.mockResolvedValue(emptyRelations())
+    mocks.markObjectVisited.mockReset()
+    mocks.markObjectVisited.mockResolvedValue(undefined)
+    mocks.cancelObjectVisited.mockReset()
+    mocks.cancelObjectVisited.mockResolvedValue(undefined)
     mocks.replace.mockReset()
     mocks.query = {}
   })
@@ -415,7 +450,7 @@ describe('ObjectsView', () => {
     expect(mocks.getObjectRelations).toHaveBeenCalledWith('1774')
 
     const trips = wrapper.find('[data-test="object-trips"]')
-    expect(trips.text()).toContain('Походы')
+    expect(trips.text()).toContain('2 похода')
     // Замечание заказчика: цель под объектом повторяет имя объекта, поэтому
     // поход представляют идущие люди, организатор первым.
     expect(trips.text()).toContain('Михаил, Анна')
@@ -426,8 +461,9 @@ describe('ObjectsView', () => {
     expect(trips.text()).toContain('Без дат')
 
     const people = wrapper.find('[data-test="object-people"]')
-    expect(people.text()).toContain('Бывалые туристы')
-    expect(people.text()).not.toContain('Люди')
+    // Заголовок секции — количество с долей, а не слово «Бывалые туристы».
+    expect(people.text()).toContain('1 бывалый')
+    expect(people.text()).toContain('% от всех')
     expect(people.text()).toContain('Анна')
     expect(people.text()).toContain('последний поход')
 
@@ -484,7 +520,7 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-trips"]').text()).toContain('Хамар-Дабан')
   })
 
-  it('пустые списки не рисуются вовсе', async () => {
+  it('пустые секции походов и бывалых не рисуются вовсе', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([MUNKU])
 
@@ -493,9 +529,11 @@ describe('ObjectsView', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-test="object-relations"]').exists()).toBe(false)
+    // Блок под карточкой остаётся ради кнопки «Я здесь был», но пустых
+    // секций в нём нет.
     expect(wrapper.find('[data-test="object-trips"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="object-people"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-visit-start"]').exists()).toBe(true)
   })
 
   it('походов больше десяти — показывает десять и «Показать все»', async () => {
@@ -585,5 +623,162 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-trips-partial"]').text()).toContain(
       'Показаны первые 10 из 25',
     )
+  })
+
+  it('карта — только у точечных типов: у озера её нет вовсе', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([{ ...MUNKU, type: 'озеро' }])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    // Не «сайт координат не публикует», а блока нет совсем: карта озеру
+    // не положена, и обещать её незачем.
+    expect(wrapper.find('[data-test="object-map"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-no-coordinates"]').exists()).toBe(false)
+  })
+
+  it('карта у скальника — тоже точечный тип', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([{ ...MUNKU, type: 'скальник' }])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
+  })
+
+  it('кнопка «Я здесь был» есть у точечного объекта даже без списков', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    // Пустые секции не рисуются, но кнопке отметиться место есть.
+    expect(wrapper.find('[data-test="object-relations"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-trips"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-people"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-visit-start"]').text()).toContain('Я здесь был')
+  })
+
+  it('у бывалого кнопки нет: viewerVisited с сервера', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: emptyRelations().trips,
+      people: { ...emptyRelations().people, viewerVisited: true },
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-visit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-relations"]').exists()).toBe(false)
+  })
+
+  it('«Дату помнишь?» → «Нет»: сохраняет отметку без даты и перечитывает список', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-visit-start"]').trigger('click')
+    expect(wrapper.find('[data-test="object-visit-question"]').text()).toBe('Дату помнишь?')
+
+    await wrapper.find('[data-test="object-visit-no"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.markObjectVisited).toHaveBeenCalledWith('1774', {})
+    expect(mocks.getObjectRelations).toHaveBeenCalledTimes(2)
+  })
+
+  it('«Да» + полная дата: уходит год, месяц и день', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-visit-start"]').trigger('click')
+    await wrapper.find('[data-test="object-visit-yes"]').trigger('click')
+
+    await wrapper.find('[data-test="object-visit-year"]').setValue('2019')
+    await wrapper.find('[data-test="object-visit-precision-day"]').setValue()
+    await wrapper.find('[data-test="object-visit-month"]').setValue('6')
+    await wrapper.find('[data-test="object-visit-day"]').setValue('14')
+
+    await wrapper.find('[data-test="object-visit-save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.markObjectVisited).toHaveBeenCalledWith('1774', {
+      year: 2019,
+      month: 6,
+      day: 14,
+    })
+  })
+
+  it('«Да» + только год: месяц и день не отправляются', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-visit-start"]').trigger('click')
+    await wrapper.find('[data-test="object-visit-yes"]').trigger('click')
+    await wrapper.find('[data-test="object-visit-year"]').setValue('2019')
+    await wrapper.find('[data-test="object-visit-save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.markObjectVisited).toHaveBeenCalledWith('1774', { year: 2019 })
+  })
+
+  it('крестик у своего имени снимает ручную отметку', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: emptyRelations().trips,
+      people: {
+        items: [RELATION_PERSON, MANUAL_PERSON],
+        total: 2,
+        usersTotal: 4,
+        sharePercent: 50,
+        viewerVisited: true,
+      },
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    // Заголовок — количество с долей.
+    expect(wrapper.find('[data-test="object-people-title"]').text()).toContain(
+      '2 бывалых',
+    )
+    expect(wrapper.find('[data-test="object-people-title"]').text()).toContain('50,00% от всех')
+
+    // Крестик только у ручной строки, у походной его нет.
+    const cancels = wrapper.findAll('[data-test="object-person-cancel"]')
+    expect(cancels).toHaveLength(1)
+
+    await cancels[0]?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.cancelObjectVisited).toHaveBeenCalledWith('1774')
+    expect(mocks.getObjectRelations).toHaveBeenCalledTimes(2)
   })
 })

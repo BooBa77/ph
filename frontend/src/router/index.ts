@@ -260,6 +260,13 @@ const router = createRouter({
           name: 'admin-gear',
           component: () => import('@/views/admin/GearTypesAdmin.vue'),
         },
+        {
+          // Сообщения сторожа «Природы Байкала»: новые объекты сайта,
+          // которых нет в справочнике (04.12.2026).
+          path: 'objects',
+          name: 'admin-objects',
+          component: () => import('@/views/admin/ObjectSiteNews.vue'),
+        },
       ],
     },
   ],

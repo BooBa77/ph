@@ -179,16 +179,25 @@ export interface ObjectRelationTrip {
 }
 
 /**
- * Человек, побывавший у объекта: участник завершённого похода.
+ * Человек, побывавший у объекта (04.12.2026).
  *
- * `lastTripAt` — дата последнего похода сюда; по ней же отсортирован
- * список. Люди без аккаунта сюда не попадают: открывать их некуда.
+ * `source` говорит, откуда он здесь: завершённый поход (`trip`) или своя
+ * ручная отметка «я здесь был» (`manual`). У похода дата в `lastTripAt`,
+ * у ручной — частями: можно помнить только год, год и месяц или полную
+ * дату, а можно не помнить вовсе (все три `null` — такие в конце списка).
+ *
+ * `canCancel` — у своей ручной строки: поход отменить нельзя, он факт.
  */
 export interface ObjectRelationPerson {
   id: string
   displayName: string
   avatarUrl: string | null
-  lastTripAt: string
+  source: 'trip' | 'manual'
+  lastTripAt: string | null
+  visitYear: number | null
+  visitMonth: number | null
+  visitDay: number | null
+  canCancel: boolean
 }
 
 /**
@@ -197,10 +206,20 @@ export interface ObjectRelationPerson {
  * `total` — сколько нашлось всего. Список на сервере ограничен, поэтому
  * «Показать все (N)» берёт число отсюда, а не из длины `items`: иначе
  * кнопка обещала бы больше строк, чем пришло.
+ *
+ * `sharePercent` — доля бывалых от всех живых аккаунтов: «2 БЫВАЛЫХ (50,01%
+ * от всех)». Считает сервер; `viewerVisited` — смотрящий уже отмечен
+ * (походом или сам), и тогда кнопку «Я здесь был» показывать не надо.
  */
 export interface ObjectRelations {
   trips: { items: ObjectRelationTrip[]; total: number }
-  people: { items: ObjectRelationPerson[]; total: number }
+  people: {
+    items: ObjectRelationPerson[]
+    total: number
+    usersTotal: number
+    sharePercent: number
+    viewerVisited: boolean
+  }
 }
 
 /**

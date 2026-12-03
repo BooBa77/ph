@@ -1,11 +1,16 @@
-import { NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GeoObject } from './entities/geo-object.entity';
 import { ObjectsService } from './objects.service';
 
 /**
- * Объекты справочника (03.12.2026).
+ * Объекты справочника (03.12.2026, дополнено 04.12.2026).
  *
  * Проверяем не SQL целиком, а контракт: у существующего родителя дети
  * приходят в форме `GeoObjectDto` с именем родителя, у несуществующего —
@@ -16,10 +21,15 @@ import { ObjectsService } from './objects.service';
  * «только состоявшиеся» (`completed_at`, `cancelled_at`), состав строки
  * похода, условие «был» (`going`), сортировка и счётчик `total` отдельно
  * от усечённого `items`.
+ *
+ * С 04.12.2026 у людей два источника: поход (`trip`) и ручная отметка
+ * «я здесь был» (`manual`). Ручная строка не показывается, если человек
+ * был здесь походом, а доля считается от всех живых аккаунтов.
  */
 const repository = {
   existsBy: vi.fn(),
   find: vi.fn(),
+  findOne: vi.fn(),
 };
 
 const dataSource = {
@@ -91,8 +101,14 @@ describe('ObjectsService: дочерние объекты', () => {
 describe('ObjectsService: походы и люди вокруг объекта', () => {
   beforeEach(() => {
     repository.existsBy.mockReset();
+    repository.findOne.mockReset();
     dataSource.query.mockReset();
   });
+
+  /** Ответ на второй запрос людей: пользователи и «смотрящий бывалый». */
+  function usersAnswer(viewerVisited = false, total = 390) {
+    return [{ total, viewerVisited }];
+  }
 
   it('несуществующий объект — 404, запросов нет', async () => {
     repository.existsBy.mockResolvedValue(false);
@@ -131,10 +147,16 @@ describe('ObjectsService: походы и люди вокруг объекта',
           id: 'user-1',
           displayName: 'Анна',
           avatarUrl: '/uploads/anna.webp',
-          lastTripAt: new Date('2026-11-14T02:00:00.000Z'),
+          source: 'trip',
+          lastAt: new Date('2026-11-14T02:00:00.000Z'),
+          visitYear: null,
+          visitMonth: null,
+          visitDay: null,
+          canCancel: false,
           total: '2',
         },
-      ]);
+      ])
+      .mockResolvedValueOnce(usersAnswer());
 
     const result = await service.relations('1', 'viewer-uuid');
 
@@ -161,15 +183,25 @@ describe('ObjectsService: походы и люди вокруг объекта',
           id: 'user-1',
           displayName: 'Анна',
           avatarUrl: '/uploads/anna.webp',
+          source: 'trip',
           lastTripAt: '2026-11-14T02:00:00.000Z',
+          visitYear: null,
+          visitMonth: null,
+          visitDay: null,
+          canCancel: false,
         },
       ],
       total: 2,
+      usersTotal: 390,
+      // 2 из 390 — 0,51 %: считает сервер, клиент видит усечённый список.
+      sharePercent: 0.51,
+      viewerVisited: false,
     });
 
-    expect(dataSource.query).toHaveBeenCalledTimes(2);
+    expect(dataSource.query).toHaveBeenCalledTimes(3);
     expect(dataSource.query.mock.calls[0]?.[1]).toEqual(['viewer-uuid', '1']);
     expect(dataSource.query.mock.calls[1]?.[1]).toEqual(['viewer-uuid', '1']);
+    expect(dataSource.query.mock.calls[2]?.[1]).toEqual(['1', 'viewer-uuid']);
   });
 
   it('видимость похода спрашивается в обоих списках — та же, что у ленты', async () => {
@@ -255,6 +287,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
           total: '2',
         },
       ])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]);
 
     const result = await service.relations('1', 'viewer-uuid');
@@ -265,33 +298,187 @@ describe('ObjectsService: походы и люди вокруг объекта',
     expect(empty?.routePreview).toBeNull();
   });
 
-  it('люди — только участники завершённых, неотменённых походов', async () => {
+  it('люди — поход, а ручная отметка уступает походу и идёт с частями даты', async () => {
     repository.existsBy.mockResolvedValue(true);
-    dataSource.query.mockResolvedValue([]);
+    dataSource.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'user-anna',
+          displayName: 'Анна',
+          avatarUrl: null,
+          source: 'trip',
+          lastAt: new Date('2026-11-14T02:00:00.000Z'),
+          visitYear: null,
+          visitMonth: null,
+          visitDay: null,
+          canCancel: false,
+          total: '2',
+        },
+        {
+          id: 'user-me',
+          displayName: 'Я',
+          avatarUrl: null,
+          source: 'manual',
+          lastAt: '2024-01-01',
+          visitYear: 2024,
+          visitMonth: null,
+          visitDay: null,
+          canCancel: true,
+          total: '2',
+        },
+      ])
+      .mockResolvedValueOnce(usersAnswer(true));
 
-    await service.relations('1', 'viewer-uuid');
+    const result = await service.relations('1', 'user-me');
 
     const peopleSql = dataSource.query.mock.calls[1]?.[0] as string;
     expect(peopleSql).toContain('t.completed_at IS NOT NULL');
     expect(peopleSql).toContain('t.cancelled_at IS NULL');
     expect(peopleSql).toContain("person.status = 'going'");
     expect(peopleSql).toContain('GROUP BY person.user_id');
-    expect(peopleSql).toContain('ORDER BY hits.last_trip_at DESC');
     expect(peopleSql).toContain('max(COALESCE(t.starts_at, t.completed_at))');
+    // Ручная отметка: одна строка на человека, с датой по частям.
+    expect(peopleSql).toContain('object_visits');
+    expect(peopleSql).toContain('make_date');
+    // Поход главнее: ручная строка отбрасывается, если человек был походом.
+    expect(peopleSql).toContain('NOT EXISTS');
+    // Без даты — в конец списка, как просил заказчик.
+    expect(peopleSql).toContain('ORDER BY visits.last_at DESC NULLS LAST');
     // Строка ведёт в /people/:id — у человека без аккаунта профиля нет.
     expect(peopleSql).toContain('u.deleted_at IS NULL');
     expect(peopleSql).toContain('u.is_virtual = false');
+
+    expect(result.people.items[1]).toMatchObject({
+      id: 'user-me',
+      source: 'manual',
+      lastTripAt: null,
+      visitYear: 2024,
+      visitMonth: null,
+      visitDay: null,
+      canCancel: true,
+    });
+    expect(result.people.viewerVisited).toBe(true);
   });
 
   it('пустые списки — это нули, а не выдуманные строки', async () => {
     repository.existsBy.mockResolvedValue(true);
-    dataSource.query.mockResolvedValue([]);
+    dataSource.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(usersAnswer());
 
     const result = await service.relations('1774', 'viewer-uuid');
 
     expect(result).toEqual({
       trips: { items: [], total: 0 },
-      people: { items: [], total: 0 },
+      people: {
+        items: [],
+        total: 0,
+        usersTotal: 390,
+        sharePercent: 0,
+        viewerVisited: false,
+      },
     });
+  });
+});
+
+describe('ObjectsService: ручная отметка «я здесь был» (04.12.2026)', () => {
+  beforeEach(() => {
+    repository.existsBy.mockReset();
+    repository.findOne.mockReset();
+    dataSource.query.mockReset();
+  });
+
+  it('несуществующий объект — 404', async () => {
+    repository.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.visit('1', 'user-1', { year: 2020 }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
+
+  it('у неточечного объекта отметки нет', async () => {
+    repository.findOne.mockResolvedValue({ id: '1', type: 'озеро' });
+
+    await expect(
+      service.visit('1', 'user-1', { year: 2020 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
+
+  it('месяц без года и день без месяца — 400 до запросов', async () => {
+    repository.findOne.mockResolvedValue({ id: '1', type: 'вершина' });
+
+    await expect(
+      service.visit('1', 'user-1', { month: 6 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.visit('1', 'user-1', { year: 2020, day: 14 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
+
+  it('несуществующая дата — 400', async () => {
+    repository.findOne.mockResolvedValue({ id: '1', type: 'вершина' });
+
+    await expect(
+      service.visit('1', 'user-1', { year: 2021, month: 2, day: 30 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('без даты сохраняется «не помню»: все три поля null', async () => {
+    repository.findOne.mockResolvedValue({ id: '1', type: 'вершина' });
+    dataSource.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    await service.visit('1', 'user-1', {});
+
+    expect(dataSource.query).toHaveBeenCalledTimes(2);
+    expect(dataSource.query.mock.calls[1]?.[1]).toEqual([
+      '1',
+      'user-1',
+      null,
+      null,
+      null,
+    ]);
+    expect(dataSource.query.mock.calls[1]?.[0]).toContain('ON CONFLICT');
+  });
+
+  it('был походом — ручная строка удаляется, ответ 409', async () => {
+    repository.findOne.mockResolvedValue({ id: '1', type: 'вершина' });
+    dataSource.query
+      .mockResolvedValueOnce([{ '?column?': 1 }])
+      .mockResolvedValueOnce([]);
+
+    await expect(
+      service.visit('1', 'user-1', { year: 2020 }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    expect(dataSource.query.mock.calls[1]?.[0]).toContain('DELETE FROM object_visits');
+    expect(dataSource.query.mock.calls[1]?.[1]).toEqual(['1', 'user-1']);
+  });
+
+  it('снятие своей отметки — DELETE по паре, без ошибки на пустом', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query.mockResolvedValue([]);
+
+    await service.cancelVisit('1', 'user-1');
+
+    expect(dataSource.query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM object_visits'), [
+      '1',
+      'user-1',
+    ]);
+  });
+});
+
+describe('ObjectsService: сообщения о новых объектах сайта (04.12.2026)', () => {
+  it('не админу список не отдаётся', async () => {
+    await expect(service.siteNews('user-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(service.acknowledgeSiteNews('user-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 });

@@ -56,3 +56,61 @@ export async function listObjectChildren(id: string): Promise<GeoObject[]> {
 export async function getObjectRelations(id: string): Promise<ObjectRelations> {
   return apiFetch<ObjectRelations>(`/objects/${encodeURIComponent(id)}/relations`)
 }
+
+/**
+ * Ручная дата посещения: можно не помнить вовсе (все поля пустые), помнить
+ * только год, год и месяц или полную дату (04.12.2026).
+ */
+export interface ObjectVisitInput {
+  year?: number | null
+  month?: number | null
+  day?: number | null
+}
+
+/**
+ * POST /api/objects/:id/visit — «я здесь был».
+ *
+ * Сервер сам решает, доступна ли отметка: только для точечных типов и только
+ * пока человек не был здесь завершённым походом. Если поход есть, ответит
+ * 409 и удалит ручную строку — интерфейс к этому моменту кнопку не рисует.
+ */
+export async function markObjectVisited(id: string, visit: ObjectVisitInput): Promise<void> {
+  await apiFetch(`/objects/${encodeURIComponent(id)}/visit`, {
+    method: 'POST',
+    body: JSON.stringify(visit),
+  })
+}
+
+/** DELETE /api/objects/:id/visit — снять свою ручную отметку. */
+export async function cancelObjectVisited(id: string): Promise<void> {
+  await apiFetch(`/objects/${encodeURIComponent(id)}/visit`, { method: 'DELETE' })
+}
+
+/**
+ * Сообщение админке о новом объекте сайта (04.12.2026).
+ *
+ * Пишет строки cron-скрипт `nature-watch.mjs`; админка читает
+ * непросмотренные и закрывает их.
+ */
+export interface ObjectSiteNewsItem {
+  id: string
+  name: string
+  type: string
+  region: string
+  url: string
+  firstSeenAt: string
+  lastSeenAt: string
+}
+
+/** GET /api/objects/site-news — доступно только админу. */
+export async function listObjectSiteNews(): Promise<{
+  items: ObjectSiteNewsItem[]
+  total: number
+}> {
+  return apiFetch<{ items: ObjectSiteNewsItem[]; total: number }>('/objects/site-news')
+}
+
+/** DELETE /api/objects/site-news — «просмотрено», закрыть все сообщения. */
+export async function acknowledgeObjectSiteNews(): Promise<{ closed: number }> {
+  return apiFetch<{ closed: number }>('/objects/site-news', { method: 'DELETE' })
+}

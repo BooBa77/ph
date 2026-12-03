@@ -46,6 +46,12 @@ const ADMIN_SECTIONS: readonly AdminSectionLink[] = [
     description:
       'Заявки на новые иконки активностей и все варианты иконок — включая погашенные, то есть ещё не нарисованные.',
   },
+  {
+    to: '/admin/objects',
+    title: 'Новые объекты сайта',
+    description:
+      '«Природа Байкала» пополнилась объектами, которых нет в справочнике. Список собирает cron, админ решает, что заводить.',
+  },
 ]
 
 const isAdmin = computed(() => auth.user?.isAdmin === true)

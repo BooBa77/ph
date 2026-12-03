@@ -2579,6 +2579,14 @@ export class TripsService {
       trip.completedAt = new Date();
       const saved = await manager.save(trip);
 
+      /**
+       * Поход состоялся — ручные отметки «я здесь был» на его объекты
+       * больше не нужны (заказчик 04.12.2026): поход — факт, отметка —
+       * воспоминание. Удаляем в той же транзакции: если завершение
+       * откатится, отметки останутся на месте.
+       */
+      await this.dropManualObjectVisits(manager, String(trip.id));
+
       // Типы — не персистентное поле: без этого ответ был бы беднее,
       // чем `GET /trips/:id`, и шапка потеряла бы подписи до перезахода.
       await this.fillTypes(manager, [saved]);
@@ -2591,6 +2599,37 @@ export class TripsService {
     this.events.emitTrip(String(id), userId);
 
     return response;
+  }
+
+  /**
+   * Убрать ручные отметки «я здесь был» у состава завершённого похода.
+   *
+   * Объекты похода — цель (`goal_object_id`) и упоминания в маршруте
+   * (`trip_route_elements`): именно о них человек мог оставить отметку
+   * до похода. Удаляются отметки только идущих (`going`) и только на
+   * объекты этого похода; чужие и посторонние не трогаются. Повторный
+   * вызов ничего не находит — операция идемпотентна.
+   */
+  private async dropManualObjectVisits(
+    manager: EntityManager,
+    tripId: string,
+  ): Promise<void> {
+    await manager.query(
+      `DELETE FROM object_visits AS visit
+        USING trip_participants AS person
+        WHERE person.trip_id = $1
+          AND person.status = 'going'
+          AND visit.user_id = person.user_id
+          AND (
+            visit.object_id = (SELECT goal_object_id FROM trips WHERE id = $1)
+            OR EXISTS (
+              SELECT 1 FROM trip_route_elements AS element
+               WHERE element.trip_id = $1
+                 AND element.object_id = visit.object_id
+            )
+          )`,
+      [tripId],
+    );
   }
 
   /**
