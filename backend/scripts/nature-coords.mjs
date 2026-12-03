@@ -74,6 +74,13 @@ const CACHE_DIR = 'scripts/data/nature/map';
 const DEFAULT_DELAY_MS = 2500;
 
 /**
+ * Старый сайт иногда не отвечает вовсе. Без таймаута один зависший запрос
+ * останавливает массовый проход; 30 секунд с запасом покрывают медленный
+ * ответ, но не дают висеть вечно.
+ */
+const FETCH_TIMEOUT_MS = 30_000;
+
+/**
  * Подпись запросов — только ASCII: `fetch` (undici) не пропускает
  * не-ASCII в заголовках, а кириллица в User-Agent валит запрос целиком.
  */
@@ -201,26 +208,82 @@ export function projectToLatLng(x, y, constants) {
 }
 
 /**
- * Найти «Точное положение» в массиве `addnm` страницы объекта.
+ * Блок `addnm` страницы объекта — только его собственные ссылки.
+ *
+ * Искать `ll=` по всей странице нельзя: в шапке и подвале бывают ссылки
+ * на карту района, и координата «соседа» в карточке хуже пустой.
+ */
+function addnmBlock(html) {
+  const start = html.indexOf('addnm=new Array');
+  if (start < 0) return html;
+
+  const end = html.indexOf('</SCRIPT>', start);
+  return html.slice(start, end > start ? end : undefined);
+}
+
+/**
+ * Найти точные координаты в массиве `addnm` страницы объекта.
  *
  * Два вида:
  * - `mapg.shtml?rg=…&ll=51.806789,100.546688,13` — координаты прямо в ссылке;
  * - `gpsfile.shtml?obj=peak&id=munku` — список GPS-точек, за ним идём в `.wpt`.
  *
- * Если «точного положения» нет — `null`, и остаётся схема.
+ * **«Географическое положение» — тоже точное.** До 04.12.2026 разбор искал
+ * только подпись «Точное положение»; у большинства объектов сайт кладёт
+ * `ll=` в пункт «Географическое положение», и такие объекты оставались
+ * без координат, хотя точка в ссылке была (пример — `peak/korotoy`).
+ *
+ * Если ни `ll`, ни GPS-файла нет — `null`, и остаётся схема.
  */
 export function parseExactRef(html) {
-  const match = html.match(/'Точное положение','([^']+)'/);
-  if (!match) return null;
+  const block = addnmBlock(html);
 
-  const href = match[1];
-  const ll = href.match(/ll=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  const ll = block
+    .replace(/&amp;/g, '&')
+    .match(/mapg?\.shtml\?[^']*?[?&]ll=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
   if (ll) {
     return { lat: Number(ll[1]), lng: Number(ll[2]) };
   }
 
+  // Прямая ссылка на `.wpt` тоже бывает в «Географическом положении»:
+  // `gpsfiles/peaks/kuitun.wpt` (пример — `peak/kuitun`, район olha).
+  const directWpt = block.match(/(gpsfiles\/[^'"\s>]+\.wpt)/i);
+  if (directWpt) {
+    return { wpt: directWpt[1] };
+  }
+
+  const match = block.match(/'Точное положение','([^']+)'/);
+  if (!match) return null;
+
+  const href = match[1];
   if (href.includes('gpsfile.shtml')) {
     return { gpsfile: href };
+  }
+
+  return null;
+}
+
+/**
+ * Взять `x,y` со схемы из ссылки страницы объекта.
+ *
+ * В `addnm` бывает `scheme.shtml?srg=<район>&xy=<x>,<y>` (или `map.shtml`):
+ * это та же схема района, но точка уже посчитана сайтом. Нужна, когда
+ * слага нет в `data.js`: импортёр по схеме объект не находит, а страница
+ * знает его `x,y`. Источник всё равно приближённый (`scheme`), не точный.
+ */
+export function parseSchemeRef(html) {
+  const block = addnmBlock(html);
+
+  for (const match of block.matchAll(/(?:scheme|map)\.shtml\?([^']+)/g)) {
+    const params = new URLSearchParams(match[1].replace(/&amp;/g, '&'));
+    const region = params.get('srg') ?? params.get('rg');
+    const xy = params.get('xy');
+    if (!region || !xy) continue;
+
+    const [x, y] = xy.split(',').map(Number);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+    return { region, x, y };
   }
 
   return null;
@@ -319,6 +382,7 @@ async function fetchCached(relativePath, url, options) {
     try {
       const response = await fetch(url, {
         headers: { 'User-Agent': USER_AGENT },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -518,6 +582,21 @@ async function main() {
 
           if (ref?.lat !== undefined) {
             exact = { lat: ref.lat, lng: ref.lng, source: 'll' };
+          } else if (ref?.wpt) {
+            const wpt = await fetchCached(
+              `${object.region}/${ref.wpt.split('/').pop()}`,
+              new URL(`/${ref.wpt}`, SITE).href,
+              args,
+            );
+            const point = pickHighestPoint(parseWpt(decode(wpt)), []);
+
+            if (point) {
+              exact = {
+                lat: point.lat,
+                lng: point.lng,
+                source: `wpt:${point.name}`,
+              };
+            }
           } else if (ref?.gpsfile) {
             const gpsPage = await fetchCached(
               `${object.region}/gps-${object.section}-${object.slug}.html`,

@@ -14,8 +14,12 @@
  * Для точечных типов (вершина, перевал, водопад, скальник, пещера) сразу
  * считается положение по схеме района: `/<район>/map/data.js` плюс
  * константы из `mapg.shtml`. Это **приближение в сотни метров** и оно так
- * и помечается (`coordSource: 'scheme'`). Точные GPS-точки сайта лежат
- * на страницах объектов: это страница на объект, и массово их здесь нет.
+ * и помечается (`coordSource: 'scheme'`). Точные координаты лежат
+ * на страницах объектов, в ссылке «Географическое положение»:
+ * `mapg.shtml?…&ll=<широта>,<долгота>,13`. Это страница на объект, поэтому
+ * по умолчанию они не собираются; `--exact` добавляет проход по страницам
+ * для тех точечных объектов, у которых координат ещё нет, `--exact=all` —
+ * для всех (приближение заменяется точным, обратного не бывает).
  * Почему так — `docs/ph/topics/objects.md`.
  *
  * ## Кэш и троттлинг
@@ -34,18 +38,24 @@
  * node scripts/nature-site.mjs --refresh       # перекачать всё
  * node scripts/nature-site.mjs --offline       # только кэш, без сети
  * node scripts/nature-site.mjs --delay=3000    # пауза больше
+ * node scripts/nature-site.mjs --exact         # + точные координаты без схемы
+ * node scripts/nature-site.mjs --exact=all     # + точные координаты всем точечным
  * ```
  *
  * Результат — `scripts/data/nature/site-objects.json`. Он же читается
- * `nature-watch.mjs` (cron) и `nature-excel.mjs` (сверка с базой).
+ * `nature-watch.mjs` (cron) и `nature-compare.mjs` (сверка с базой).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
+  parseExactRef,
   parseMapConstants,
   parseMapData,
+  parseSchemeRef,
+  parseWpt,
+  pickHighestPoint,
   projectToLatLng,
 } from './nature-coords.mjs';
 
@@ -59,6 +69,13 @@ const CACHE_DIR = 'scripts/data/nature/site';
 const MAP_CACHE_DIR = 'scripts/data/nature/map';
 
 const DEFAULT_DELAY_MS = 2500;
+
+/**
+ * Старый сайт иногда не отвечает вовсе: без таймаута один зависший
+ * запрос останавливает весь проход на неопределённое время (проверено
+ * 04.12.2026 — сбор встал на десятой странице объекта).
+ */
+const FETCH_TIMEOUT_MS = 30_000;
 
 const USER_AGENT = 'PeakHunter/1.0 (nature reference importer)';
 
@@ -304,6 +321,7 @@ async function fetchCached({ dir, relativePath, url, delay, refresh, offline }) 
     try {
       const response = await fetch(url, {
         headers: { 'User-Agent': USER_AGENT },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -324,6 +342,132 @@ async function fetchCached({ dir, relativePath, url, delay, refresh, offline }) 
 // ─────────────────────────── сбор ───────────────────────────
 
 /**
+ * Точные координаты со страниц объектов.
+ *
+ * `mode = 'missing'` — только объекты без координат (на 03.12.2026 их 339):
+ * у большинства ссылка «Географическое положение» содержит `ll=`;
+ * `mode = 'all'` — все точечные, и найденное точное заменяет приближение
+ * (обратного не бывает: `exact` не понижается до `scheme`).
+ *
+ * Кэш — тот же, что у `nature-coords.mjs`: `map/<район>/obj-…html`.
+ * Повторный запуск читает страницы с диска и не ходит в сеть, поэтому
+ * прерванный проход можно продолжить, не качая заново.
+ */
+async function collectExact(pointObjects, schemes, options, mode) {
+  const targets = pointObjects.filter(
+    (object) => mode === 'all' || object.latitude === undefined,
+  );
+  const report = {
+    targets: targets.length,
+    exact: 0,
+    pageScheme: 0,
+    keptScheme: 0,
+    gpsfile: 0,
+    none: 0,
+    failed: 0,
+  };
+
+  console.log(`Точные координаты: ${targets.length} страниц (${mode})`);
+
+  for (const [index, object] of targets.entries()) {
+    const label = `${object.region}/${object.section}/${object.slug}`;
+
+    try {
+      const buffer = await fetchCached({
+        dir: MAP_CACHE_DIR,
+        relativePath: `${object.region}/obj-${object.section}-${object.slug}.html`,
+        url: `${SITE}/obj.shtml?obj=${object.section}&id=${object.slug}`,
+        ...options,
+      });
+
+      const html = decode(buffer);
+      const exact = parseExactRef(html);
+      const pageMissing = html.includes("tit='объект не найден'");
+
+      if (pageMissing) {
+        // Страница района ещё ссылается на объект, а сайт его уже не отдаёт.
+        // Это не «нет координат»: объекта нет, и в Excel причина называется.
+        object.coordNote = 'page-missing';
+        report.none += 1;
+      } else if (exact?.lat !== undefined) {
+        object.latitude = Number(exact.lat.toFixed(6));
+        object.longitude = Number(exact.lng.toFixed(6));
+        object.coordSource = 'exact';
+        object.coordNote = 'll';
+        report.exact += 1;
+      } else if (exact?.wpt) {
+        // Прямая ссылка на файл GPS-точек в «Географическом положении»:
+        // высот в `.wpt` нет, поэтому берём первую точку (у Куйтуна она одна).
+        const buffer = await fetchCached({
+          dir: MAP_CACHE_DIR,
+          relativePath: `${object.region}/${exact.wpt.split('/').pop()}`,
+          url: new URL(`/${exact.wpt}`, SITE).href,
+          ...options,
+        });
+        const point = pickHighestPoint(parseWpt(decode(buffer)), []);
+
+        if (point) {
+          object.latitude = Number(point.lat.toFixed(6));
+          object.longitude = Number(point.lng.toFixed(6));
+          object.coordSource = 'exact';
+          object.coordNote = `wpt:${point.name}`;
+          report.exact += 1;
+        } else {
+          object.coordNote = 'wpt-empty';
+          report.none += 1;
+        }
+      } else if (exact?.gpsfile) {
+        // GPS-файл — ещё одна страница и `.wpt`. Для снимка это редкий
+        // случай; объект остаётся с приближением (или без него), но
+        // причина видна в coordNote, а не теряется.
+        object.coordNote = 'gpsfile';
+        report.gpsfile += 1;
+      } else if (object.latitude !== undefined) {
+        // У объекта уже есть схема — точной ссылки нет, оставляем как есть.
+        object.coordNote = 'scheme-kept';
+        report.keptScheme += 1;
+      } else {
+        // Слага нет в `data.js`, но страница знает `x,y` на схеме района.
+        const position = parseSchemeRef(html);
+        const scheme = position ? schemes.get(position.region) : null;
+
+        if (position && scheme?.constants) {
+          const point = projectToLatLng(
+            position.x,
+            position.y,
+            scheme.constants,
+          );
+          object.latitude = Number(point.lat.toFixed(6));
+          object.longitude = Number(point.lng.toFixed(6));
+          object.coordSource = 'scheme';
+          object.coordNote = 'page-xy';
+          report.pageScheme += 1;
+        } else {
+          object.coordNote = position
+            ? 'page-xy-no-constants'
+            : 'page-no-position';
+          report.none += 1;
+        }
+      }
+    } catch (error) {
+      report.failed += 1;
+      object.coordNote = 'page-error';
+      console.warn(`  ${label}: страница недоступна — ${error.message}`);
+    }
+
+    if ((index + 1) % 25 === 0 || index + 1 === targets.length) {
+      console.log(
+        `  ${index + 1}/${targets.length}: точных ${report.exact}, ` +
+          `по схеме ${report.pageScheme}, без ${report.none + report.gpsfile}, ` +
+          `ошибок ${report.failed}`,
+      );
+    }
+  }
+
+  return report;
+}
+
+/**
  * Собрать снимок сайта.
  *
  * Шаги: список районов → по странице на район → схемы районов для
@@ -335,6 +479,7 @@ export async function collectSite({
   offline = false,
   delay = DEFAULT_DELAY_MS,
   withCoordinates = true,
+  exact = false,
 } = {}) {
   const options = { delay, refresh, offline };
 
@@ -477,10 +622,21 @@ export async function collectSite({
     }
   }
 
+  const exactReport =
+    exact === false
+      ? null
+      : await collectExact(
+          pointObjects,
+          schemes,
+          options,
+          exact === 'all' ? 'all' : 'missing',
+        );
+
   return {
     collectedAt: new Date().toISOString(),
     regions,
     objects,
+    exact: exactReport,
   };
 }
 
@@ -489,12 +645,18 @@ export function summarize(snapshot) {
   const byType = new Map();
   let point = 0;
   let withCoords = 0;
+  let withExact = 0;
+  let withScheme = 0;
 
   for (const object of snapshot.objects) {
     byType.set(object.type, (byType.get(object.type) ?? 0) + 1);
     if (POINT_TYPES.includes(object.type)) {
       point += 1;
-      if (object.latitude !== undefined) withCoords += 1;
+      if (object.latitude !== undefined) {
+        withCoords += 1;
+        if (object.coordSource === 'exact') withExact += 1;
+        else if (object.coordSource === 'scheme') withScheme += 1;
+      }
     }
   }
 
@@ -503,13 +665,22 @@ export function summarize(snapshot) {
     byType: [...byType].sort((left, right) => right[1] - left[1]),
     point,
     withCoords,
+    withExact,
+    withScheme,
+    withoutCoords: point - withCoords,
   };
 }
 
 // ─────────────────────────── запуск ───────────────────────────
 
 function parseArgs(argv) {
-  const args = { refresh: false, offline: false, delay: DEFAULT_DELAY_MS, out: OUTPUT };
+  const args = {
+    refresh: false,
+    offline: false,
+    delay: DEFAULT_DELAY_MS,
+    out: OUTPUT,
+    exact: false,
+  };
 
   for (const arg of argv) {
     const [key, value] = arg.replace(/^--/, '').split('=');
@@ -517,6 +688,7 @@ function parseArgs(argv) {
     if (key === 'offline') args.offline = true;
     if (key === 'delay' && value) args.delay = Number(value);
     if (key === 'out' && value) args.out = value;
+    if (key === 'exact') args.exact = value === 'all' ? 'all' : 'missing';
   }
 
   return args;
@@ -533,7 +705,9 @@ async function main() {
   console.log('');
   console.log(`Районов: ${snapshot.regions.length}, объектов: ${report.total}`);
   console.log(
-    `Точечных: ${report.point}, с координатой по схеме: ${report.withCoords}`,
+    `Точечных: ${report.point}, с координатой: ${report.withCoords} ` +
+      `(точных ${report.withExact}, по схеме ${report.withScheme}), ` +
+      `без координаты: ${report.withoutCoords}`,
   );
   console.log('По типам:');
   for (const [type, count] of report.byType) {

@@ -7,6 +7,7 @@ import {
   parseGpsHeights,
   parseMapConstants,
   parseMapData,
+  parseSchemeRef,
   parseWpt,
   pickHighestPoint,
   projectToLatLng,
@@ -110,6 +111,51 @@ describe('точные GPS-точки', () => {
     const ref = parseExactRef(readFixture('obj-addnm.html'));
 
     expect(ref).toEqual({ gpsfile: 'gpsfile.shtml?obj=peak&id=munku' });
+  });
+
+  it('берёт ll из «Географического положения» — так у Коротой', () => {
+    const fixture = new URL(
+      '../../test/fixtures/nature/tunki/obj-korotoy.html',
+      import.meta.url,
+    );
+    const ref = parseExactRef(readFileSync(fixture, 'utf8'));
+
+    expect(ref).toEqual({ lat: 51.976397, lng: 102.940848 });
+  });
+
+  it('находит прямую ссылку на .wpt в «Географическом положении»', () => {
+    const html =
+      "<SCRIPT>addnm=new Array(new Array('Географическое положение'," +
+      "'/olha','Район','gpsfiles/peaks/kuitun.wpt TARGET=_blank'," +
+      "'Файл с GPS-точкой'))</SCRIPT>";
+
+    expect(parseExactRef(html)).toEqual({
+      wpt: 'gpsfiles/peaks/kuitun.wpt',
+    });
+  });
+
+  it('берёт x,y со схемы из страницы объекта', () => {
+    const ref = parseSchemeRef(readFixture('obj-addnm.html'));
+
+    expect(ref).toEqual({ region: 'munku', x: 304, y: 1384 });
+  });
+
+  it('не принимает «Точное положение» без ссылки', () => {
+    const html =
+      "<SCRIPT>addnm=new Array(new Array('Географическое положение'," +
+      "'/x','Район','scheme.shtml?srg=x&xy=1,2','Объект на схеме'," +
+      "'Точное положение'))</SCRIPT>";
+
+    expect(parseExactRef(html)).toBeNull();
+    expect(parseSchemeRef(html)).toEqual({ region: 'x', x: 1, y: 2 });
+  });
+
+  it('не берёт ll из ссылки вне addnm', () => {
+    const html =
+      '<A HREF="mapg.shtml?rg=x&ll=1,2,13">карта района</A>' +
+      "<SCRIPT>addnm=new Array(new Array('Географическое положение','/x'))</SCRIPT>";
+
+    expect(parseExactRef(html)).toBeNull();
   });
 
   it('читает .wpt: три точки, координаты WGS 84', () => {

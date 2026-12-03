@@ -126,19 +126,36 @@ async function main() {
       notes.push(`у нас имя «${matched.name}»`);
     }
 
-    const dbLat = matched?.latitude ?? null;
-    const dbLng = matched?.longitude ?? null;
+    const dbLat =
+      matched?.latitude !== null && matched?.latitude !== undefined
+        ? Number(matched.latitude)
+        : null;
+    const dbLng =
+      matched?.longitude !== null && matched?.longitude !== undefined
+        ? Number(matched.longitude)
+        : null;
     const siteLat = object.latitude ?? null;
     const siteLng = object.longitude ?? null;
 
-    // Точное из базы главнее приближения со схемы — как и в самой базе.
+    // Координата из базы главнее снимка: она уже принята, а снимок — это
+    // то, что сайт отдаёт сегодня. Источник пишем с префиксом, иначе
+    // «точная» из базы и «точная» со страницы сайта неразличимы в Excel.
     const latitude = dbLat ?? siteLat;
     const longitude = dbLng ?? siteLng;
-    const coordSource =
-      dbLat !== null ? (matched?.coord_source ?? 'exact') : siteLat !== null ? 'scheme' : '';
+    let coordSource = '';
+    if (dbLat !== null) coordSource = `db:${matched?.coord_source ?? 'exact'}`;
+    else if (siteLat !== null) coordSource = `site:${object.coordSource ?? 'scheme'}`;
 
     if (POINT_TYPES.includes(object.type) && latitude === null) {
-      notes.push('координат нет');
+      const reason = {
+        gpsfile: 'на странице только GPS-файл',
+        'page-no-position': 'страница без координат',
+        'page-xy-no-constants': 'схема без констант',
+        'page-missing': 'страница объекта не найдена',
+        'page-error': 'страница не открылась',
+      }[object.coordNote];
+
+      notes.push(reason ? `координат нет (${reason})` : 'координат нет');
     }
 
     rows.push({
@@ -199,6 +216,12 @@ async function main() {
     pointWithCoords: rows.filter(
       (row) => row.point && row.latitude !== null,
     ).length,
+    pointExact: rows.filter(
+      (row) => row.point && row.coordSource.endsWith(':exact'),
+    ).length,
+    pointScheme: rows.filter(
+      (row) => row.point && row.coordSource.endsWith(':scheme'),
+    ).length,
   };
 
   mkdirSync(dirname(OUTPUT), { recursive: true });
@@ -224,7 +247,8 @@ async function main() {
   console.log(`  только на сайте: ${totals.onlySite}`);
   console.log(`  только в базе: ${totals.onlyDatabase}`);
   console.log(
-    `  точечных с координатой: ${totals.pointWithCoords} из ${totals.point}`,
+    `  точечных с координатой: ${totals.pointWithCoords} из ${totals.point} ` +
+      `(точных ${totals.pointExact}, по схеме ${totals.pointScheme})`,
   );
   console.log(`  файл: ${OUTPUT}`);
 }
