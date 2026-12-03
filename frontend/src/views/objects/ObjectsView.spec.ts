@@ -102,6 +102,7 @@ const RELATION_TRIP = {
     { id: 'user-mikhail', displayName: 'Михаил' },
     { id: 'user-anna', displayName: 'Анна' },
   ],
+  routePreview: 'Подход от станции, ночёвка у озера',
   startsAt: '2026-11-14T02:00:00.000Z',
   endsAt: '2026-11-18T10:00:00.000Z',
   completedAt: '2026-11-22T07:40:39.847Z',
@@ -111,6 +112,7 @@ const RELATION_TRIP_NO_DATES = {
   id: '194',
   title: 'Хамар-Дабан',
   participants: [{ id: 'user-anna', displayName: 'Анна' }],
+  routePreview: null,
   startsAt: null,
   endsAt: null,
   completedAt: '2026-11-22T07:40:39.847Z',
@@ -435,6 +437,32 @@ describe('ObjectsView', () => {
       { name: 'trip', params: { id: '194' } },
       { name: 'person', params: { id: 'user-anna' } },
     ])
+  })
+
+  it('маршрут идёт между участниками и датами; без маршрута строки нет', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.getObjectRelations.mockResolvedValue({
+      trips: { items: [RELATION_TRIP, RELATION_TRIP_NO_DATES], total: 2 },
+      people: emptyRelations().people,
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-test="object-trip"]')
+    const withRoute = rows[0]?.findAll('span').map((span) => span.text()) ?? []
+    expect(withRoute).toHaveLength(3)
+    expect(withRoute[0]).toBe('Михаил, Анна')
+    expect(withRoute[1]).toBe('Подход от станции, ночёвка у озера')
+    expect(withRoute[2]).toContain('2026')
+
+    const withoutRoute = rows[1]?.findAll('span').map((span) => span.text()) ?? []
+    expect(withoutRoute).toHaveLength(2)
+    expect(withoutRoute[0]).toBe('Анна')
+    expect(withoutRoute[1]).toBe('Без дат')
   })
 
   it('если у похода не осталось идущих, строку называет цель', async () => {

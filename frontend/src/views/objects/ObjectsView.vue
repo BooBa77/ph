@@ -60,7 +60,8 @@ import { formatTripDate, tripDatesText } from '@/utils/tripDisplay'
  * **Поход представляют участники, а не цель** (замечание 03.12.2026):
  * под объектом цель почти всегда совпадает с его именем, поэтому в строке
  * имена идущих людей, организатор первым. «Завершён» не пишется — других
- * походов в этом списке нет.
+ * походов в этом списке нет. Между участниками и датами — короткий маршрут,
+ * если он заполнен: готовую строку без markdown и токенов отдаёт сервер.
  */
 const route = useRoute()
 const router = useRouter()
@@ -613,6 +614,13 @@ function clearSelection(): void {
               >
                 <span class="truncate text-sm text-primary" :title="tripPeople(trip)">
                   {{ tripPeople(trip) }}
+                </span>
+                <span
+                  v-if="trip.routePreview"
+                  class="truncate text-xs text-text"
+                  :title="trip.routePreview"
+                >
+                  {{ trip.routePreview }}
                 </span>
                 <span class="text-xs text-muted">{{ tripWhen(trip) }}</span>
               </RouterLink>

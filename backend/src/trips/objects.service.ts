@@ -29,6 +29,17 @@ const DEFAULT_LIMIT = 50;
 const RELATIONS_LIMIT = 200;
 
 /**
+ * Сколько символов маршрута отдавать в строке списка.
+ *
+ * В базе маршрут — markdown до 20 000 символов. В плашке под объектом он
+ * занимает одну строку между участниками и датами, поэтому сервер отдаёт
+ * готовый короткий текст: тянуть в ответ килобайты ради обрезанной строки
+ * незачем. 240 символов — примерно две строки на десктопе; на 390 всё
+ * равно обрезается по ширине, полный текст — в `title`.
+ */
+const ROUTE_PREVIEW_LIMIT = 240;
+
+/**
  * Справочник географических объектов — только чтение.
  *
  * Создаёт и правит объекты админ скриптом или своим инструментом, через
@@ -202,6 +213,12 @@ export class ObjectsService {
    * до двухсот походов. Организатор — первым, если он идёт; остальные
    * по имени. В строке это главное: цель под объектом почти всегда
    * совпадает с его именем.
+   *
+   * **Маршрут тоже здесь.** `route_text` хранит ссылки `[[object:N]]`,
+   * а для строки списка нужны имена: в том же запросе собирается
+   * `routeObjects` — объекты, упомянутые в маршруте. Разметку и токены
+   * снимает `routePreview` в сервисе, поэтому наружу уходит готовая
+   * одна строка, а не сырой markdown с id.
    */
   private async relationTrips(
     id: string,
@@ -213,6 +230,18 @@ export class ObjectsService {
               t.starts_at AS "startsAt",
               t.ends_at AS "endsAt",
               t.completed_at AS "completedAt",
+              t.route_text AS "routeText",
+              COALESCE((
+                SELECT json_agg(
+                         json_build_object(
+                           'id', element.object_id::text,
+                           'name', route_object.name
+                         )
+                       )
+                  FROM trip_route_elements element
+                  JOIN objects route_object ON route_object.id = element.object_id
+                 WHERE element.trip_id = t.id
+              ), '[]'::json) AS "routeObjects",
               COALESCE((
                 SELECT json_agg(
                          json_build_object(
@@ -334,10 +363,51 @@ export class ObjectsService {
         id: participant.id,
         displayName: participant.displayName,
       })),
+      routePreview: this.routePreview(row.routeText, row.routeObjects),
       startsAt: this.toIso(row.startsAt),
       endsAt: this.toIso(row.endsAt),
       completedAt: this.toIso(row.completedAt),
     };
+  }
+
+  /**
+   * Маршрут одной строкой: токены заменены именами, разметка снята.
+   *
+   * В базе маршрут хранится markdown-текстом со ссылками `[[object:N]]`.
+   * В плашке под объектом он идёт между участниками и датами, то есть
+   * местом на одну строку. Отдавать туда сырой markdown с id — значит
+   * показать человеку `[[object:1774]]`; поэтому имена подставляются здесь,
+   * а звёздочки, заголовки и маркеры списка снимаются. Длина ограничена
+   * `ROUTE_PREVIEW_LIMIT`; полный маршрут остаётся на странице похода.
+   *
+   * `null` — маршрута нет или после чистки не осталось текста.
+   */
+  private routePreview(
+    routeText: string,
+    objects: { id: string; name: string }[],
+  ): string | null {
+    if (!routeText.trim()) return null;
+
+    const names = new Map(objects.map((object) => [object.id, object.name]));
+
+    const plain = routeText
+      .replace(
+        /\[\[object:(\d+)\]\]/g,
+        (_match, objectId: string) => names.get(objectId) ?? `объект ${objectId}`,
+      )
+      // Люди в маршруте не упоминаются, но токен не должен доехать до экрана.
+      .replace(/\[\[user:[^\]]+\]\]/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+      .replace(/^\s*[-*]\s+/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!plain) return null;
+    if (plain.length <= ROUTE_PREVIEW_LIMIT) return plain;
+
+    return `${plain.slice(0, ROUTE_PREVIEW_LIMIT - 1).trimEnd()}…`;
   }
 
   private toRelationPerson(row: RelationPersonRow): ObjectRelationPersonDto {
@@ -362,6 +432,8 @@ interface RelationTripRow {
   id: string;
   title: string;
   participants: { id: string; displayName: string }[];
+  routeText: string;
+  routeObjects: { id: string; name: string }[];
   startsAt: Date | null;
   endsAt: Date | null;
   completedAt: Date | null;

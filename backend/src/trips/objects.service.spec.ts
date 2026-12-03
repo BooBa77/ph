@@ -114,6 +114,12 @@ describe('ObjectsService: походы и люди вокруг объекта',
             { id: 'user-mikhail', displayName: 'Михаил' },
             { id: 'user-anna', displayName: 'Анна' },
           ],
+          routeText:
+            'Подход от станции, ночёвка на [[object:1818]], утром — **[[object:1774]]**.',
+          routeObjects: [
+            { id: '1818', name: 'Седло Мунку' },
+            { id: '1774', name: 'Мунку-Сардык' },
+          ],
           startsAt: new Date('2026-11-14T02:00:00.000Z'),
           endsAt: new Date('2026-11-18T10:00:00.000Z'),
           completedAt: new Date('2026-11-22T07:40:39.847Z'),
@@ -141,6 +147,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
             { id: 'user-mikhail', displayName: 'Михаил' },
             { id: 'user-anna', displayName: 'Анна' },
           ],
+          routePreview: 'Подход от станции, ночёвка на Седло Мунку, утром — Мунку-Сардык.',
           startsAt: '2026-11-14T02:00:00.000Z',
           endsAt: '2026-11-18T10:00:00.000Z',
           completedAt: '2026-11-22T07:40:39.847Z',
@@ -216,6 +223,46 @@ describe('ObjectsService: походы и люди вокруг объекта',
       'ORDER BY (person.user_id = t.organizer_user_id) DESC',
     );
     expect(tripsSql).toContain('participant.display_name ASC');
+    // Маршрут тоже приходит в строке, с именами упомянутых объектов.
+    expect(tripsSql).toContain('t.route_text AS "routeText"');
+    expect(tripsSql).toContain('routeObjects');
+  });
+
+  it('маршрут отдаётся короткой строкой, пустой — null', async () => {
+    repository.existsBy.mockResolvedValue(true);
+    dataSource.query
+      .mockResolvedValueOnce([
+        {
+          id: '1',
+          title: 'Хамар-Дабан',
+          participants: [],
+          routeText: 'А'.repeat(300),
+          routeObjects: [],
+          startsAt: null,
+          endsAt: null,
+          completedAt: new Date('2026-11-22T07:40:39.847Z'),
+          total: '2',
+        },
+        {
+          id: '2',
+          title: 'Хамар-Дабан',
+          participants: [],
+          routeText: '   ',
+          routeObjects: [],
+          startsAt: null,
+          endsAt: null,
+          completedAt: new Date('2026-11-22T07:40:39.847Z'),
+          total: '2',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    const result = await service.relations('1', 'viewer-uuid');
+    const [long, empty] = result.trips.items;
+
+    expect(long?.routePreview).toHaveLength(240);
+    expect(long?.routePreview?.endsWith('…')).toBe(true);
+    expect(empty?.routePreview).toBeNull();
   });
 
   it('люди — только участники завершённых, неотменённых походов', async () => {
