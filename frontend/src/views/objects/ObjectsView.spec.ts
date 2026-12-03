@@ -20,6 +20,7 @@ import ObjectsView from '@/views/objects/ObjectsView.vue'
 const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
+  listObjectChildren: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
 }))
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/objects', () => ({
   listObjects: mocks.listObjects,
   listObjectsByIds: mocks.listObjectsByIds,
+  listObjectChildren: mocks.listObjectChildren,
 }))
 
 vi.mock('vue-router', () => ({
@@ -58,10 +60,36 @@ const DISTRICT = {
   parentName: null,
 }
 
+const CHILD_PEAK = {
+  id: '1775',
+  name: 'Пик Мунку-Сардык',
+  type: 'вершина',
+  url: null,
+  latitude: null,
+  longitude: null,
+  coordSource: null,
+  parentId: '1760',
+  parentName: 'Мунку-Сардык',
+}
+
+const CHILD_LAKE = {
+  id: '1780',
+  name: 'Озеро у перевала',
+  type: 'озеро',
+  url: null,
+  latitude: null,
+  longitude: null,
+  coordSource: null,
+  parentId: '1760',
+  parentName: 'Мунку-Сардык',
+}
+
 describe('ObjectsView', () => {
   beforeEach(() => {
     mocks.listObjects.mockReset()
     mocks.listObjectsByIds.mockReset()
+    mocks.listObjectChildren.mockReset()
+    mocks.listObjectChildren.mockResolvedValue([])
     mocks.replace.mockReset()
     mocks.query = {}
   })
@@ -103,7 +131,9 @@ describe('ObjectsView', () => {
     expect(src).toContain('min=1/1/1/1')
     expect(frame.attributes('title')).toBe('Карта: Мунку-Сардык')
     expect(frame.attributes('loading')).toBe('lazy')
-    expect(wrapper.find('[data-test="object-exact"]').exists()).toBe(true)
+    // Текст «Точные GPS-координаты сайта.» убран по просьбе заказчика:
+    // точность visible только когда она приближённая.
+    expect(wrapper.find('[data-test="object-exact"]').exists()).toBe(false)
 
     const link = wrapper.find('[data-test="object-map-link"]')
     expect(link.attributes('href')).toBe(src)
@@ -235,5 +265,78 @@ describe('ObjectsView', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="object-back"]').exists()).toBe(false)
+  })
+
+  it('у родителя показывает детей группами по типу, карты нет', async () => {
+    mocks.query = { object: '1760' }
+    mocks.listObjectsByIds.mockResolvedValue([
+      { ...DISTRICT, latitude: 51.7, longitude: 100.6, coordSource: 'exact' },
+    ])
+    mocks.listObjectChildren.mockResolvedValue([CHILD_PEAK, CHILD_LAKE])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(mocks.listObjectChildren).toHaveBeenCalledWith('1760')
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-no-coordinates"]').exists()).toBe(false)
+
+    const groups = wrapper.findAll('[data-test="object-child-group"]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0]?.text()).toContain('вершина')
+    expect(groups[1]?.text()).toContain('озеро')
+    expect(wrapper.findAll('[data-test="object-child"]')).toHaveLength(2)
+  })
+
+  it('ребёнок кликабельный: открывает карточку и добавляет «Назад»', async () => {
+    mocks.query = { object: '1760' }
+    mocks.listObjectsByIds.mockResolvedValue([DISTRICT])
+    mocks.listObjectChildren.mockResolvedValue([CHILD_PEAK])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-child"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-name"]').text()).toBe('Пик Мунку-Сардык')
+    expect(wrapper.find('[data-test="object-back"]').exists()).toBe(true)
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: { object: '1775' } })
+  })
+
+  it('в группе больше десяти детей — показывает десять и «Показать все»', async () => {
+    mocks.query = { object: '1760' }
+    mocks.listObjectsByIds.mockResolvedValue([DISTRICT])
+    mocks.listObjectChildren.mockResolvedValue(
+      Array.from({ length: 12 }, (_, index) => ({
+        ...CHILD_PEAK,
+        id: String(1800 + index),
+        name: `Вершина ${index + 1}`,
+      })),
+    )
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="object-child"]')).toHaveLength(10)
+
+    const more = wrapper.find('[data-test="object-children-more"]')
+    expect(more.text()).toContain('Показать все (12)')
+    await more.trigger('click')
+
+    expect(wrapper.findAll('[data-test="object-child"]')).toHaveLength(12)
+    expect(wrapper.find('[data-test="object-children-more"]').text()).toContain('Свернуть')
+  })
+
+  it('у листа карта остаётся, детей нет', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.listObjectChildren.mockResolvedValue([])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-children"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
   })
 })

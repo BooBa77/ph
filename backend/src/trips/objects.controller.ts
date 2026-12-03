@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
@@ -26,5 +26,21 @@ export class ObjectsController {
   @ApiOkResponse({ type: GeoObjectListDto })
   async list(@Query() query: GeoObjectQueryDto): Promise<GeoObjectListDto> {
     return this.objectsService.list(query);
+  }
+
+  /**
+   * Дочерние объекты: что лежит внутри района, хребта или другого родителя.
+   *
+   * Отдельная ручка, а не `?parentId=`: ответ у района бывает на сотни
+   * объектов, и в общем списке он бы мешал поиску. Сортировка — по типу
+   * и имени, чтобы карточка группировала детей предсказуемо.
+   */
+  @Get(':id/children')
+  @ApiOperation({ summary: 'Дочерние объекты справочника' })
+  @ApiOkResponse({ type: GeoObjectListDto })
+  async children(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<GeoObjectListDto> {
+    return this.objectsService.children(String(id));
   }
 }

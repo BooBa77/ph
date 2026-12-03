@@ -30,3 +30,17 @@ export async function listObjectsByIds(ids: string[]): Promise<GeoObject[]> {
   )
   return response.objects
 }
+
+/**
+ * GET /api/objects/:id/children
+ *
+ * Дочерние объекты: что лежит внутри района, хребта или другого родителя.
+ * Отдельный запрос, а не поле в объекте: у района бывают сотни детей,
+ * и тянуть их в каждый ответ поиска незачем.
+ */
+export async function listObjectChildren(id: string): Promise<GeoObject[]> {
+  const response = await apiFetch<{ objects: GeoObject[] }>(
+    `/objects/${encodeURIComponent(id)}/children`,
+  )
+  return response.objects
+}

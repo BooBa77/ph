@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { listObjectsByIds } from '@/api/objects'
+import { listObjectChildren, listObjectsByIds } from '@/api/objects'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import type { GeoObject } from '@/types/trips'
 
@@ -50,6 +50,46 @@ const error = ref<string | null>(null)
 /** Посещённые объекты: последний — тот, куда вернёт «Назад». */
 const trail = ref<string[]>([])
 const canGoBack = computed(() => trail.value.length > 0)
+
+/** Дочерние объекты открытого родителя и состояние их загрузки. */
+const children = ref<GeoObject[]>([])
+const childrenLoaded = ref(false)
+const expandedGroups = ref<Set<string>>(new Set())
+
+/**
+ * Сколько детей показывать в группе до «Показать все».
+ *
+ * У района бывает 877 детей (Тункинские Гольцы), и рисовать их все сразу —
+ * значит отдать браузеру тысячу кнопок ради карточки, которую пролистали
+ * насквозь. Десять — тот же порог, что заказчик назвал для будущих списков
+ * походов и людей.
+ */
+const CHILD_LIMIT = 10
+
+/** Группы по типу: порядок задан бэкендом (тип, потом имя). */
+const childGroups = computed(() => {
+  const groups = new Map<string, GeoObject[]>()
+
+  for (const child of children.value) {
+    const list = groups.get(child.type)
+    if (list) list.push(child)
+    else groups.set(child.type, [child])
+  }
+
+  return [...groups].map(([type, objects]) => ({ type, objects }))
+})
+
+/**
+ * Блок карты — только у листа. У района, хребта и любого другого родителя
+ * карты нет: «район» — это не точка, а область, и фрейм с одной точкой
+ * выдавал бы её за координату. Заказчик это подтвердил (03.12.2026).
+ *
+ * Пока дети не пришли, блок не рисуем вовсе: иначе у района на миг
+ * появлялась бы «карта без координат», а потом прыгала в список детей.
+ */
+const showMapBlock = computed(
+  () => childrenLoaded.value && children.value.length === 0,
+)
 
 /** Пара координат, если она есть: так дальше не приходится проверять дважды. */
 const coordinates = computed(() => {
@@ -106,8 +146,7 @@ async function loadObject(id: string, remember?: string): Promise<void> {
   }
 }
 
-/** Id объекта из адреса: мусор в query — это «ничего не выбрано», не падение. */
-function objectIdFromQuery(): string | null {
+/** Id объекта из адреса: мусор в query — это «ничего не выбрано», не падение. */function objectIdFromQuery(): string | null {
   const value = route.query.object
   return typeof value === 'string' && value.length > 0 ? value : null
 }
@@ -174,6 +213,80 @@ async function goBack(): Promise<void> {
 
   trail.value = trail.value.slice(0, -1)
   void router.replace({ query: { ...route.query, object: previous } })
+}
+
+/**
+ * Дети грузятся на каждый выбор, а не при первом раскрытии: по их числу
+ * решается, показывать ли карту. Запрос один и маленький; ответ у района
+ * ещё и полезен сразу, без второго клика.
+ *
+ * Номер запроса отсекает гонку: если человек быстро переключил объект,
+ * ответ на предыдущий не должен переписать детей текущего.
+ */
+let childrenRequest = 0
+
+async function loadChildren(id: string): Promise<void> {
+  const request = ++childrenRequest
+
+  children.value = []
+  childrenLoaded.value = false
+  expandedGroups.value = new Set()
+
+  try {
+    const found = await listObjectChildren(id)
+    if (request !== childrenRequest) return
+    children.value = found
+  } catch {
+    // Дети — дополнение к карточке, а не её смысл: без них карта и ссылки
+    // остаются, и падать в общую ошибку объекта из-за них нельзя.
+    if (request !== childrenRequest) return
+    children.value = []
+  } finally {
+    if (request === childrenRequest) childrenLoaded.value = true
+  }
+}
+
+watch(
+  () => selected.value?.id,
+  (id) => {
+    if (id === undefined) {
+      children.value = []
+      childrenLoaded.value = false
+      return
+    }
+
+    void loadChildren(id)
+  },
+)
+
+function isGroupOpen(type: string): boolean {
+  return expandedGroups.value.has(type)
+}
+
+/** Первые `CHILD_LIMIT` детей, пока группу не раскрыли целиком. */
+function visibleChildren(group: { type: string; objects: GeoObject[] }): GeoObject[] {
+  return isGroupOpen(group.type) ? group.objects : group.objects.slice(0, CHILD_LIMIT)
+}
+
+function toggleGroup(type: string): void {
+  const next = new Set(expandedGroups.value)
+  if (next.has(type)) next.delete(type)
+  else next.add(type)
+  expandedGroups.value = next
+}
+
+/**
+ * Переход к ребёнку. Это такой же шаг по справочнику, как район, поэтому
+ * он кладётся в стек: «Назад» вернёт к родителю, а не выбросит в поиск.
+ */
+function openChild(child: GeoObject): void {
+  const current = selected.value
+  if (current === null) return
+
+  selected.value = child
+  error.value = null
+  trail.value = [...trail.value, current.id]
+  void router.replace({ query: { ...route.query, object: child.id } })
 }
 
 function clearSelection(): void {
@@ -259,7 +372,51 @@ function clearSelection(): void {
           </button>
         </div>
 
-        <div class="mt-4 rounded-xl border border-border bg-bg p-3">
+        <section v-if="children.length > 0" class="mt-4" data-test="object-children">
+          <p class="text-xs uppercase tracking-wide text-muted">Внутри</p>
+
+          <div class="mt-2 space-y-2">
+            <details
+              v-for="group in childGroups"
+              :key="group.type"
+              class="rounded-xl border border-border bg-bg"
+              open
+              data-test="object-child-group"
+            >
+              <summary
+                class="cursor-pointer select-none px-3 py-2 text-sm font-medium text-text"
+                data-test="object-child-group-title"
+              >
+                {{ group.type }} · {{ group.objects.length }}
+              </summary>
+
+              <ul class="px-2 pb-1">
+                <li v-for="child in visibleChildren(group)" :key="child.id">
+                  <button
+                    type="button"
+                    class="w-full cursor-pointer rounded-lg px-2 py-1.5 text-left text-sm text-primary underline decoration-primary/30 underline-offset-2 transition-colors hover:bg-surface hover:decoration-primary"
+                    data-test="object-child"
+                    @click="openChild(child)"
+                  >
+                    {{ child.name }}
+                  </button>
+                </li>
+              </ul>
+
+              <button
+                v-if="group.objects.length > CHILD_LIMIT"
+                type="button"
+                class="mb-2 ml-3 cursor-pointer text-xs text-muted underline decoration-border underline-offset-2 transition-colors hover:text-text"
+                data-test="object-children-more"
+                @click="toggleGroup(group.type)"
+              >
+                {{ isGroupOpen(group.type) ? 'Свернуть' : `Показать все (${group.objects.length})` }}
+              </button>
+            </details>
+          </div>
+        </section>
+
+        <div v-if="showMapBlock" class="mt-4 rounded-xl border border-border bg-bg p-3">
           <p class="text-xs uppercase tracking-wide text-muted">На карте</p>
 
           <template v-if="hasCoordinates">
@@ -285,9 +442,6 @@ function clearSelection(): void {
             >
               ≈ По схеме сайта — точность порядка сотни метров, для навигации
               не годится. Поэтому карта открыта шире.
-            </p>
-            <p v-else class="mt-2 text-sm text-green-700" data-test="object-exact">
-              Точные GPS-координаты сайта.
             </p>
 
             <p class="mt-2">

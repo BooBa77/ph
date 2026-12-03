@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
@@ -78,6 +78,30 @@ export class ObjectsService {
     }
 
     const found = await qb.getMany();
+
+    return { objects: found.map((object) => GeoObjectDto.from(object)) };
+  }
+
+  /**
+   * Дочерние объекты: «район → хребет → вершина» (03.12.2026).
+   *
+   * Отдельный запрос, а не поле в `GeoObjectDto`: у района бывают сотни
+   * детей (в справочнике — до 877), и прикладывать их к каждому ответу
+   * поиска значило бы гонять мегабайты ради выпадающего списка.
+   *
+   * Сортировка — сначала по типу, потом по имени. По типу, потому что
+   * карточка группирует детей по типу, и порядок групп должен быть
+   * предсказуемым, а не зависеть от порядка строк в базе.
+   */
+  async children(id: string): Promise<GeoObjectListDto> {
+    const exists = await this.objectsRepository.existsBy({ id });
+    if (!exists) throw new NotFoundException('Объект не найден');
+
+    const found = await this.objectsRepository.find({
+      where: { parentId: id },
+      relations: { parent: true },
+      order: { type: 'ASC', name: 'ASC' },
+    });
 
     return { objects: found.map((object) => GeoObjectDto.from(object)) };
   }
