@@ -42,8 +42,10 @@
  * node scripts/nature-site.mjs --exact=all     # + точные координаты всем точечным
  * ```
  *
- * Результат — `scripts/data/nature/site-objects.json`. Он же читается
- * `nature-watch.mjs` (cron) и `nature-compare.mjs` (сверка с базой).
+ * Результат — `scripts/data/nature/site-objects.json`. Его читает админка
+ * (`OBJECTS_SITE_SNAPSHOT`, книга обмена), `nature-compare.mjs` (сверка
+ * с базой) и `nature-orphans.mjs`. На проде снимок обновляет недельный cron
+ * (`deploy/nature-weekly.sh`); в базу этот скрипт не пишет.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

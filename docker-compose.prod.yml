@@ -61,6 +61,9 @@ services:
       - DATABASE_URL=${DATABASE_URL}
       - MIGRATION_DATABASE_URL=${MIGRATION_DATABASE_URL}
       - UPLOADS_DIR=/app/uploads
+      # Книга обмена читает снимок сайта отсюда (05.12.2026). Файл обновляет
+      # недельный cron deploy/nature-weekly.sh; том ниже.
+      - OBJECTS_SITE_SNAPSHOT=/app/scripts/data/nature/site-objects.json
     volumes:
       # Загруженные пользователями файлы (аватарки).
       #
@@ -75,6 +78,13 @@ services:
       # (см. Dockerfile.backend). У уже созданного тома владелец свой —
       # его правит только chown на сервере.
       - ph_uploads:/app/uploads
+
+      # Снимок nature.baikal.ru (05.12.2026): site-objects.json и
+      # site-objects-orphans.json, которые обновляет недельный cron.
+      # В томе обязателен regions.json — он лежит в образе, и Docker
+      # инициализирует новый том содержимым образа. `down -v` снимок
+      # удалит: cron соберёт заново (28 запросов, ~2 минуты).
+      - ph_nature:/app/scripts/data/nature
     depends_on:
       - postgres
 
@@ -93,3 +103,4 @@ services:
 volumes:
   ph_postgres_data:
   ph_uploads:
+  ph_nature:

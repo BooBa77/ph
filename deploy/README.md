@@ -237,6 +237,40 @@ crontab -l
 Ничего не перезапускается: контейнеры, образы и тома те же, меняются
 только источники конфигов и путь cron. `up -d` в этом шаге не нужен.
 
+### 4.8. Недельный снимок nature.baikal.ru
+
+Книга обмена строится по снимку сайта; без cron он остаётся на дате
+последнего ручного прогона. Раз в неделю его обновляет
+`deploy/nature-weekly.sh`: он выполняет `nature-site.mjs --refresh`
+и `nature-orphans.mjs --refresh` внутри бэкенда, файлы ложатся в том
+`ph_nature`, который читает `OBJECTS_SITE_SNAPSHOT`.
+
+```sh
+crontab -l > /home/dl_admin_tsy/crontab.$(date +%F_%H-%M).bak
+(crontab -l; echo '17 4 * * 1 sh /home/dl_admin_tsy/ph/deploy/nature-weekly.sh >> /home/dl_admin_tsy/backups/ph/nature.log 2>&1') | crontab -
+crontab -l
+```
+
+Понедельник 04:17 — через час после бэкапов и в стороне от них; пауза
+2,5 с на 28 запросов, весь прогон около двух минут.
+
+Первый запуск — сразу, не дожидаясь понедельника:
+
+```sh
+sh /home/dl_admin_tsy/ph/deploy/nature-weekly.sh
+docker compose -f /home/dl_admin_tsy/ph/docker-compose.prod.yml exec -T backend \
+  ls -lh scripts/data/nature/site-objects.json scripts/data/nature/site-objects-orphans.json
+```
+
+Проверка в админке: «nature.baikal.ru» → «Скачать книгу» → лист «Справка»,
+дата снимка — сегодняшняя. Если снимка нет, книга собирается только
+из базы и говорит об этом.
+
+**Почему cron, а не сам бэкенд.** Планировщик в приложении — ещё одна
+поломка без выгоды: скрипт ничего не знает о HTTP и базе (кроме чтения
+справочника в orphan-проходе), ему достаточно cron и запущенного
+контейнера. Тома хватает, чтобы снимок пережил деплой.
+
 ---
 
 ## 5. Откат

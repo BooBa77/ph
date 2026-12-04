@@ -21,6 +21,12 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/seed ./seed
 COPY --from=builder /app/scripts ./scripts
 
+# Каталог снимка nature.baikal.ru (05.12.2026). В проде сюда монтируется том
+# ph_nature, а недельный cron пишет site-objects.json от пользователя node —
+# как и в /app/uploads, права обязаны быть в образе: named volume Docker
+# инициализирует содержимым и владельцем из образа.
+RUN mkdir -p /app/scripts/data/nature && chown -R node:node /app/scripts/data/nature
+
 # Каталог для загруженных файлов (аватарки). В прод-стеке сюда монтируется
 # том ph_uploads.
 #
