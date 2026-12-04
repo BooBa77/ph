@@ -59,6 +59,28 @@ function addnmBlock(html) {
 }
 
 /**
+ * Название места из первой ссылки «Географическое положение»:
+ * `Район:<BR>&nbsp;Китойские Гольцы` → `Китойские Гольцы`.
+ *
+ * У большинства страниц это тот же район, что и ссылка `/tunki`, но у
+ * «Домышевой» текст точнее: перевал лежит в Китойских Гольцах, а район
+ * на сайте — Тункинские. Без этой подписи в книге не видно, почему
+ * родитель в базе и место на странице расходятся.
+ */
+function locationName(label) {
+  if (!label) return undefined;
+
+  const name = label
+    .replace(/<BR\s*\/?>/gi, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/^Район:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return name || undefined;
+}
+
+/**
  * Название без типового префикса: «голец Молокон» → «Молокон»,
  * «губа Бирая» → «Бирая». В справочнике имя уже без префикса.
  */
@@ -294,6 +316,9 @@ async function main() {
     const pageRegion =
       block.match(/'Географическое положение','\/([a-z0-9_]+)'/)?.[1] ??
       region;
+    const pageLocation = locationName(
+      block.match(/'Географическое положение','\/[a-z0-9_]+','([^']*)'/)?.[1],
+    );
 
     const coordinates = await coordinatesFor(
       html,
@@ -311,6 +336,7 @@ async function main() {
       type: row.type,
       url: row.url,
       orphan: true,
+      location: pageLocation,
       ...coordinates,
     });
 

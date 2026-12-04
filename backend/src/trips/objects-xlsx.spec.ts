@@ -491,4 +491,196 @@ describe('objects-book: сводная книга база + сайт', () => {
     expect(byName('Коротой')?.action).toBe('пропустить');
     expect(byName('Коротой')?.note).toContain('на сайте не найдено');
   });
+
+  it('показывает копии объекта в разных районах, а не «не найдено»', () => {
+    const snapshot = {
+      regions: [
+        { code: 'hamardaban', name: 'Хамар-Дабан' },
+        { code: 'tunki', name: 'Тункинские Гольцы' },
+      ],
+      objects: [
+        {
+          region: 'hamardaban',
+          section: 'river',
+          slug: 'oka',
+          name: 'Ока',
+          type: 'река',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=oka',
+        },
+      ],
+    };
+    const okaUrl = 'https://nature.baikal.ru/obj.shtml?obj=river&id=oka';
+    const db: ObjectsExportRow[] = [
+      {
+        id: '1',
+        name: 'Ока',
+        nameStressed: null,
+        type: 'река',
+        url: okaUrl,
+        parentId: '9',
+        parentName: 'Хамар-Дабан',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+      {
+        id: '2',
+        name: 'Ока',
+        nameStressed: null,
+        type: 'река',
+        url: okaUrl,
+        parentId: '10',
+        parentName: 'Тункинские Гольцы',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+    ];
+
+    const copies = buildSiteBookRows(
+      db,
+      [
+        { id: '9', name: 'Хамар-Дабан' },
+        { id: '10', name: 'Тункинские Гольцы' },
+      ],
+      snapshot,
+    );
+
+    expect(copies.map((row) => row.id)).toEqual(['1', '2']);
+    expect(copies[1].note).toContain('повторён в другом районе');
+    expect(copies.some((row) => row.note.includes('на сайте не найдено'))).toBe(
+      false,
+    );
+  });
+
+  it('не заводит вторую строку на вторую страницу того же объекта', () => {
+    const snapshot = {
+      regions: [{ code: 'tunki', name: 'Тункинские Гольцы' }],
+      objects: [
+        {
+          region: 'tunki',
+          section: 'river',
+          slug: 'dodoandy',
+          name: 'Додо-Анди',
+          type: 'река',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=dodoandy',
+        },
+        {
+          region: 'tunki',
+          section: 'river',
+          slug: 'dodoandi',
+          name: 'Додо-Анди',
+          type: 'река',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=dodoandi',
+        },
+      ],
+    };
+    const db: ObjectsExportRow[] = [
+      {
+        id: '7',
+        name: 'Додо-Анди',
+        nameStressed: null,
+        type: 'река',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=dodoandy',
+        parentId: '11',
+        parentName: 'Тункинские Гольцы',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+    ];
+
+    const twins = buildSiteBookRows(
+      db,
+      [{ id: '11', name: 'Тункинские Гольцы' }],
+      snapshot,
+    );
+
+    expect(twins).toHaveLength(1);
+    expect(twins[0].id).toBe('7');
+    expect(twins[0].note).toContain('dodoandi');
+    expect(twins[0].note).toContain('в базе одна запись');
+  });
+
+  it('у страницы вне списка района показывает место с сайта', () => {
+    const snapshot = {
+      regions: [{ code: 'tunki', name: 'Тункинские Гольцы' }],
+      objects: [
+        {
+          region: 'tunki',
+          section: 'pass',
+          slug: 'domysheva',
+          name: 'Домышева',
+          type: 'перевал',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=pass&id=domysheva',
+          orphan: true,
+          location: 'Китойские Гольцы',
+        },
+      ],
+    };
+    const db: ObjectsExportRow[] = [
+      {
+        id: '5',
+        name: 'Домышева',
+        nameStressed: null,
+        type: 'перевал',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=pass&id=domysheva',
+        parentId: '11',
+        parentName: 'Тункинские Гольцы',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+    ];
+
+    const [domysheva] = buildSiteBookRows(
+      db,
+      [{ id: '11', name: 'Тункинские Гольцы' }],
+      snapshot,
+    );
+
+    expect(domysheva.note).toContain('Китойские Гольцы');
+    expect(domysheva.note).toContain('в базе родитель: «Тункинские Гольцы»');
+    expect(domysheva.action).toBe('пропустить');
+  });
+
+  it('не предлагает решать имя, если ударение уже стоит', () => {
+    const snapshot = {
+      regions: [{ code: 'tunki', name: 'Тункинские Гольцы' }],
+      objects: [
+        {
+          region: 'tunki',
+          section: 'river',
+          slug: 'turka',
+          name: 'Турка\u0301',
+          type: 'река',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=turka',
+        },
+      ],
+    };
+    const db: ObjectsExportRow[] = [
+      {
+        id: '6',
+        name: 'губа Турка',
+        nameStressed: 'Турка\u0301',
+        type: 'река',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=turka',
+        parentId: '11',
+        parentName: 'Тункинские Гольцы',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+    ];
+
+    const [turka] = buildSiteBookRows(
+      db,
+      [{ id: '11', name: 'Тункинские Гольцы' }],
+      snapshot,
+    );
+
+    expect(turka.action).toBe('пропустить');
+    expect(turka.note).not.toContain('решите');
+    expect(turka.nameStressed).toBe('Турка\u0301');
+  });
 });

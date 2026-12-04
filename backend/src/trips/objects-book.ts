@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { Workbook } from 'exceljs';
 
 import {
+  isStressedVariant,
   stripStress,
   type ObjectsExportRow,
 } from './objects-xlsx';
@@ -45,6 +46,11 @@ export interface SiteBookObject {
   coordSource?: string;
   /** Страница вне списков районов — найдена прямыми ссылками. */
   orphan?: boolean;
+  /**
+   * Название места со страницы («Район: Китойские Гольцы»), если оно
+   * точнее района из `region`. Заполняет `nature-orphans.mjs`.
+   */
+  location?: string;
 }
 
 export interface SiteSnapshot {
@@ -131,6 +137,21 @@ function linkParts(url: string | null): { section: string; slug: string } | null
   }
 }
 
+/** Ключ строки книги по ссылке базы. */
+function linkKey(url: string | null): string | null {
+  const parts = linkParts(url);
+  return parts ? `${parts.section}|${parts.slug}` : null;
+}
+
+/** «имя|тип|родитель» — ключ, по которому ловятся дубли страниц сайта. */
+function nameTypeParentKey(
+  name: string,
+  type: string,
+  parentId: string,
+): string {
+  return [name.toLowerCase(), type.toLowerCase(), parentId].join('|');
+}
+
 /**
  * В старых записях базы ударение попало в имя HTML-сущностью
  * («Ина&#769;»). Сущность — это текст, а не буква: поиск её не находит,
@@ -146,6 +167,15 @@ export function decodeStressEntities(value: string): string {
  *
  * Порядок: «создать», «обновить», «пропустить»; внутри — по типу и имени.
  * Так заказчик сразу видит, где нужны решения.
+ *
+ * **Один объект — одна строка.** У сайта бывает несколько страниц одного
+ * объекта (`river/dodoandy` и `river/dodoandi`), а в базе — несколько копий
+ * одного объекта в разных районах (Ока заведена в пяти). Это разные вещи:
+ *  - вторую страницу сайта не заводим строкой, её ссылка уходит
+ *    в примечание к основной строке;
+ *  - копию в другом районе показываем отдельной строкой: у неё свой ID
+ *    и свой родитель, и раньше именно она попадала в «на сайте не найдено»,
+ *    потому что книга брала только первую строку на страницу.
  */
 export function buildSiteBookRows(
   dbRows: ObjectsExportRow[],
@@ -157,7 +187,7 @@ export function buildSiteBookRows(
   );
   const regionIdByName = new Map(regions.map((row) => [row.name, row.id]));
 
-  /** Сайт по ключу: объект в двух районах — одна строка. */
+  /** Сайт по ключу: объект в двух районах — одна страница. */
   const siteByKey = new Map<string, SiteBookObject>();
   for (const object of snapshot.objects) {
     const key = `${object.section}|${object.slug}`;
@@ -165,143 +195,247 @@ export function buildSiteBookRows(
 
     if (!previous) {
       siteByKey.set(key, { ...object });
-    } else if (object.orphan) {
-      previous.orphan = true;
+    } else {
+      if (object.orphan) previous.orphan = true;
+      if (object.location && !previous.location) {
+        previous.location = object.location;
+      }
     }
   }
 
-  /** База по ключу ссылки: две строки на одну страницу — берём первую. */
-  const dbByKey = new Map<string, ObjectsExportRow>();
+  /**
+   * База по ключу ссылки. Строк на один ключ может быть несколько: это
+   * один объект, заведённый в разных районах. Все они нужны в книге.
+   */
+  const dbByKey = new Map<string, ObjectsExportRow[]>();
   for (const row of dbRows) {
-    const parts = linkParts(row.url);
-    if (!parts) continue;
+    const key = linkKey(row.url);
+    if (!key) continue;
 
-    const key = `${parts.section}|${parts.slug}`;
-    if (!dbByKey.has(key)) dbByKey.set(key, row);
+    const list = dbByKey.get(key);
+    if (list) list.push(row);
+    else dbByKey.set(key, [row]);
   }
 
   /** «имя|тип|родитель» → объект базы: так ловим дубли страниц сайта. */
   const byNameTypeParent = new Map<string, ObjectsExportRow>();
   for (const row of dbRows) {
-    byNameTypeParent.set(
-      [row.name.toLowerCase(), row.type.toLowerCase(), row.parentId ?? ''].join(
-        '|',
-      ),
-      row,
+    const key = nameTypeParentKey(row.name, row.type, row.parentId ?? '');
+    if (!byNameTypeParent.has(key)) byNameTypeParent.set(key, row);
+  }
+
+  /** Все объекты базы по имени — для точного родителя у orphan-страниц. */
+  const byName = new Map<string, ObjectsExportRow[]>();
+  for (const row of dbRows) {
+    const name = row.name.toLowerCase();
+    const list = byName.get(name);
+    if (list) list.push(row);
+    else byName.set(name, [row]);
+  }
+
+  /**
+   * Родитель для новой строки. У страницы вне списков района
+   * «Географическое положение» может назвать хребет точнее района
+   * («Район: Китойские Гольцы»); если такой объект есть в базе, берём его.
+   */
+  const parentIdForSite = (site: SiteBookObject): string => {
+    const regionName = regionCodeToName.get(site.region) ?? site.region;
+    const regionId = regionIdByName.get(regionName) ?? '';
+
+    if (site.orphan && site.location) {
+      const candidates = byName.get(site.location.toLowerCase()) ?? [];
+      const local = candidates.find(
+        (candidate) => (candidate.parentId ?? '') === regionId,
+      );
+      if (local) return local.id;
+      if (candidates.length === 1) return candidates[0].id;
+    }
+
+    return regionId;
+  };
+
+  /**
+   * Вторые страницы сайта того же объекта. Их не заводим строкой: иначе
+   * в книге два раза один ID и кажется, что в базе дубль. Ссылку покажем
+   * в примечании к основной строке.
+   */
+  const twinPagesByDbId = new Map<string, SiteBookObject[]>();
+  const usedSiteKeys = new Set<string>();
+
+  for (const [key, site] of siteByKey) {
+    if (dbByKey.has(key)) continue;
+
+    const twin = byNameTypeParent.get(
+      nameTypeParentKey(site.name, site.type, parentIdForSite(site)),
+    );
+    if (!twin) continue;
+
+    const pages = twinPagesByDbId.get(twin.id);
+    if (pages) pages.push(site);
+    else twinPagesByDbId.set(twin.id, [site]);
+    usedSiteKeys.add(key);
+  }
+
+  /** Основная копия — та, что лежит в «своём» районе страницы сайта. */
+  const primaryByKey = new Map<string, ObjectsExportRow>();
+  for (const [key, rows] of dbByKey) {
+    const site = siteByKey.get(key);
+    const parentId = site ? parentIdForSite(site) : '';
+    primaryByKey.set(
+      key,
+      rows.find((row) => (row.parentId ?? '') === parentId) ?? rows[0],
     );
   }
 
-  const usedDbIds = new Set<string>();
   const rows: SiteBookRow[] = [];
 
-  for (const [key, site] of siteByKey) {
-    const matched = dbByKey.get(key) ?? null;
-    const regionName = regionCodeToName.get(site.region) ?? site.region;
-    const parentId = regionIdByName.get(regionName) ?? '';
+  for (const matched of dbRows) {
+    const key = linkKey(matched.url);
+    const exact = key ? (siteByKey.get(key) ?? null) : null;
+    const twinPages = twinPagesByDbId.get(matched.id) ?? [];
+    const site = exact ?? twinPages[0] ?? null;
 
-    if (matched) {
-      usedDbIds.add(matched.id);
+    if (key && exact) usedSiteKeys.add(key);
 
-      const decoded = decodeStressEntities(matched.name);
-      const legacyName = decoded !== matched.name;
-      const sameName = decoded === site.name;
-      // Имена совпадают, если не считать знаков ударения: «Хабарай»
-      // и «Хабара́й» — один объект, а ударение — отдельная колонка.
-      const sameNameWithoutStress =
-        stripStress(decoded) === stripStress(site.name);
-      const stressFromSite =
-        sameNameWithoutStress &&
-        !sameName &&
-        matched.nameStressed !== site.name;
-
-      const siteHasCoords =
-        site.latitude !== undefined && site.longitude !== undefined;
-      const coordsFromSite =
-        matched.latitude === null &&
-        matched.type === 'озеро' &&
-        siteHasCoords;
-
-      // «Обновить» заранее — только там, где кроме ударения (или
-      // сущности в имени) ничего не меняется: решение заказчика
-      // 04.12.2026, иначе эти строки никто не переведёт руками.
-      const action: BookAction =
-        legacyName || stressFromSite ? 'обновить' : 'пропустить';
-
+    if (!site) {
       rows.push({
         id: matched.id,
-        name: legacyName ? stripStress(decoded) : decoded,
-        nameStressed: legacyName
-          ? decoded
-          : stressFromSite
-            ? site.name
-            : (matched.nameStressed ?? ''),
-        siteName: site.name,
+        name: matched.name,
+        nameStressed: matched.nameStressed ?? '',
+        siteName: '',
         type: matched.type,
         url: matched.url ?? '',
         parentId: matched.parentId ?? '',
         parentName: matched.parentName ?? '',
-        latitude:
-          coordsFromSite && site.latitude !== undefined
-            ? Number(site.latitude)
-            : matched.latitude,
-        longitude:
-          coordsFromSite && site.longitude !== undefined
-            ? Number(site.longitude)
-            : matched.longitude,
-        coordSource: coordsFromSite
-          ? (site.coordSource ?? '')
-          : (matched.coordSource ?? ''),
-        mapScale:
-          matched.mapScale ?? (matched.type === 'озеро' ? 13 : null),
-        nakarteUrl: '',
-        action,
-        note: legacyName
-          ? 'в базе имя с HTML-сущностью — запись исправит'
-          : stressFromSite
-            ? 'только ударение — запись добавит его в карточку'
-            : coordsFromSite
-              ? 'координаты со схемы сайта — поставьте «обновить», если нужны'
-              : sameName
-                ? site.orphan
-                  ? 'страница вне списка района'
-                  : ''
-                : `на сайте имя «${site.name}» — решите, какое оставить`,
-      });
-      continue;
-    }
-
-    // На сайте иногда две страницы одного объекта (опечатка в слаге):
-    // `river/dodoandy` и `river/dodoandi`. Если в базе уже есть объект
-    // с тем же именем, типом и родителем, второй страницей его не заводим.
-    const twin = byNameTypeParent.get(
-      [site.name.toLowerCase(), site.type.toLowerCase(), parentId].join('|'),
-    );
-
-    if (twin) {
-      usedDbIds.add(twin.id);
-
-      rows.push({
-        id: twin.id,
-        name: twin.name,
-        nameStressed: twin.nameStressed ?? '',
-        siteName: site.name,
-        type: twin.type,
-        url: twin.url ?? '',
-        parentId: twin.parentId ?? '',
-        parentName: twin.parentName ?? '',
-        latitude: twin.latitude,
-        longitude: twin.longitude,
-        coordSource: twin.coordSource ?? '',
-        mapScale: twin.mapScale ?? (twin.type === 'озеро' ? 13 : null),
+        latitude: matched.latitude,
+        longitude: matched.longitude,
+        coordSource: matched.coordSource ?? '',
+        mapScale: matched.mapScale ?? (matched.type === 'озеро' ? 13 : null),
         nakarteUrl: '',
         action: 'пропустить',
-        note: `в базе уже есть с другой ссылкой; на сайте ${site.url} — возможно, дубль страницы`,
+        note: matched.url ? 'на сайте не найдено' : 'нет ссылки на сайт',
       });
       continue;
     }
 
-    // Объекта в базе нет: он появится по действию «создать».
+    const decoded = decodeStressEntities(matched.name);
+    const legacyName = decoded !== matched.name;
+    const sameName = decoded === site.name;
+    const sameNameWithoutStress =
+      stripStress(decoded) === stripStress(site.name);
+    const siteHasStress = stripStress(site.name) !== site.name;
+    const stressAlready =
+      siteHasStress &&
+      matched.nameStressed === site.name &&
+      isStressedVariant(site.name, decoded);
+    const stressFromSite =
+      siteHasStress &&
+      matched.nameStressed !== site.name &&
+      isStressedVariant(site.name, decoded);
+
+    const primary = key ? primaryByKey.get(key) : undefined;
+    const isCopy = primary !== undefined && primary.id !== matched.id;
+
+    const siteHasCoords =
+      site.latitude !== undefined && site.longitude !== undefined;
+    const coordsFromSite =
+      matched.latitude === null &&
+      matched.type === 'озеро' &&
+      siteHasCoords;
+
+    const notes: string[] = [];
+
+    if (legacyName) {
+      notes.push('в базе имя с HTML-сущностью — запись исправит');
+    } else if (stressFromSite) {
+      notes.push('только ударение — запись добавит его в карточку');
+    } else if (!sameName && !stressAlready && !sameNameWithoutStress) {
+      notes.push(`на сайте имя «${site.name}» — решите, какое оставить`);
+    }
+
+    if (coordsFromSite) {
+      notes.push('координаты со схемы сайта — поставьте «обновить», если нужны');
+    }
+
+    if (site.orphan) {
+      const location = site.location?.trim();
+      if (!location) {
+        notes.push('страница вне списка района (по снимку сайта) — в базе уже есть');
+      } else if (location === matched.parentName) {
+        notes.push(
+          `страница вне списка района (по снимку сайта); ` +
+            `на сайте место: «${location}»`,
+        );
+      } else {
+        notes.push(
+          `страница вне списка района (по снимку сайта); ` +
+            `на сайте место: «${location}», ` +
+            `в базе родитель: «${matched.parentName ?? '—'}»`,
+        );
+      }
+    }
+
+    if (!isCopy && twinPages.length > 0) {
+      notes.push(
+        `на сайте ещё ${twinPages.length === 1 ? 'страница' : 'страницы'} ` +
+          `${twinPages.map((page) => page.url).join(', ')} — тот же объект, ` +
+          'в базе одна запись, вторая страница не заводится',
+      );
+    }
+
+    if (isCopy && primary) {
+      notes.unshift(
+        `та же страница сайта, что у ID ${primary.id}, — объект повторён ` +
+          'в другом районе, это не ошибка',
+      );
+    }
+
+    rows.push({
+      id: matched.id,
+      name: legacyName ? stripStress(decoded) : decoded,
+      nameStressed: legacyName
+        ? decoded
+        : stressFromSite || stressAlready
+          ? site.name
+          : (matched.nameStressed ?? ''),
+      siteName: site.name,
+      type: matched.type,
+      url: matched.url ?? '',
+      parentId: matched.parentId ?? '',
+      parentName: matched.parentName ?? '',
+      latitude:
+        coordsFromSite && site.latitude !== undefined
+          ? Number(site.latitude)
+          : matched.latitude,
+      longitude:
+        coordsFromSite && site.longitude !== undefined
+          ? Number(site.longitude)
+          : matched.longitude,
+      coordSource: coordsFromSite
+        ? (site.coordSource ?? '')
+        : (matched.coordSource ?? ''),
+      mapScale: matched.mapScale ?? (matched.type === 'озеро' ? 13 : null),
+      nakarteUrl: '',
+      action: legacyName || stressFromSite ? 'обновить' : 'пропустить',
+      note: notes.join('; '),
+    });
+  }
+
+  // Страницы сайта, которым не нашлось пары в базе: они появятся по «создать».
+  for (const [key, site] of siteByKey) {
+    if (usedSiteKeys.has(key)) continue;
+
     const cleanName = stripStress(site.name);
+    const notes = ['в базе нет'];
+    if (site.orphan) {
+      notes.push(
+        site.location
+          ? `страница вне списка района (по снимку сайта); ` +
+            `на сайте место: «${site.location}»`
+          : 'страница вне списка района (по снимку сайта)',
+      );
+    }
+
     rows.push({
       id: '',
       name: cleanName,
@@ -309,39 +443,15 @@ export function buildSiteBookRows(
       siteName: site.name,
       type: site.type,
       url: site.url,
-      parentId,
-      parentName: regionName,
+      parentId: parentIdForSite(site),
+      parentName: '',
       latitude: site.latitude ?? null,
       longitude: site.longitude ?? null,
       coordSource: site.coordSource ?? '',
       mapScale: site.type === 'озеро' ? 13 : null,
       nakarteUrl: '',
       action: 'создать',
-      note: 'в базе нет',
-    });
-  }
-
-  // Объекты базы, которым не нашлось пары на сайте: без ссылки или страница
-  // исчезла. Их не трогаем — показываем, чтобы не потерялись.
-  for (const row of dbRows) {
-    if (usedDbIds.has(row.id)) continue;
-
-    rows.push({
-      id: row.id,
-      name: row.name,
-      nameStressed: row.nameStressed ?? '',
-      siteName: '',
-      type: row.type,
-      url: row.url ?? '',
-      parentId: row.parentId ?? '',
-      parentName: row.parentName ?? '',
-      latitude: row.latitude,
-      longitude: row.longitude,
-      coordSource: row.coordSource ?? '',
-      mapScale: row.mapScale ?? (row.type === 'озеро' ? 13 : null),
-      nakarteUrl: '',
-      action: 'пропустить',
-      note: row.url ? 'на сайте не найдено' : 'нет ссылки на сайт',
+      note: notes.join('; '),
     });
   }
 
@@ -355,7 +465,8 @@ export function buildSiteBookRows(
     (left, right) =>
       actionOrder[left.action] - actionOrder[right.action] ||
       left.type.localeCompare(right.type, 'ru') ||
-      left.name.localeCompare(right.name, 'ru'),
+      left.name.localeCompare(right.name, 'ru') ||
+      left.id.localeCompare(right.id, 'ru', { numeric: true }),
   );
 
   return rows;
@@ -442,6 +553,12 @@ function addBookHelpSheet(
     'в соседней колонке. Впишите нужное в «Название в БД» и поставьте действие',
     '«обновить» — тогда объект переименуется.',
     '',
+    'Один объект может быть заведён в нескольких районах — это отдельные',
+    'строки с разными ID и одним адресом страницы. Такие копии помечены',
+    '«пропустить» и примечанием «повторён в другом районе»: это не ошибка.',
+    'Если у сайта две страницы одного объекта (опечатка в слаге), в книге',
+    'одна строка, а вторая ссылка — в примечании; в базу она не попадает.',
+    '',
     'Остальные колонки заполнены из базы (для новых объектов — с сайта):',
     '  Тип, Ссылка, Родитель (ID), Широта, Долгота, Источник.',
     '  Координаты новых объектов взяты с сайта; у существующих не меняются.',
@@ -466,6 +583,8 @@ function addBookHelpSheet(
     collectedAt
       ? `Снимок сайта: ${collectedAt}.`
       : 'Снимок сайта: дата неизвестна.',
+    'Снимок — копия сайта на эту дату: страница, изменившаяся позже,',
+    'попадёт в книгу только после следующего снимка.',
     'Импорт ничего не удаляет.',
   ];
 
