@@ -1,14 +1,12 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 
-import { isAdminUser } from '../calendar/admin';
 import {
   GeoObjectDto,
   GeoObjectListDto,
@@ -19,13 +17,8 @@ import {
   ObjectRelationsDto,
   ObjectRelationTripDto,
 } from './dto/object-relations.dto';
-import {
-  ObjectSiteNewsItemDto,
-  ObjectSiteNewsListDto,
-} from './dto/object-site-news.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
 import { GeoObject } from './entities/geo-object.entity';
-import { ObjectSiteNews } from './entities/object-site-news.entity';
 
 /** Сколько объектов отдавать, если клиент не попросил иначе. */
 const DEFAULT_LIMIT = 50;
@@ -306,73 +299,6 @@ export class ObjectsService {
       `DELETE FROM object_visits WHERE object_id = $1 AND user_id = $2`,
       [id, userId],
     );
-  }
-
-  /**
-   * Сообщения админке о новых объектах сайта (04.12.2026).
-   *
-   * Пишет их cron-скрипт `nature-watch.mjs`: он сверяет снимок сайта
-   * со справочником и складывает найденное в `object_site_news`. Здесь —
-   * только чтение непросмотренных, свежие сверху. Доступ — админский:
-   * `isAdminUser`, та же проверка, что у календаря и снаряжения.
-   */
-  async siteNews(userId: string): Promise<ObjectSiteNewsListDto> {
-    this.assertAdmin(userId);
-
-    const repository = this.dataSource.getRepository(ObjectSiteNews);
-
-    // `total` — сколько ждёт просмотра всего, а не сколько влезло в ответ:
-    // список ограничен 200 строками, и админка не должна выдавать усечённое
-    // за полное (то же правило, что у списков вокруг объекта).
-    const [rows, total] = await Promise.all([
-      repository.find({
-        where: { acknowledgedAt: IsNull() },
-        order: { lastSeenAt: 'DESC' },
-        take: 200,
-      }),
-      repository.count({ where: { acknowledgedAt: IsNull() } }),
-    ]);
-
-    return {
-      items: rows.map((row) => this.toSiteNews(row)),
-      total,
-    };
-  }
-
-  /**
-   * «Просмотрено» — закрыть все сообщения о новых объектах.
-   *
-   * Удалять строки незачем: история «что появлялось на сайте» полезна,
-   * а `acknowledged_at` убирает их из списка. Если объект заведут
-   * в справочник, cron отметит строку сам — кнопка нужна для тех, что
-   * заводить не собираются.
-   */
-  async acknowledgeSiteNews(userId: string): Promise<{ closed: number }> {
-    this.assertAdmin(userId);
-
-    const result = await this.dataSource
-      .getRepository(ObjectSiteNews)
-      .update({ acknowledgedAt: IsNull() }, { acknowledgedAt: new Date() });
-
-    return { closed: result.affected ?? 0 };
-  }
-
-  private assertAdmin(userId: string): void {
-    if (!isAdminUser(userId)) {
-      throw new ForbiddenException('Раздел только для администратора');
-    }
-  }
-
-  private toSiteNews(row: ObjectSiteNews): ObjectSiteNewsItemDto {
-    return {
-      id: row.id,
-      name: row.name,
-      type: row.type,
-      region: row.region,
-      url: row.url,
-      firstSeenAt: row.firstSeenAt.toISOString(),
-      lastSeenAt: row.lastSeenAt.toISOString(),
-    };
   }
 
   /**

@@ -154,7 +154,7 @@ function statusLabel(item: ObjectsImportItem): string {
 
 <template>
   <main>
-    <h1 class="text-2xl font-bold text-text">Объекты: обмен XLSX</h1>
+    <h1 class="text-2xl font-bold text-text">nature.baikal.ru</h1>
 
     <template v-if="isAdmin">
       <p class="mt-2 max-w-2xl text-sm text-muted">

@@ -32,11 +32,6 @@ function makeRouter(): Router {
             component: { template: '<div />' },
           },
           {
-            path: 'objects',
-            name: 'admin-objects',
-            component: { template: '<div />' },
-          },
-          {
             path: 'objects/exchange',
             name: 'admin-objects-exchange',
             component: { template: '<div />' },
@@ -107,12 +102,10 @@ describe('AdminHome', () => {
     expect(links.map((link) => link.attributes('href'))).toEqual([
       '/admin/gear',
       '/admin/activities',
-      '/admin/objects',
       '/admin/objects/exchange',
     ])
     expect(links[0]?.text()).toContain('Типы снаряжения')
     expect(links[1]?.text()).toContain('Модерация иконок')
-    expect(links[2]?.text()).toContain('Новые объекты сайта')
-    expect(links[3]?.text()).toContain('Обмен объектами')
+    expect(links[2]?.text()).toContain('nature.baikal.ru')
   })
 })

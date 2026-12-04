@@ -261,16 +261,10 @@ const router = createRouter({
           component: () => import('@/views/admin/GearTypesAdmin.vue'),
         },
         {
-          // Сообщения сторожа «Природы Байкала»: новые объекты сайта,
-          // которых нет в справочнике (04.12.2026).
-          path: 'objects',
-          name: 'admin-objects',
-          component: () => import('@/views/admin/ObjectSiteNews.vue'),
-        },
-        {
           // Обмен справочником книгой XLSX (04.12.2026): выгрузка, проверка,
-          // загрузка. Отдельный адрес, а не вкладка на соседнем экране:
-          // это другой сценарий — не «что нового», а «правка справочника».
+          // загрузка. Единственный объектовский экран админки: «Новые объекты
+          // сайта» убраны 05.12.2026, новинки и так видны в книге строкой
+          // «создать».
           path: 'objects/exchange',
           name: 'admin-objects-exchange',
           component: () => import('@/views/admin/ObjectExchange.vue'),

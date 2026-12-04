@@ -87,35 +87,6 @@ export async function cancelObjectVisited(id: string): Promise<void> {
 }
 
 /**
- * Сообщение админке о новом объекте сайта (04.12.2026).
- *
- * Пишет строки cron-скрипт `nature-watch.mjs`; админка читает
- * непросмотренные и закрывает их.
- */
-export interface ObjectSiteNewsItem {
-  id: string
-  name: string
-  type: string
-  region: string
-  url: string
-  firstSeenAt: string
-  lastSeenAt: string
-}
-
-/** GET /api/objects/site-news — доступно только админу. */
-export async function listObjectSiteNews(): Promise<{
-  items: ObjectSiteNewsItem[]
-  total: number
-}> {
-  return apiFetch<{ items: ObjectSiteNewsItem[]; total: number }>('/objects/site-news')
-}
-
-/** DELETE /api/objects/site-news — «просмотрено», закрыть все сообщения. */
-export async function acknowledgeObjectSiteNews(): Promise<{ closed: number }> {
-  return apiFetch<{ closed: number }>('/objects/site-news', { method: 'DELETE' })
-}
-
-/**
  * Обмен справочником книгой XLSX (04.12.2026).
  *
  * Заказчик правит объекты в Excel: 4200 строк в вебе редактировать

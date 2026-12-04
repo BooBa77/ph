@@ -27,7 +27,6 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
 import { ObjectRelationsDto } from './dto/object-relations.dto';
-import { ObjectSiteNewsListDto } from './dto/object-site-news.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
 import type {
   ObjectsImportPreview,
@@ -70,31 +69,6 @@ export class ObjectsController {
   @ApiOkResponse({ type: GeoObjectListDto })
   async list(@Query() query: GeoObjectQueryDto): Promise<GeoObjectListDto> {
     return this.objectsService.list(query);
-  }
-
-  /**
-   * Новые объекты сайта — сообщение в админку (04.12.2026).
-   *
-   * Строки пишет cron-скрипт `nature-watch.mjs`; здесь админка их читает
-   * и закрывает. Объявлено до `:id/...`, иначе `site-news` попал бы
-   * в `ParseIntPipe` и превратился в 400.
-   */
-  @Get('site-news')
-  @ApiOperation({ summary: 'Новые объекты «Природы Байкала» для админки' })
-  @ApiOkResponse({ type: ObjectSiteNewsListDto })
-  async siteNews(
-    @CurrentUser() authUser: AuthUser,
-  ): Promise<ObjectSiteNewsListDto> {
-    return this.objectsService.siteNews(authUser.id);
-  }
-
-  @Delete('site-news')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Отметить новые объекты просмотренными' })
-  async acknowledgeSiteNews(
-    @CurrentUser() authUser: AuthUser,
-  ): Promise<{ closed: number }> {
-    return this.objectsService.acknowledgeSiteNews(authUser.id);
   }
 
   /**

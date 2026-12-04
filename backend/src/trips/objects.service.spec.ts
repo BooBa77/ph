@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -469,16 +468,5 @@ describe('ObjectsService: ручная отметка «я здесь был» (
       '1',
       'user-1',
     ]);
-  });
-});
-
-describe('ObjectsService: сообщения о новых объектах сайта (04.12.2026)', () => {
-  it('не админу список не отдаётся', async () => {
-    await expect(service.siteNews('user-1')).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
-    await expect(service.acknowledgeSiteNews('user-1')).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
   });
 });
