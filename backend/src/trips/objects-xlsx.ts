@@ -134,6 +134,10 @@ type ColumnKey = (typeof COLUMNS)[number]['key'];
 const HEADER_FIELDS: Record<string, ColumnKey> = {
   id: 'id',
   название: 'name',
+  // «Сборная» книга (`nature-import-book.mjs`) называет колонку явно:
+  // рядом стоит «Название на nature.baikal.ru», и без уточнения их легко
+  // перепутать. Обе колонки читаются как одно поле «имя в базе».
+  'название в бд': 'name',
   name: 'name',
   тип: 'type',
   type: 'type',
@@ -151,7 +155,8 @@ const HEADER_FIELDS: Record<string, ColumnKey> = {
   action: 'action',
   примечание: 'comment',
   comment: 'comment',
-  // `Родитель` без «(ID)» — справочная колонка, её не читаем.
+  // «Название на nature.baikal.ru» и «Родитель» без ID — справочные
+  // колонки, их не читаем.
 };
 
 /**
@@ -508,6 +513,12 @@ export function planObjectsImport(
   const existingKeys = new Set(
     [...existing.values()].map((object) => objectKey(object)),
   );
+  /** Ссылки уже существующих объектов — главный признак дубля при создании. */
+  const existingUrls = new Set(
+    [...existing.values()]
+      .map((object) => (object.url ?? '').toLowerCase())
+      .filter((url) => url !== ''),
+  );
   const seenIds = new Map<string, number>();
   const seenCreates = new Map<string, number>();
 
@@ -582,8 +593,16 @@ export function planObjectsImport(
     }
 
     if (action === 'create' && errors.length === 0) {
-      const key = rowKey(row);
-      if (existingKeys.has(key)) {
+      // Имена в справочнике повторяются намеренно («семь рек Осиновка» —
+      // норма), поэтому дубль ищем по ссылке: две строки с одной страницей
+      // сайта — это точно один объект. Без ссылки сравниваем имя+тип+
+      // родителя, иначе создать такой объект можно было бы только руками.
+      const urlKey = (row.url ?? '').toLowerCase();
+      const key = urlKey !== '' ? `url:${urlKey}` : rowKey(row);
+
+      if (urlKey !== '' && existingUrls.has(urlKey)) {
+        errors.push('Объект с такой ссылкой уже есть в справочнике — это обновление');
+      } else if (urlKey === '' && existingKeys.has(rowKey(row))) {
         errors.push('Такой объект (имя, тип и родитель) уже есть — это обновление, а не создание');
       } else if (seenCreates.has(key)) {
         errors.push(`Такой же новый объект уже есть в строке ${seenCreates.get(key)}`);

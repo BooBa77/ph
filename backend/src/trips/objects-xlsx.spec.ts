@@ -156,22 +156,39 @@ describe('objects-xlsx: план импорта', () => {
     expect(same.items[0].status).toBe('unchanged');
   });
 
-  it('создаёт строку без ID и ловит дубль по имени, типу и родителю', () => {
+  it('создаёт строку без ID и ловит дубль по ссылке', () => {
     const created = planObjectsImport(
-      [row({ id: null, action: 'create', name: 'Новая вершина' })],
+      [
+        row({
+          id: null,
+          action: 'create',
+          name: 'Новая вершина',
+          url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=new-peak',
+        }),
+      ],
       existingMap(EXISTING),
       new Set(['9', '10']),
     );
     expect(created.totals.create).toBe(1);
     expect(created.items[0].targetId).toBeNull();
 
-    const duplicate = planObjectsImport(
-      [row({ id: null, action: 'create', name: 'Коротой' })],
+    const sameUrl = planObjectsImport(
+      [row({ id: null, action: 'create', name: 'Другое имя' })],
       existingMap(EXISTING),
       new Set(['9', '10']),
     );
-    expect(duplicate.totals.error).toBe(1);
-    expect(duplicate.items[0].errors.join(' ')).toContain('уже есть');
+    expect(sameUrl.totals.error).toBe(1);
+    expect(sameUrl.items[0].errors.join(' ')).toContain('такой ссылкой');
+
+    // Одинаковые имена — норма («семь рек Осиновка»); другая страница сайта
+    // при том же имени и типе — это другой объект, создавать можно.
+    const sameNameOtherUrl = planObjectsImport(
+      [row({ id: null, action: 'create', url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy-2' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+    expect(sameNameOtherUrl.totals.create).toBe(1);
+    expect(sameNameOtherUrl.totals.error).toBe(0);
   });
 
   it('не принимает координаты без источника и источник без координат', () => {
