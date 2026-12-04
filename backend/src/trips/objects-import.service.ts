@@ -17,6 +17,11 @@ import { DataSource } from 'typeorm';
 import { isAdminUser } from '../calendar/admin';
 import { GeoObject } from './entities/geo-object.entity';
 import {
+  buildSiteBookRows,
+  buildSiteBookWorkbook,
+  readSiteSnapshot,
+} from './objects-book';
+import {
   buildObjectsWorkbook,
   OBJECTS_SHEET,
   parseObjectsWorkbook,
@@ -48,22 +53,32 @@ export class ObjectsImportService {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * Книга всего справочника.
+   * Книга обмена.
    *
-   * 4213 строки — это меньше мегабайта, поэтому отдаём одним буфером:
-   * потоковое чтение из базы здесь только усложнило бы код.
+   * Если есть снимок сайта (`site-objects.json`) — отдаём **сводную**:
+   * строки базы и сайта рядом, с готовым действием «создать»/«пропустить»
+   * и колонками «Название в БД» / «Название на nature.baikal.ru».
+   * Снимка нет — прежняя книга только из базы: админка не падает.
    */
   async exportFile(
     userId: string,
   ): Promise<{ buffer: Buffer; filename: string }> {
     this.assertAdmin(userId);
 
-    const objects = await this.dataSource
-      .getRepository(GeoObject)
-      .createQueryBuilder('object')
-      .leftJoinAndSelect('object.parent', 'parent')
-      .orderBy('object.name', 'ASC')
-      .getMany();
+    const repository = this.dataSource.getRepository(GeoObject);
+    const [objects, regions] = await Promise.all([
+      repository
+        .createQueryBuilder('object')
+        .leftJoinAndSelect('object.parent', 'parent')
+        .orderBy('object.name', 'ASC')
+        .getMany(),
+      repository
+        .createQueryBuilder('object')
+        .select(['object.id', 'object.name'])
+        .where('object.type = :type', { type: 'район' })
+        .orderBy('object.name', 'ASC')
+        .getMany(),
+    ]);
 
     const rows: ObjectsExportRow[] = objects.map((object) => ({
       id: object.id,
@@ -79,8 +94,21 @@ export class ObjectsImportService {
       mapScale: object.mapScale,
     }));
 
-    const buffer = await buildObjectsWorkbook(rows);
     const today = new Date().toISOString().slice(0, 10);
+    const snapshot = readSiteSnapshot();
+
+    if (snapshot) {
+      const bookRows = buildSiteBookRows(
+        rows.filter((row) => row.type !== 'район'),
+        regions.map((region) => ({ id: region.id, name: region.name })),
+        snapshot,
+      );
+      const buffer = await buildSiteBookWorkbook(bookRows, snapshot.collectedAt);
+
+      return { buffer, filename: `objects-import-${today}.xlsx` };
+    }
+
+    const buffer = await buildObjectsWorkbook(rows);
 
     return { buffer, filename: `objects-${today}.xlsx` };
   }

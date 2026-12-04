@@ -6,10 +6,12 @@ import {
   buildObjectsWorkbook,
   parseObjectsWorkbook,
   planObjectsImport,
+  stripStress,
   type ExistingObject,
   type ObjectsExportRow,
   type ParsedObjectsRow,
 } from './objects-xlsx';
+import { buildSiteBookRows, decodeStressEntities } from './objects-book';
 
 /**
  * Обмен справочником книгой XLSX (04.12.2026).
@@ -338,5 +340,126 @@ describe('objects-xlsx: план импорта', () => {
 
     expect(plan.totals.error).toBe(1);
     expect(plan.items[0].errors.join(' ')).toContain('нет в справочнике');
+  });
+});
+
+describe('objects-xlsx: ударение и й/ё', () => {
+  it('снимает только знак ударения, а «й» и «ё» не трогает', () => {
+    expect(stripStress('Хабара́й')).toBe('Хабарай');
+    expect(stripStress('На́ледный')).toBe('Наледный');
+    // Старая ошибка: \p{M} превращал эти имена в «Мраморныи»/«Березовом».
+    expect(stripStress('Мраморный')).toBe('Мраморный');
+    expect(stripStress('Борзой')).toBe('Борзой');
+    expect(stripStress('Берёзовом')).toBe('Берёзовом');
+    // В NFD «й» — это «и» + U+0306; NFC возвращает букву до сравнения.
+    expect(stripStress('и\u0306')).toBe('й');
+  });
+
+  it('разбирает ударение из HTML-сущности', () => {
+    expect(decodeStressEntities('Ина&#769;')).toBe('Ина\u0301');
+    expect(decodeStressEntities('Турка&#x301;')).toBe('Турка\u0301');
+  });
+});
+
+describe('objects-book: сводная книга база + сайт', () => {
+  const SNAPSHOT = {
+    regions: [{ code: 'hamardaban', name: 'Хамар-Дабан' }],
+    objects: [
+      {
+        region: 'hamardaban',
+        section: 'peak',
+        slug: 'mramornyi',
+        name: 'Мраморный',
+        type: 'вершина',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=mramornyi',
+      },
+      {
+        region: 'hamardaban',
+        section: 'river',
+        slug: 'khabarai',
+        name: 'Хабара́й',
+        type: 'река',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=khabarai',
+      },
+      {
+        region: 'hamardaban',
+        section: 'river',
+        slug: 'ina',
+        name: 'Ина́',
+        type: 'река',
+        url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=ina',
+      },
+    ],
+  };
+
+  const DB: ObjectsExportRow[] = [
+    {
+      id: '1',
+      name: 'Хабарай',
+      nameStressed: null,
+      type: 'река',
+      url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=khabarai',
+      parentId: '9',
+      parentName: 'Хамар-Дабан',
+      latitude: null,
+      longitude: null,
+      coordSource: null,
+    },
+    {
+      id: '2',
+      name: 'Ина&#769;',
+      nameStressed: null,
+      type: 'река',
+      url: 'https://nature.baikal.ru/obj.shtml?obj=river&id=ina',
+      parentId: '9',
+      parentName: 'Хамар-Дабан',
+      latitude: null,
+      longitude: null,
+      coordSource: null,
+    },
+    {
+      id: '3',
+      name: 'Коротой',
+      nameStressed: null,
+      type: 'вершина',
+      url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy',
+      parentId: '9',
+      parentName: 'Хамар-Дабан',
+      latitude: 51.976397,
+      longitude: 102.940848,
+      coordSource: 'exact',
+    },
+  ];
+
+  const rows = buildSiteBookRows(DB, [{ id: '9', name: 'Хамар-Дабан' }], SNAPSHOT);
+  const byName = (name: string) => rows.find((row) => row.name === name);
+
+  it('новый объект с «й» сохраняет букву и не считает её ударением', () => {
+    const created = byName('Мраморный');
+
+    expect(created?.action).toBe('создать');
+    expect(created?.nameStressed).toBe('');
+    expect(created?.parentId).toBe('9');
+  });
+
+  it('ставит «обновить» там, где меняется только ударение', () => {
+    const khabarai = byName('Хабарай');
+
+    expect(khabarai?.action).toBe('обновить');
+    expect(khabarai?.nameStressed).toBe('Хабара́й');
+    expect(khabarai?.note).toContain('только ударение');
+  });
+
+  it('чинит имя с HTML-сущностью и переносит ударение в колонку', () => {
+    const ina = byName('Ина');
+
+    expect(ina?.action).toBe('обновить');
+    expect(ina?.nameStressed).toBe('Ина\u0301');
+    expect(ina?.note).toContain('HTML-сущностью');
+  });
+
+  it('объект базы без пары на сайте остаётся «пропустить»', () => {
+    expect(byName('Коротой')?.action).toBe('пропустить');
+    expect(byName('Коротой')?.note).toContain('на сайте не найдено');
   });
 });
