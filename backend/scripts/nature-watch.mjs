@@ -22,6 +22,13 @@
  * и секции походов; «на сайте новая вершина» туда не помещается. Подробности —
  * миграция `ObjectSiteNews`.
  *
+ * **Вторые страницы — не новинки.** У сайта бывает две страницы одного
+ * объекта (`river/dodoandy` и `river/dodoandi`). Одна уже есть в справочнике,
+ * вторая по ссылке выглядит новой; сторож её пропускает, если имя, тип
+ * и район совпадают со страницей, которую справочник знает. Иначе в админке
+ * появлялась бы «новая Ледяная» — тот же дубль, из-за которого книга раньше
+ * показывала две строки на один ID.
+ *
  * ## Запуск
  *
  * ```sh
@@ -86,6 +93,20 @@ function knownKeys(rows) {
   return keys;
 }
 
+/**
+ * Ключ «имя + тип + район»: по нему вторая страница объекта отличается
+ * от нового объекта. Регистр и знак ударения не важны.
+ */
+function nameTypeRegionKey(object) {
+  const name = object.name
+    .normalize('NFC')
+    .replace(/\u0301/g, '')
+    .trim()
+    .toLowerCase();
+
+  return `${name}|${object.type}|${object.region}`;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
 
@@ -112,9 +133,33 @@ async function main() {
     ).rows;
     const known = knownKeys(reference);
 
-    const fresh = snapshot.objects.filter(
-      (object) => !known.has(`${object.section}|${object.slug}`),
+    /**
+     * Вторые страницы того же объекта (04.12.2026).
+     *
+     * У сайта бывает две страницы одного объекта: `river/dodoandy`
+     * и `river/dodoandi`, `river/ledynaya` и `river/ledyanaya`. Одну
+     * справочник уже знает по ссылке, вторая выглядит новой — и сторож
+     * показывал бы её в админке новинкой, повторяя тот же дубль, из-за
+     * которой книга получала две строки на один ID. Поэтому страница,
+     * у которой имя, тип и район совпадают со страницей из справочника,
+     * считается второй страницей, а не новым объектом.
+     */
+    const twins = [];
+    const knownByNameTypeRegion = new Set(
+      snapshot.objects
+        .filter((object) => known.has(`${object.section}|${object.slug}`))
+        .map(nameTypeRegionKey),
     );
+
+    const fresh = [];
+    for (const object of snapshot.objects) {
+      if (known.has(`${object.section}|${object.slug}`)) continue;
+      if (knownByNameTypeRegion.has(nameTypeRegionKey(object))) {
+        twins.push(object);
+        continue;
+      }
+      fresh.push(object);
+    }
 
     let inserted = 0;
 
@@ -178,6 +223,7 @@ async function main() {
     console.log(
       `  нет в справочнике: ${fresh.length} (впервые записано: ${inserted})`,
     );
+    console.log(`  вторых страниц (не новинки): ${twins.length}`);
     console.log(`  закрыто как заведённые: ${resolved.length}`);
     console.log(
       `  ждёт просмотра в админке: ${left}${args.dryRun ? ' (dry-run)' : ''}`,
