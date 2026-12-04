@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildObjectsWorkbook,
+  isStressedVariant,
   parseObjectsWorkbook,
   planObjectsImport,
   stripStress,
@@ -318,6 +319,20 @@ describe('objects-xlsx: план импорта', () => {
     expect(wrong.items[0].errors.join(' ')).toContain('кроме знаков ударения');
   });
 
+  it('принимает ударение на части имени при обновлении', () => {
+    const plan = planObjectsImport(
+      [row({ name: 'губа Турка', nameStressed: 'Турка́' })],
+      existingMap({ ...EXISTING, name: 'губа Турка' }),
+      new Set(['9', '10']),
+    );
+
+    expect(plan.totals.error).toBe(0);
+    expect(plan.totals.update).toBe(1);
+    expect(plan.items[0].changes).toEqual([
+      { field: 'Название с ударением', from: null, to: 'Турка́' },
+    ]);
+  });
+
   it('пишет масштаб карты отдельным изменением', () => {
     const plan = planObjectsImport(
       [row({ mapScale: 13 })],
@@ -358,6 +373,20 @@ describe('objects-xlsx: ударение и й/ё', () => {
   it('разбирает ударение из HTML-сущности', () => {
     expect(decodeStressEntities('Ина&#769;')).toBe('Ина\u0301');
     expect(decodeStressEntities('Турка&#x301;')).toBe('Турка\u0301');
+  });
+
+  it('принимает ударение на части имени, но не на обрубке слова', () => {
+    // «губа Турка (Турка́)» — так и задумано: ударение относится к слову.
+    expect(isStressedVariant('Турка\u0301', 'губа Турка')).toBe(true);
+    expect(isStressedVariant('Турка\u0301', 'Турка')).toBe(true);
+    expect(isStressedVariant('Хабара\u0301й', 'Хабарай')).toBe(true);
+    expect(isStressedVariant('Додо-Анди', 'Додо-Анди')).toBe(true);
+
+    // Обрубок слова и опечатка не проходят, регистр тоже важен.
+    expect(isStressedVariant('Турк', 'губа Турка')).toBe(false);
+    expect(isStressedVariant('абара\u0301й', 'Хабарай')).toBe(false);
+    expect(isStressedVariant('турка\u0301', 'губа Турка')).toBe(false);
+    expect(isStressedVariant('\u0301', 'Хабарай')).toBe(false);
   });
 });
 
