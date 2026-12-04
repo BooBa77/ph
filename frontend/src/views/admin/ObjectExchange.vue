@@ -158,8 +158,32 @@ function statusLabel(item: ObjectsImportItem): string {
       <p class="mt-2 max-w-2xl text-sm text-muted">
         Справочник правится книгой: скачайте её, измените нужные строки в Excel и загрузите
         обратно. Сначала «Проверить» — сервер покажет, что создастся и что изменится;
-        до «Применить» база не меняется.
+        до «Применить» база не меняется. Полные правила заполнения — на листе
+        «Справка» в скачанной книге, короткая версия — ниже.
       </p>
+
+      <details class="mt-3 max-w-3xl rounded-xl border border-border bg-surface p-3 text-sm text-muted">
+        <summary class="cursor-pointer text-text">Как заполнять таблицу</summary>
+        <ul class="mt-2 list-disc space-y-1 pl-5">
+          <li><b class="text-text">ID</b> — id объекта в базе. Пустой ID означает новый объект.</li>
+          <li><b class="text-text">Название</b> и <b class="text-text">Тип</b> обязательны: до 200 и до 50 символов.</li>
+          <li>
+            <b class="text-text">Родитель (ID)</b> — только id, пусто — без родителя. Список родителей:
+            на листе «Объекты» отфильтруйте колонку «Тип» по «район» и возьмите нужный ID.
+          </li>
+          <li>
+            <b class="text-text">Широта</b> и <b class="text-text">Долгота</b> — WGS 84, заполняются только
+            вместе; запятая как разделитель допустима. <b class="text-text">Источник</b> — <code>exact</code>
+            (точная точка сайта) или <code>scheme</code> (по схеме района), без него пара не принимается.
+          </li>
+          <li>
+            <b class="text-text">Действие</b> — «обновить», «создать» или «пропустить»; «пропустить» —
+            строку не трогать, даже если в ней что-то изменено.
+          </li>
+          <li>Пустая ячейка у существующего объекта означает «очистить поле» — это видно в проверке.</li>
+          <li>Импорт ничего не удаляет; <b class="text-text">Примечание</b> в базу не попадает.</li>
+        </ul>
+      </details>
 
       <div class="mt-4 flex flex-wrap items-center gap-3">
         <button
