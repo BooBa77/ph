@@ -200,6 +200,18 @@ export function buildSiteBookRows(
       if (object.location && !previous.location) {
         previous.location = object.location;
       }
+
+      // Одна и та же страница в разных районах: координата бывает только
+      // в одной записи (у «Жохоя» — в Мунку, у «Байкала» — на Ольхоне).
+      // Пустая запись не должна затирать заполненную, а точная — приближённую.
+      const rank = (site: SiteBookObject): number =>
+        site.coordSource === 'exact' ? 3 : site.latitude !== undefined ? 1 : 0;
+
+      if (rank(object) > rank(previous)) {
+        previous.latitude = object.latitude;
+        previous.longitude = object.longitude;
+        previous.coordSource = object.coordSource;
+      }
     }
   }
 

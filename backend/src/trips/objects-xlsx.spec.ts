@@ -553,6 +553,64 @@ describe('objects-book: сводная книга база + сайт', () => {
     );
   });
 
+  it('берёт координаты из той записи страницы, где они есть', () => {
+    const url = 'https://nature.baikal.ru/obj.shtml?obj=lake&id=zhohoi';
+    const snapshot = {
+      regions: [
+        { code: 'munku', name: 'Мунку-Сардык' },
+        { code: 'bigsayan', name: 'Большой Саян' },
+      ],
+      objects: [
+        {
+          region: 'munku',
+          section: 'lake',
+          slug: 'zhohoi',
+          name: 'озёра на левом притоке реки Жохой',
+          type: 'озеро',
+          url,
+          latitude: 51.769813,
+          longitude: 100.506568,
+          coordSource: 'scheme' as const,
+        },
+        {
+          region: 'bigsayan',
+          section: 'lake',
+          slug: 'zhohoi',
+          name: 'озёра на левом притоке реки Жохой',
+          type: 'озеро',
+          url,
+        },
+      ],
+    };
+    const db: ObjectsExportRow[] = [
+      {
+        id: '1',
+        name: 'озёра на левом притоке реки Жохой',
+        nameStressed: null,
+        type: 'озеро',
+        url,
+        parentId: '9',
+        parentName: 'Мунку-Сардык',
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+      },
+    ];
+
+    const [row] = buildSiteBookRows(
+      db,
+      [
+        { id: '9', name: 'Мунку-Сардык' },
+        { id: '10', name: 'Большой Саян' },
+      ],
+      snapshot,
+    );
+
+    expect(row.coordSource).toBe('scheme');
+    expect(row.latitude).toBeCloseTo(51.769813, 6);
+    expect(row.longitude).toBeCloseTo(100.506568, 6);
+  });
+
   it('не заводит вторую строку на вторую страницу того же объекта', () => {
     const snapshot = {
       regions: [{ code: 'tunki', name: 'Тункинские Гольцы' }],
