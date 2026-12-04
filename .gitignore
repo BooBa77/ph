@@ -42,6 +42,8 @@ backend/scripts/data/nature/site/
 # Снимок сайта — производный файл: собирается из кэша, весит больше мегабайта
 # и меняется при каждом прогоне. Источник — страницы сайта в кэше.
 backend/scripts/data/nature/site-objects.json
+# Страницы, которых нет в списках районов, но они есть по ссылкам справочника.
+backend/scripts/data/nature/site-objects-orphans.json
 
 # Editor
 # Именно **/.vscode/*, а не .vscode/: шаблон с «/» на конце исключает

@@ -18,12 +18,14 @@
  * Результат — `.tmp-verify/nature-compare.json`. В git он не идёт: это
  * выгрузка чужих данных для проверки глазами, а не часть проекта.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import pg from 'pg';
 
 const SNAPSHOT = 'scripts/data/nature/site-objects.json';
+/** Страницы, которых нет в списках районов, но они есть в справочнике. */
+const ORPHANS = 'scripts/data/nature/site-objects-orphans.json';
 const OUTPUT = '.tmp-verify/nature-compare.json';
 
 /** Типы, для которых заказчик просил координаты и карту. */
@@ -58,6 +60,10 @@ async function main() {
   }
 
   const snapshot = JSON.parse(readFileSync(SNAPSHOT, 'utf8'));
+  const orphanSnapshot = existsSync(ORPHANS)
+    ? JSON.parse(readFileSync(ORPHANS, 'utf8'))
+    : { objects: [] };
+  const siteObjects = [...snapshot.objects, ...orphanSnapshot.objects];
   const regionName = new Map(
     snapshot.regions.map((region) => [region.code, region.name]),
   );
@@ -105,7 +111,7 @@ async function main() {
   /** Что есть на сайте: ключ → строки снимка (дубли по районам бывают). */
   const siteByKey = new Map();
 
-  for (const object of snapshot.objects) {
+  for (const object of siteObjects) {
     const key = `${object.section}|${object.slug}`;
     const list = siteByKey.get(key) ?? [];
     list.push(object);
@@ -115,7 +121,7 @@ async function main() {
   const rows = [];
 
   /** Объекты сайта: совпавшие и «только на сайте». */
-  for (const object of snapshot.objects) {
+  for (const object of siteObjects) {
     const key = `${object.section}|${object.slug}`;
     const matches = databaseByKey.get(key) ?? [];
     const matched = matches[0] ?? null;
@@ -125,6 +131,7 @@ async function main() {
     else if (matched.name !== object.name) {
       notes.push(`у нас имя «${matched.name}»`);
     }
+    if (object.orphan) notes.push('страница вне списка района');
 
     const dbLat =
       matched?.latitude !== null && matched?.latitude !== undefined
@@ -207,7 +214,8 @@ async function main() {
   }
 
   const totals = {
-    site: snapshot.objects.length,
+    site: siteObjects.length,
+    orphans: orphanSnapshot.objects.length,
     database: database.length,
     matched: rows.filter((row) => row.status === 'совпадает').length,
     onlySite: rows.filter((row) => row.status === 'только на сайте').length,
@@ -231,6 +239,7 @@ async function main() {
       {
         generatedAt: new Date().toISOString(),
         siteCollectedAt: snapshot.collectedAt,
+        orphansCollectedAt: orphanSnapshot.collectedAt ?? null,
         totals,
         rows,
       },
@@ -241,7 +250,8 @@ async function main() {
   );
 
   console.log('Сверка сайта и справочника:');
-  console.log(`  на сайте: ${totals.site}`);
+  console.log(`  на сайте: ${totals.site} (в списках районов и по прямым ссылкам)`);
+  console.log(`  из них вне списков районов: ${totals.orphans}`);
   console.log(`  в справочнике: ${totals.database}`);
   console.log(`  совпадает: ${totals.matched}`);
   console.log(`  только на сайте: ${totals.onlySite}`);

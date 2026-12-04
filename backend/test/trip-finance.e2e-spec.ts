@@ -210,6 +210,19 @@ describe('Бухгалтерия похода (e2e)', () => {
 
     dataSource = moduleFixture.get(DataSource);
 
+    // Хвосты прерванных прогонов: afterAll удаляет свой объект, но если
+    // прогон упал до него, «Бухгалтерия e2e» и походы на ней оставались
+    // в dev-базе (замечание заказчика 04.12.2026). Чистим до создания нового.
+    await dataSource.query(
+      `DELETE FROM trips
+        WHERE goal_object_id IN (
+          SELECT id FROM objects WHERE name = 'Бухгалтерия e2e'
+        )`,
+    );
+    await dataSource.query(
+      `DELETE FROM objects WHERE name = 'Бухгалтерия e2e'`,
+    );
+
     goalObjectId = (
       await dataSource.query(
         `INSERT INTO objects (name, type) VALUES ('Бухгалтерия e2e', 'вершина') RETURNING id`,

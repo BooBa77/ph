@@ -88,6 +88,18 @@ describe('пересчёт x,y → широта/долгота', () => {
     expect(constants.mas).toBeCloseTo(44.7227, 3);
   });
 
+  it('читает константы в экспоненциальной записи (bratsk, baikalolenskii)', () => {
+    const html =
+      'var x0=100.723, y0=56.648, mas=23.5793444942231, ' +
+      'masY=0.000377649154051647, masX=0.0162866449511401, ang=0.014, ' +
+      'm2=1.5e-05, m3=-1e-05, m4=-0.012, m5=0.000231;';
+    const constants = parseMapConstants(html);
+
+    expect(constants).not.toBeNull();
+    expect(constants?.m2).toBeCloseTo(1.5e-5);
+    expect(constants?.m3).toBeCloseTo(-1e-5);
+  });
+
   it('ставит вершину в ~100 м от точной GPS-точки', () => {
     const constants = parseMapConstants(readFixture('mapg.html'));
     const point = projectToLatLng(304, 1384, constants);

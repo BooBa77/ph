@@ -161,14 +161,21 @@ export function parseMapData(text) {
  * учитываем.
  */
 export function parseMapConstants(html) {
+  // Числа бывают в экспоненциальной записи: у `bratsk` и
+  // `baikalolenskii` `m2=1.5e-05`, `m3=1e-05`. Без `eE` константы
+  // не разбирались, и объекты этих районов оставались без координат.
   const match = html.match(
-    /var\s+x0=([-\d.]+),\s*y0=([-\d.]+),\s*mas=([-\d.]+),\s*masY=([-\d.]+),\s*masX=([-\d.]+),\s*ang=([-\d.]+),\s*m2=([-\d.]+),\s*m3=([-\d.]+),\s*m4=([-\d.]+),\s*m5=([-\d.]+)/,
+    /var\s+x0=([-+\d.eE]+),\s*y0=([-+\d.eE]+),\s*mas=([-+\d.eE]+),\s*masY=([-+\d.eE]+),\s*masX=([-+\d.eE]+),\s*ang=([-+\d.eE]+),\s*m2=([-+\d.eE]+),\s*m3=([-+\d.eE]+),\s*m4=([-+\d.eE]+),\s*m5=([-+\d.eE]+)/,
   );
   if (!match) return null;
 
   const [x0, y0, mas, masY, masX, ang, m2, m3, m4, m5] = match
     .slice(1)
     .map(Number);
+
+  if (![x0, y0, mas, masY, masX, ang, m2, m3, m4, m5].every(Number.isFinite)) {
+    return null;
+  }
 
   return { x0, y0, mas, masY, masX, ang, m2, m3, m4, m5 };
 }

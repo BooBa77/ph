@@ -342,6 +342,37 @@ async function fetchCached({ dir, relativePath, url, delay, refresh, offline }) 
 // ─────────────────────────── сбор ───────────────────────────
 
 /**
+ * Точные координаты из прошлого снимка.
+ *
+ * Снимок пересобирается с нуля, а схема района может «починиться» (например,
+ * константы `bratsk`/`baikalolenskii` перестали быть нечитаемыми). Тогда
+ * объект, у которого уже была точная точка, получил бы приближение и потерял
+ * `exact`. Точное не понижается: переносим его по ссылке объекта.
+ */
+function loadPreviousExact() {
+  if (!existsSync(OUTPUT)) return new Map();
+
+  try {
+    const previous = JSON.parse(readFileSync(OUTPUT, 'utf8'));
+    const exact = new Map();
+
+    for (const object of previous.objects ?? []) {
+      if (
+        object.coordSource === 'exact' &&
+        object.url &&
+        object.latitude !== undefined
+      ) {
+        exact.set(object.url, object);
+      }
+    }
+
+    return exact;
+  } catch {
+    return new Map();
+  }
+}
+
+/**
  * Точные координаты со страниц объектов.
  *
  * `mode = 'missing'` — только объекты без координат (на 03.12.2026 их 339):
@@ -482,6 +513,7 @@ export async function collectSite({
   exact = false,
 } = {}) {
   const options = { delay, refresh, offline };
+  const previousExact = refresh ? new Map() : loadPreviousExact();
 
   const regionsHtml = await fetchCached({
     dir: CACHE_DIR,
@@ -556,10 +588,22 @@ export async function collectSite({
     pointSections.has(object.section),
   );
 
+  for (const object of pointObjects) {
+    const previous = previousExact.get(object.url);
+    if (!previous) continue;
+
+    object.latitude = Number(previous.latitude);
+    object.longitude = Number(previous.longitude);
+    object.coordSource = 'exact';
+    object.coordNote = previous.coordNote ?? 'll';
+  }
+
   /** Схема и константы района: один запрос на район, а не на объект. */
   const schemes = new Map();
 
   for (const object of pointObjects) {
+    if (object.coordSource === 'exact') continue;
+
     let scheme = schemes.get(object.region);
 
     if (scheme === undefined) {
