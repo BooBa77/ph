@@ -25,7 +25,15 @@ import {
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
-import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
+import {
+  GeoObjectDto,
+  GeoObjectListDto,
+  GeoObjectQueryDto,
+} from './dto/geo-object.dto';
+import {
+  CreateObjectByResearcherDto,
+  RefineObjectCoordinatesDto,
+} from './dto/object-submission.dto';
 import { ObjectRelationsDto } from './dto/object-relations.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
 import type {
@@ -33,6 +41,7 @@ import type {
   ObjectsImportReport,
 } from './objects-import.service';
 import { ObjectsImportService } from './objects-import.service';
+import { ObjectSubmissionsService } from './object-submissions.service';
 import { ObjectsService } from './objects.service';
 
 /**
@@ -45,15 +54,17 @@ const IMPORT_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
 /**
  * Справочник географических объектов.
  *
- * Пользователь его только читает: создаёт и правит объекты админ — книгами
- * XLSX через этот же контроллер (`export.xlsx` и `import/*`, 04.12.2026)
- * или скриптами. Нужен фронтенду, чтобы выбирать цель похода — без него
- * форма создания похода не может предложить ничего, кроме вписанного
- * руками id.
+ * Пользователь его читает. С 05.12.2026 два узких действия открыты группам:
+ * картограф уточняет координаты ссылкой nakarte.me (`POST :id/coordinates`),
+ * исследователь добавляет объект (`POST /objects`). Остальное — админ:
+ * книга XLSX (`export.xlsx` и `import/*`) или скрипты. Нужен фронтенду,
+ * чтобы выбирать цель похода — без него форма создания похода не может
+ * предложить ничего, кроме вписанного руками id.
  *
  * Роут защищён глобальным `JwtAuthGuard`, как и всё остальное: справочник
  * не тайна, но и не то, что нужно отдавать анонимам. Обмен книгами
- * дополнительно проверяет `isAdminUser` — как и прочие админские ручки.
+ * дополнительно проверяет `isAdminUser`, а действия групп — членство
+ * в `user_group_members` (как и прочие права, на бэкенде, а не в меню).
  */
 @ApiTags('objects')
 @Controller('objects')
@@ -61,6 +72,7 @@ export class ObjectsController {
   constructor(
     private readonly objectsService: ObjectsService,
     private readonly objectsImportService: ObjectsImportService,
+    private readonly submissions: ObjectSubmissionsService,
   ) {}
 
   /** Поиск объектов по подстроке имени. Без `search` — первые по алфавиту. */
@@ -69,6 +81,43 @@ export class ObjectsController {
   @ApiOkResponse({ type: GeoObjectListDto })
   async list(@Query() query: GeoObjectQueryDto): Promise<GeoObjectListDto> {
     return this.objectsService.list(query);
+  }
+
+  /**
+   * Добавить объект исследователем (05.12.2026).
+   *
+   * Заказчик: Борис указывает тип, район и ссылку nakarte.me с одной точкой,
+   * и объект появляется в справочнике. Имя — из поля или из подписи точки.
+   * Право проверяет сервис по группе `researchers`; событие пишется в
+   * `project_history` той же транзакцией.
+   */
+  @Post()
+  @ApiOperation({ summary: 'Добавить объект по ссылке nakarte.me' })
+  @ApiOkResponse({ type: GeoObjectDto })
+  async createByResearcher(
+    @CurrentUser() authUser: AuthUser,
+    @Body() dto: CreateObjectByResearcherDto,
+  ): Promise<GeoObjectDto> {
+    return this.submissions.createObject(authUser.id, dto);
+  }
+
+  /**
+   * Уточнить координаты картографом (05.12.2026).
+   *
+   * Поле появляется под картой только у группы `cartographers`; сервер
+   * проверяет то же членство. Меняются только координаты, источник и
+   * масштаб — имя, тип и родитель остаются как были.
+   */
+  @Post(':id/coordinates')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Уточнить координаты объекта ссылкой nakarte.me' })
+  @ApiOkResponse({ type: GeoObjectDto })
+  async refineCoordinates(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RefineObjectCoordinatesDto,
+  ): Promise<GeoObjectDto> {
+    return this.submissions.refineCoordinates(authUser.id, String(id), dto);
   }
 
   /**

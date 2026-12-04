@@ -124,13 +124,32 @@ export class UserResponseDto {
   isAdmin: boolean;
 
   /**
+   * Группы пользователя (05.12.2026): `cartographers`, `researchers`.
+   *
+   * Как и `isAdmin`, это **подсказка для интерфейса, а не право**: ручки
+   * объектов проверяют членство в базе и отвечают 403. Здесь список нужен,
+   * чтобы экран «Объекты» показал поле уточнения координат картографу и
+   * кнопку «Добавить объект» исследователю, а остальным — нет.
+   */
+  @ApiProperty({
+    description: 'Коды групп пользователя',
+    example: ['researchers'],
+    type: [String],
+  })
+  groups: string[];
+
+  /**
    * Собрать DTO из entity User.
    *
    * Явный маппинг: перечисляем каждое поле руками.
    * Если в entity появится новое поле, которое нужно фронту —
    * добавляем его здесь. Если не нужно — оно и не попадёт в DTO.
+   *
+   * `groups` передаёт вызывающий: это отдельная таблица, и тянуть её
+   * в каждую загрузку `User` через eager-связь дороже, чем один запрос
+   * на профиль. По умолчанию — пусто (тесты и старые вызовы).
    */
-  static from(user: User): UserResponseDto {
+  static from(user: User, groups: readonly string[] = []): UserResponseDto {
     const dto = new UserResponseDto();
     dto.id = user.id;
     dto.displayName = user.displayName;
@@ -145,6 +164,7 @@ export class UserResponseDto {
       user.sportExperience ?? null,
     );
     dto.isAdmin = isAdminUser(user.id);
+    dto.groups = [...groups];
     return dto;
   }
 }

@@ -5,13 +5,16 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api/errors'
 import {
   cancelObjectVisited,
+  createObject,
   getObjectRelations,
   listObjectChildren,
   listObjectsByIds,
   markObjectVisited,
+  refineObjectCoordinates,
 } from '@/api/objects'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { useAuthStore } from '@/stores/auth'
 import type {
   GeoObject,
   ObjectRelationPerson,
@@ -100,6 +103,57 @@ const showAllPeople = ref(false)
  * порог, названный заказчиком и для детей, и для этих списков.
  */
 const LIST_LIMIT = 10
+
+const auth = useAuthStore()
+
+/**
+ * Группы прав (05.12.2026).
+ *
+ * `isAdmin` тут ни при чём: заказчик выдал два узких действия людям,
+ * а не админке. Группы приходят в профиле (`user.groups`); отсутствие
+ * списка — «ни в одной», поэтому `?? []`.
+ *
+ * Это только видимость кнопок. Сервер проверяет членство сам и отвечает
+ * 403, если поле всё-таки отрисовали (старый кеш профиля, чужой запрос).
+ */
+const userGroups = computed(() => auth.user?.groups ?? [])
+const canRefineCoordinates = computed(() => userGroups.value.includes('cartographers'))
+const canAddObjects = computed(() => userGroups.value.includes('researchers'))
+
+/**
+ * Типы, которые можно завести кнопкой исследователя. Совпадает с
+ * `CREATABLE_OBJECT_TYPES` на бэкенде; «район» сюда не входит — район
+ * выбирается родителем, а не создаётся.
+ */
+const CREATABLE_OBJECT_TYPES = [
+  'вершина',
+  'перевал',
+  'водопад',
+  'скальник',
+  'пещера',
+  'озеро',
+  'река',
+  'мыс',
+  'залив',
+  'порог',
+  'хребет',
+  'остров',
+  'каньон',
+  'источник',
+  'шивера',
+]
+
+/** Форма исследователя: открыта ли и что в ней введено. */
+const addOpen = ref(false)
+const addName = ref('')
+const addType = ref('вершина')
+const addDistrict = ref<GeoObject | null>(null)
+const addNakarteUrl = ref('')
+const addSaving = ref(false)
+const addError = ref<string | null>(null)
+/** Сообщение после успешного добавления — над карточкой. */
+const notice = ref<string | null>(null)
+
 
 /** Группы по типу: порядок задан бэкендом (тип, потом имя). */
 const childGroups = computed(() => {
@@ -266,6 +320,17 @@ const visitError = ref<string | null>(null)
 const cancellingPersonId = ref<string | null>(null)
 
 /**
+ * Уточнение координат картографом (05.12.2026): поле под картой.
+ *
+ * Ссылку разбирает сервер, а не браузер: тот же разбор, что у книги обмена,
+ * и одно место, где проверяется формат. Здесь только ввод и показ ответа.
+ */
+const refineUrl = ref('')
+const refineSaving = ref(false)
+const refineError = ref<string | null>(null)
+const refineSuccess = ref<string | null>(null)
+
+/**
  * Человек в списке бывалых: у похода — дата похода, у ручной отметки — то,
  * что человек помнит. «Был(а)» без рода: пола в ответе нет, а выдумывать
  * его по имени — хуже, чем нейтральная форма.
@@ -325,8 +390,101 @@ const nakarteUrl = computed(() => {
   return `https://nakarte.me/#m=${zoom}/${point.lat}/${point.lng}&nktp=${point.lat}/${point.lng}/${name}&min=1/1/1/1`
 })
 
-async function loadObject(id: string, remember?: string): Promise<void> {
-  isLoading.value = true
+/**
+ * Отправить уточнённую ссылку картографа.
+ *
+ * Ответ — обновлённый объект: подставляем его в карточку целиком, а не
+ * перечитываем список. Так карта сразу переезжает на новую точку, а
+ * «≈ по схеме» исчезает: сервер поставил источник `exact`.
+ */
+async function submitRefine(): Promise<void> {
+  const id = selected.value?.id
+  const url = refineUrl.value.trim()
+  if (id === undefined || url === '' || refineSaving.value) return
+
+  refineSaving.value = true
+  refineError.value = null
+  refineSuccess.value = null
+
+  try {
+    selected.value = await refineObjectCoordinates(id, url)
+    refineUrl.value = ''
+    refineSuccess.value = 'Координаты обновлены'
+  } catch (problem) {
+    refineError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось обновить координаты'
+  } finally {
+    refineSaving.value = false
+  }
+}
+
+/** Открыть/закрыть форму исследователя. Закрытие чистит ввод. */
+function toggleAddForm(): void {
+  addOpen.value = !addOpen.value
+  addError.value = null
+
+  if (!addOpen.value) {
+    addName.value = ''
+    addDistrict.value = null
+    addNakarteUrl.value = ''
+  }
+}
+
+/**
+ * Район нового объекта. Родителем может быть только район: у хребта или
+ * вершины своя иерархия, и «объект внутри вершины» сломал бы справочник.
+ */
+function chooseDistrict(object: GeoObject): void {
+  if (object.type !== 'район') {
+    addError.value = 'Районом может быть только объект типа «район»'
+    return
+  }
+
+  addDistrict.value = object
+  addError.value = null
+}
+
+/** Добавить объект: тип, район и ссылка nakarte.me с одной точкой. */
+async function submitCreate(): Promise<void> {
+  const district = addDistrict.value
+  const url = addNakarteUrl.value.trim()
+
+  if (district === null) {
+    addError.value = 'Выберите район'
+    return
+  }
+  if (url === '') {
+    addError.value = 'Вставьте ссылку nakarte.me с одной точкой'
+    return
+  }
+  if (addSaving.value) return
+
+  addSaving.value = true
+  addError.value = null
+
+  try {
+    const created = await createObject({
+      name: addName.value.trim() || undefined,
+      type: addType.value,
+      parentId: district.id,
+      nakarteUrl: url,
+    })
+
+    addOpen.value = false
+    addName.value = ''
+    addDistrict.value = null
+    addNakarteUrl.value = ''
+    choose(created)
+    notice.value = `Объект «${created.name}» добавлен в справочник и в историю проекта`
+  } catch (problem) {
+    addError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось добавить объект'
+  } finally {
+    addSaving.value = false
+  }
+}
+
+async function loadObject(id: string, remember?: string): Promise<void> {  isLoading.value = true
   error.value = null
 
   try {
@@ -385,6 +543,10 @@ function choose(object: GeoObject): void {
   trail.value = []
   selected.value = object
   error.value = null
+  notice.value = null
+  refineUrl.value = ''
+  refineError.value = null
+  refineSuccess.value = null
   void router.replace({ query: { ...route.query, object: object.id } })
 }
 
@@ -480,6 +642,10 @@ async function loadRelations(id: string): Promise<void> {
 watch(
   () => selected.value?.id,
   (id) => {
+    refineUrl.value = ''
+    refineError.value = null
+    refineSuccess.value = null
+
     if (id === undefined) {
       children.value = []
       childrenLoaded.value = false
@@ -688,6 +854,7 @@ function clearSelection(): void {
   trail.value = []
   selected.value = null
   error.value = null
+  notice.value = null
   void router.replace({ query: {} })
 }
 </script>
@@ -707,7 +874,137 @@ function clearSelection(): void {
         placeholder="Например, Мунку-Сардык"
         @select="choose"
       />
+
+      <!--
+        «Добавить объект» — только исследователю (05.12.2026). Кнопка
+        открывает форму ниже, а не уводит на отдельный экран: человек
+        не теряет место, где искал.
+      -->
+      <button
+        v-if="canAddObjects"
+        type="button"
+        class="mt-3 cursor-pointer rounded-lg border border-primary px-3 py-1.5 text-sm font-medium text-primary transition-colors hover:bg-primary/5"
+        data-test="object-add-start"
+        @click="toggleAddForm"
+      >
+        {{ addOpen ? 'Отменить добавление' : 'Добавить объект' }}
+      </button>
     </div>
+
+    <section
+      v-if="addOpen"
+      class="mb-4 max-w-2xl rounded-2xl border border-border bg-surface p-4"
+      data-test="object-add-form"
+    >
+      <h3 class="text-lg font-semibold text-text">Добавить объект</h3>
+      <p class="mt-1 text-sm text-muted">
+        Тип и район выбираете вы, координаты берутся из ссылки nakarte.me
+        с одной точкой.
+      </p>
+
+      <div class="mt-3 space-y-3">
+        <label class="block text-sm text-muted">
+          Название
+          <input
+            v-model="addName"
+            type="text"
+            maxlength="200"
+            placeholder="Можно не заполнять — возьмётся подпись точки"
+            class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+            data-test="object-add-name"
+          />
+        </label>
+
+        <label class="block text-sm text-muted">
+          Тип
+          <select
+            v-model="addType"
+            class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text"
+            data-test="object-add-type"
+          >
+            <option v-for="type in CREATABLE_OBJECT_TYPES" :key="type" :value="type">
+              {{ type }}
+            </option>
+          </select>
+        </label>
+
+        <div class="text-sm text-muted">
+          <p>Район</p>
+
+          <div
+            v-if="addDistrict"
+            class="mt-1 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg px-3 py-2"
+            data-test="object-add-district"
+          >
+            <span class="text-text">{{ addDistrict.name }}</span>
+            <span class="text-xs text-muted">· {{ addDistrict.type }}</span>
+            <button
+              type="button"
+              class="ml-auto cursor-pointer text-xs text-muted underline decoration-border underline-offset-2 hover:text-text"
+              @click="addDistrict = null"
+            >
+              Сменить
+            </button>
+          </div>
+
+          <div v-else class="mt-1">
+            <GeoObjectPicker
+              placeholder="Начни вводить название района"
+              @select="chooseDistrict"
+            />
+          </div>
+        </div>
+
+        <label class="block text-sm text-muted">
+          Ссылка nakarte.me с одной точкой
+          <input
+            v-model="addNakarteUrl"
+            type="url"
+            maxlength="2000"
+            placeholder="https://nakarte.me/#m=14/…&nktp=…"
+            class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+            data-test="object-add-url"
+          />
+        </label>
+
+        <p class="text-xs text-muted">
+          Если в ссылке несколько точек, оставьте одну. Подпись точки
+          (параметр nktp) станет названием, если поле выше пустое.
+        </p>
+
+        <div class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            :disabled="addSaving"
+            data-test="object-add-submit"
+            @click="submitCreate"
+          >
+            {{ addSaving ? 'Создаём…' : 'Создать объект' }}
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+            :disabled="addSaving"
+            @click="toggleAddForm"
+          >
+            Отмена
+          </button>
+        </div>
+
+        <p v-if="addError" class="text-sm text-red-600" data-test="object-add-error">
+          {{ addError }}
+        </p>
+      </div>
+    </section>
+
+    <p
+      v-if="notice"
+      class="mb-4 max-w-2xl rounded-xl border border-primary/40 bg-primary/5 px-3 py-2 text-sm text-text"
+      data-test="object-notice"
+    >
+      {{ notice }}
+    </p>
 
     <p v-if="isLoading" class="text-sm text-muted" data-test="object-loading">Загружаем…</p>
 
@@ -857,6 +1154,57 @@ function clearSelection(): void {
           <p v-else class="mt-1 text-sm text-muted" data-test="object-no-coordinates">
             Сайт координат для этого объекта не публикует.
           </p>
+
+          <!--
+            Уточнение координат — только картографу (05.12.2026). Поле
+            стоит под картой, потому что его смысл — «поставь точку заново
+            и вставь ссылку»; сервер берёт из неё координаты и ставит exact.
+          -->
+          <div
+            v-if="canRefineCoordinates"
+            class="mt-3 border-t border-border pt-3"
+            data-test="object-refine"
+          >
+            <label class="block text-sm text-muted">
+              Уточнить координаты ссылкой nakarte.me
+              <input
+                v-model="refineUrl"
+                type="url"
+                maxlength="2000"
+                placeholder="https://nakarte.me/#m=14/широта/долгота"
+                class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                data-test="object-refine-url"
+              />
+            </label>
+
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                :disabled="refineSaving || refineUrl.trim() === ''"
+                data-test="object-refine-submit"
+                @click="submitRefine"
+              >
+                {{ refineSaving ? 'Отправляем…' : 'Отправить' }}
+              </button>
+
+              <span
+                v-if="refineSuccess"
+                class="text-sm text-green-700"
+                data-test="object-refine-success"
+              >
+                {{ refineSuccess }}
+              </span>
+            </div>
+
+            <p
+              v-if="refineError"
+              class="mt-2 text-sm text-red-600"
+              data-test="object-refine-error"
+            >
+              {{ refineError }}
+            </p>
+          </div>
         </div>
 
         <p v-if="selected.url" class="mt-4">

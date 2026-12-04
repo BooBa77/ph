@@ -8,6 +8,7 @@ import { Conversation } from './entities/conversation.entity';
 import { ConversationMember } from './entities/conversation-member.entity';
 import { GeoObject } from './entities/geo-object.entity';
 import { ObjectVisit } from './entities/object-visit.entity';
+import { ProjectHistoryEntry } from './entities/project-history.entity';
 import { Message } from './entities/message.entity';
 import { MessageAction } from './entities/message-action.entity';
 import { Notification } from './entities/notification.entity';
@@ -73,6 +74,7 @@ import { MessageActionsController } from './message-actions.controller';
 import { MessageActionsService } from './message-actions.service';
 import { ObjectsController } from './objects.controller';
 import { ObjectsImportService } from './objects-import.service';
+import { ObjectSubmissionsService } from './object-submissions.service';
 import { ObjectsService } from './objects.service';
 
 /**
@@ -95,6 +97,7 @@ import { ObjectsService } from './objects.service';
     TypeOrmModule.forFeature([
       GeoObject,
       ObjectVisit,
+      ProjectHistoryEntry,
       Role,
       RoleTabPermission,
       Trip,
@@ -175,6 +178,8 @@ import { ObjectsService } from './objects.service';
     ObjectsService,
     // Обмен справочником книгой XLSX (04.12.2026): выгрузка, превью, запись.
     ObjectsImportService,
+    // Картограф и исследователь (05.12.2026): права по группе и история.
+    ObjectSubmissionsService,
     MessageActionsService,
     ConversationsService,
     // Канал событий переписки: ключ — человек, а не диалог (24.11.2026).

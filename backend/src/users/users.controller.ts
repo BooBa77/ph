@@ -32,6 +32,7 @@ import { VirtualClaimService } from './virtual-claim.service';
 import type { VirtualClaimView } from './virtual-claim.service';
 import { PublicSectionsService } from './public-sections.service';
 import { AvatarService } from './avatar.service';
+import { UserGroupsService } from './user-groups.service';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { UserResponseDto } from './dto/user-response.dto';
@@ -89,6 +90,7 @@ export class UsersController {
     private readonly avatarService: AvatarService,
     private readonly virtualClaims: VirtualClaimService,
     private readonly publicSections: PublicSectionsService,
+    private readonly userGroups: UserGroupsService,
   ) {}
 
   /**
@@ -103,7 +105,10 @@ export class UsersController {
     if (!user) {
       throw new NotFoundException('Пользователь не найден');
     }
-    return UserResponseDto.from(user);
+    return UserResponseDto.from(
+      user,
+      await this.userGroups.codesForUser(user.id),
+    );
   }
 
   /**
@@ -128,7 +133,10 @@ export class UsersController {
     if (!user) {
       throw new NotFoundException('Пользователь не найден');
     }
-    return UserResponseDto.from(user);
+    return UserResponseDto.from(
+      user,
+      await this.userGroups.codesForUser(user.id),
+    );
   }
 
   /**
@@ -286,7 +294,10 @@ export class UsersController {
     @UploadedFile() file: Express.Multer.File,
   ): Promise<UserResponseDto> {
     const user = await this.avatarService.upload(authUser.id, file);
-    return UserResponseDto.from(user);
+    return UserResponseDto.from(
+      user,
+      await this.userGroups.codesForUser(user.id),
+    );
   }
 
   /**
@@ -304,7 +315,10 @@ export class UsersController {
     @CurrentUser() authUser: AuthUser,
   ): Promise<UserResponseDto> {
     const user = await this.avatarService.reset(authUser.id);
-    return UserResponseDto.from(user);
+    return UserResponseDto.from(
+      user,
+      await this.userGroups.codesForUser(user.id),
+    );
   }
 
   // ─────────────────── люди без аккаунта (30.10.2026) ───────────────────

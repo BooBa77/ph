@@ -69,3 +69,17 @@ describe('UserResponseDto: флаг админа', () => {
     });
   });
 });
+
+describe('UserResponseDto: группы', () => {
+  it('без групп — пустой список, а не undefined', () => {
+    const dto = UserResponseDto.from(makeUser());
+
+    expect(dto.groups).toEqual([]);
+  });
+
+  it('переданные группы попадают в ответ как есть', () => {
+    const dto = UserResponseDto.from(makeUser(), ['cartographers', 'researchers']);
+
+    expect(dto.groups).toEqual(['cartographers', 'researchers']);
+  });
+});

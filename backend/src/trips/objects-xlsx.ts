@@ -25,6 +25,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { Workbook, type CellValue } from 'exceljs';
 
+import { parseNakarteLink } from './nakarte-link';
+
 /** Лист с данными. По нему же ищем книгу, если листов несколько. */
 export const OBJECTS_SHEET = 'Объекты';
 
@@ -539,69 +541,10 @@ function parseMapScale(text: string, errors: string[]): number | null {
 }
 
 /**
- * Координаты из ссылки nakarte.me.
- *
- * Формат — `#m=<зум>/<широта>/<долгота>&...` (docs.nakarte.me/hashParams).
- * Фрагмент после `#` на сервер nakarte не уходит, поэтому разбор локальный:
- * сеть не нужна, и в проде это работает так же.
- *
- * `m` — центр карты, а не отдельный маркер. Человек ставит объект в центр
- * и копирует адрес; этого достаточно, чтобы получить точку.
+ * Координаты из ссылки nakarte.me разбирает `nakarte-link.ts`: тот же
+ * разбор нужен ручкам картографа и исследователя. Здесь — только вызов,
+ * чтобы книга и веб понимали ссылки одинаково.
  */
-function parseNakarteLink(
-  text: string | null,
-  errors: string[],
-): { lat: number; lng: number } | null {
-  if (text === null || text.trim() === '') return null;
-
-  const raw = text.trim();
-  const withScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(raw)
-    ? raw
-    : `https://${raw}`;
-
-  let url: URL;
-  try {
-    url = new URL(withScheme);
-  } catch {
-    errors.push(`nakarte.me: «${text}» — не похоже на ссылку`);
-    return null;
-  }
-
-  const host = url.hostname.toLowerCase();
-  if (host !== 'nakarte.me' && !host.endsWith('.nakarte.me')) {
-    errors.push(`nakarte.me: «${text}» — ссылка должна вести на nakarte.me`);
-    return null;
-  }
-
-  const hash = url.hash.replace(/^#/, '');
-  const position = hash
-    .split('&')
-    .find((part) => part.startsWith('m='))
-    ?.slice(2)
-    .split('/');
-
-  if (!position || position.length < 3 || !position[1] || !position[2]) {
-    errors.push(
-      `nakarte.me: в ссылке нет положения «m=зум/широта/долгота» — скопируйте адрес из карты целиком`,
-    );
-    return null;
-  }
-
-  const lat = Number(position[1].replace(',', '.'));
-  const lng = Number(position[2].replace(',', '.'));
-
-  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-    errors.push(`nakarte.me: широта «${position[1]}» вне диапазона -90…90`);
-    return null;
-  }
-  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
-    errors.push(`nakarte.me: долгота «${position[2]}» вне диапазона -180…180`);
-    return null;
-  }
-
-  return { lat, lng };
-}
-
 function parseAction(
   text: string,
   errors: string[],

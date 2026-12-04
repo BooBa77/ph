@@ -30,8 +30,12 @@ const mocks = vi.hoisted(() => ({
   getObjectRelations: vi.fn(),
   markObjectVisited: vi.fn(),
   cancelObjectVisited: vi.fn(),
+  refineObjectCoordinates: vi.fn(),
+  createObject: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
+  /** Группы смотрящего: тесты меняют их перед монтированием. */
+  groups: [] as string[],
 }))
 
 vi.mock('@/api/objects', () => ({
@@ -41,6 +45,17 @@ vi.mock('@/api/objects', () => ({
   getObjectRelations: mocks.getObjectRelations,
   markObjectVisited: mocks.markObjectVisited,
   cancelObjectVisited: mocks.cancelObjectVisited,
+  refineObjectCoordinates: mocks.refineObjectCoordinates,
+  createObject: mocks.createObject,
+}))
+
+/**
+ * Права на экране — подсказка из профиля. В тестах стор подменён простым
+ * объектом: `useAuthStore` без Pinia упал бы, а проверяем мы не хранилище,
+ * а какие поля экран рисует по списку групп.
+ */
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ user: { groups: mocks.groups } }),
 }))
 
 vi.mock('vue-router', () => ({
@@ -173,8 +188,11 @@ describe('ObjectsView', () => {
     mocks.markObjectVisited.mockResolvedValue(undefined)
     mocks.cancelObjectVisited.mockReset()
     mocks.cancelObjectVisited.mockResolvedValue(undefined)
+    mocks.refineObjectCoordinates.mockReset()
+    mocks.createObject.mockReset()
     mocks.replace.mockReset()
     mocks.query = {}
+    mocks.groups = []
   })
 
   it('без выбора показывает «Выбери объект» и поле поиска', () => {
@@ -806,5 +824,111 @@ describe('ObjectsView', () => {
 
     expect(mocks.cancelObjectVisited).toHaveBeenCalledWith('1774')
     expect(mocks.getObjectRelations).toHaveBeenCalledTimes(2)
+  })
+
+  /**
+   * Уточнение координат (05.12.2026): поле — только картографу.
+   *
+   * Проверяем и видимость, и сам запрос: сервер берёт координаты из ссылки,
+   * поэтому фронт не разбирает её сам, а отправляет как есть.
+   */
+  it('картографу показывает поле ссылки и отправляет её на сервер', async () => {
+    mocks.groups = ['cartographers']
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+    mocks.refineObjectCoordinates.mockResolvedValue({
+      ...MUNKU,
+      latitude: 51.51881,
+      longitude: 103.6336,
+      coordSource: 'exact',
+      mapScale: 14,
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-refine"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="object-refine-url"]').setValue(
+      'https://nakarte.me/#m=14/51.51881/103.63360&min=1/1/1/1&l=O',
+    )
+    await wrapper.find('[data-test="object-refine-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.refineObjectCoordinates).toHaveBeenCalledWith(
+      '1774',
+      'https://nakarte.me/#m=14/51.51881/103.63360&min=1/1/1/1&l=O',
+    )
+    expect(wrapper.find('[data-test="object-refine-success"]').text()).toContain(
+      'Координаты обновлены',
+    )
+  })
+
+  it('без группы картографов поля уточнения нет', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-refine"]').exists()).toBe(false)
+  })
+
+  /**
+   * Исследователь (05.12.2026): кнопка и форма. Район выбирается тем же
+   * `GeoObjectPicker`, что и объект; в форме он второй по счёту.
+   */
+  it('исследователь добавляет объект с типом, районом и ссылкой', async () => {
+    mocks.groups = ['researchers']
+    mocks.createObject.mockResolvedValue({
+      ...MUNKU,
+      id: '5001',
+      name: 'Пик Черского',
+      type: 'вершина',
+      parentId: DISTRICT.id,
+      parentName: DISTRICT.name,
+      latitude: 51.51881,
+      longitude: 103.6336,
+      coordSource: 'exact',
+    })
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-add-start"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="object-add-start"]').trigger('click')
+    expect(wrapper.find('[data-test="object-add-form"]').exists()).toBe(true)
+
+    const pickers = wrapper.findAllComponents(GeoObjectPicker)
+    pickers[1]?.vm.$emit('select', DISTRICT)
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-add-url"]').setValue(
+      'https://nakarte.me/#m=14/51.51881/103.63360&nktp=51.51881/103.63360/Пик%20Черского',
+    )
+    await wrapper.find('[data-test="object-add-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.createObject).toHaveBeenCalledWith({
+      name: undefined,
+      type: 'вершина',
+      parentId: DISTRICT.id,
+      nakarteUrl:
+        'https://nakarte.me/#m=14/51.51881/103.63360&nktp=51.51881/103.63360/Пик%20Черского',
+    })
+    expect(wrapper.find('[data-test="object-notice"]').text()).toContain('Пик Черского')
+  })
+
+  it('без группы исследователей кнопки добавления нет', async () => {
+    const wrapper = mount(ObjectsView)
+
+    expect(wrapper.find('[data-test="object-add-start"]').exists()).toBe(false)
   })
 })

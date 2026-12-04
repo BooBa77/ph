@@ -160,3 +160,44 @@ export async function applyObjectsImport(file: File): Promise<ObjectsImportRepor
     body: form,
   })
 }
+
+/**
+ * POST /api/objects/:id/coordinates — картограф уточняет точку
+ * (05.12.2026).
+ *
+ * Ссылка nakarte.me с объектом в центре карты. Сервер берёт из неё
+ * координаты, ставит источник `exact` и масштаб из зума. Право проверяет
+ * бэкенд по группе `cartographers`.
+ */
+export async function refineObjectCoordinates(
+  id: string,
+  nakarteUrl: string,
+): Promise<GeoObject> {
+  return apiFetch<GeoObject>(`/objects/${encodeURIComponent(id)}/coordinates`, {
+    method: 'POST',
+    body: JSON.stringify({ nakarteUrl }),
+  })
+}
+
+/** Что присылает исследователь, добавляя объект (05.12.2026). */
+export interface CreateObjectInput {
+  /** Пусто — имя возьмётся из подписи точки в ссылке. */
+  name?: string
+  type: string
+  parentId: string
+  nakarteUrl: string
+}
+
+/**
+ * POST /api/objects — исследователь добавляет объект (05.12.2026).
+ *
+ * Тип и район выбирает человек, координаты и (если подписана) имя даёт
+ * ссылка nakarte.me с одной точкой. Сервер проверяет группу `researchers`,
+ * пишет объект и событие в историю проекта одной транзакцией.
+ */
+export async function createObject(input: CreateObjectInput): Promise<GeoObject> {
+  return apiFetch<GeoObject>('/objects', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}

@@ -37,6 +37,10 @@ function toStoredUser(user: User): User {
     paymentBank: null,
     sportExperience: null,
     isAdmin: user.isAdmin,
+    // Группы нужны, чтобы в офлайне не пропали кнопки картографа
+    // и исследователя. Это подсказка интерфейса: сами действия всё равно
+    // требуют сети и проверяются на сервере.
+    groups: user.groups ?? [],
   }
 }
 
@@ -75,6 +79,9 @@ export function readOfflineUser(): User | null {
       paymentBank: null,
       sportExperience: null,
       isAdmin: candidate.isAdmin === true,
+      groups: Array.isArray(candidate.groups)
+        ? candidate.groups.filter((group): group is string => typeof group === 'string')
+        : [],
     }
   } catch {
     return null

@@ -7,7 +7,10 @@ import { FamilyLink } from './entities/family-link.entity';
 import { FamilyUnion } from './entities/family-union.entity';
 import { FamilyUnionMember } from './entities/family-union-member.entity';
 import { VirtualAccountClaim } from './entities/virtual-account-claim.entity';
+import { UserGroup } from './entities/user-group.entity';
+import { UserGroupMember } from './entities/user-group-member.entity';
 import { UsersService } from './users.service';
+import { UserGroupsService } from './user-groups.service';
 import { FamilyUnionService } from './family-union.service';
 import { VirtualClaimService } from './virtual-claim.service';
 import { PublicSectionsService } from './public-sections.service';
@@ -35,6 +38,8 @@ import { StorageModule } from '../storage/storage.module';
       FamilyUnion,
       FamilyUnionMember,
       VirtualAccountClaim,
+      UserGroup,
+      UserGroupMember,
     ]),
     StorageModule,
   ],
@@ -50,7 +55,8 @@ import { StorageModule } from '../storage/storage.module';
     // Публичные разделы чужого профиля (02.12.2026): походы, общие походы
     // и одногруппники. Считает по таблицам походов, своего хранения нет.
     PublicSectionsService,
+    UserGroupsService,
   ],
-  exports: [UsersService, VirtualClaimService],
+  exports: [UsersService, VirtualClaimService, UserGroupsService],
 })
 export class UsersModule {}

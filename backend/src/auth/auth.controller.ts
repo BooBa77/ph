@@ -16,6 +16,7 @@ import { RequestCodeDto } from './dto/request-code.dto';
 import { VerifyCodeDto } from './dto/verify-code.dto';
 import { AuthResponseDto } from './dto/auth-response.dto';
 import { UserResponseDto } from '../users/dto/user-response.dto';
+import { UserGroupsService } from '../users/user-groups.service';
 
 const REFRESH_COOKIE = 'refresh_token';
 
@@ -25,6 +26,7 @@ const REFRESH_COOKIE = 'refresh_token';
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
+    private readonly userGroups: UserGroupsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -54,7 +56,10 @@ export class AuthController {
 
     return {
       accessToken: result.accessToken,
-      user: UserResponseDto.from(result.user),
+      user: UserResponseDto.from(
+        result.user,
+        await this.userGroups.codesForUser(result.user.id),
+      ),
     };
   }
 
@@ -77,7 +82,10 @@ export class AuthController {
 
     return {
       accessToken: result.accessToken,
-      user: UserResponseDto.from(result.user),
+      user: UserResponseDto.from(
+        result.user,
+        await this.userGroups.codesForUser(result.user.id),
+      ),
     };
   }
 
