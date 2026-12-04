@@ -182,3 +182,42 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
     throw problem
   }
 }
+
+/**
+ * Скачать двоичный файл по защищённому адресу (04.12.2026).
+ *
+ * `apiFetch` умеет JSON и текст, а книга XLSX — двоичные данные: `res.json()`
+ * на ней падает. Логика та же, что у `apiFetch`: Bearer-токен из store,
+ * обновление на 401 и один повтор, `ApiError` с текстом сервера на прочие
+ * ошибки. Кеш офлайн-режима сюда не применяется — файл всегда с сервера.
+ */
+export async function apiDownload(path: string): Promise<Blob> {
+  const store = useAuthStore()
+
+  async function request(): Promise<Response> {
+    const headers = new Headers()
+    if (store.accessToken) {
+      headers.set('Authorization', `Bearer ${store.accessToken}`)
+    }
+
+    return fetch(`${BASE_URL}${path}`, { headers, credentials: 'include' })
+  }
+
+  let res = await request()
+
+  if (res.status === 401) {
+    const refreshResult = await store.refreshAccessToken()
+    if (refreshResult.accessToken === null) {
+      throw new ApiError(401, 'Не авторизован', null)
+    }
+
+    res = await request()
+  }
+
+  if (!res.ok) {
+    const body = await parseErrorBody(res)
+    throw new ApiError(res.status, extractMessage(body, res.status), body)
+  }
+
+  return res.blob()
+}

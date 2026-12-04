@@ -1,0 +1,216 @@
+import { BadRequestException } from '@nestjs/common';
+import { Workbook } from 'exceljs';
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildObjectsWorkbook,
+  parseObjectsWorkbook,
+  planObjectsImport,
+  type ExistingObject,
+  type ObjectsExportRow,
+  type ParsedObjectsRow,
+} from './objects-xlsx';
+
+/**
+ * Обмен справочником книгой XLSX (04.12.2026).
+ *
+ * Проверяем то, что нельзя увидеть в браузере до нажатия «Применить»:
+ * книга переживает выгрузку и загрузку без потерь, русская десятичная
+ * запятая читается как число, а правила плана не дают молча испортить
+ * справочник (координата без источника, дубль, чужой ID).
+ */
+const EXISTING: ExistingObject = {
+  id: '10',
+  name: 'Коротой',
+  type: 'вершина',
+  url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy',
+  parentId: '9',
+  latitude: 51.976397,
+  longitude: 102.940848,
+  coordSource: 'exact',
+};
+
+const EXPORTED: ObjectsExportRow = {
+  id: '10',
+  name: 'Коротой',
+  type: 'вершина',
+  url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy',
+  parentId: '9',
+  parentName: 'Тункинские гольцы',
+  latitude: 51.976397,
+  longitude: 102.940848,
+  coordSource: 'exact',
+};
+
+function row(overrides: Partial<ParsedObjectsRow> = {}): ParsedObjectsRow {
+  return {
+    rowNumber: 2,
+    id: '10',
+    name: 'Коротой',
+    type: 'вершина',
+    url: EXISTING.url,
+    parentId: '9',
+    latitude: 51.976397,
+    longitude: 102.940848,
+    coordSource: 'exact',
+    action: 'update',
+    comment: null,
+    errors: [],
+    ...overrides,
+  };
+}
+
+function existingMap(...objects: ExistingObject[]): Map<string, ExistingObject> {
+  return new Map(objects.map((object) => [object.id, object]));
+}
+
+describe('objects-xlsx: выгрузка и разбор', () => {
+  it('книга переживает выгрузку и загрузку без потерь', async () => {
+    const buffer = await buildObjectsWorkbook([EXPORTED]);
+    const rows = await parseObjectsWorkbook(buffer);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: '10',
+      name: 'Коротой',
+      type: 'вершина',
+      url: EXPORTED.url,
+      parentId: '9',
+      latitude: 51.976397,
+      longitude: 102.940848,
+      coordSource: 'exact',
+      action: 'update',
+    });
+  });
+
+  it('читает координаты с десятичной запятой и ссылку-гиперссылку', async () => {
+    const workbook = new Workbook();
+    const sheet = workbook.addWorksheet('Объекты');
+    sheet.addRow([
+      'ID',
+      'Название',
+      'Тип',
+      'Ссылка',
+      'Родитель (ID)',
+      'Широта',
+      'Долгота',
+      'Источник',
+      'Действие',
+      'Примечание',
+    ]);
+    sheet.addRow([
+      '11',
+      'Солнцепадь',
+      'перевал',
+      'https://nature.baikal.ru/obj.shtml?obj=pass&id=solntsepad',
+      '',
+      '54,072146',
+      '108,182599',
+      'точная',
+      'обновить',
+      '',
+    ]);
+
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const rows = await parseObjectsWorkbook(buffer);
+
+    expect(rows[0].latitude).toBeCloseTo(54.072146, 6);
+    expect(rows[0].longitude).toBeCloseTo(108.182599, 6);
+    expect(rows[0].coordSource).toBe('exact');
+    expect(rows[0].errors).toEqual([]);
+  });
+
+  it('отказывает книге без колонки ID, а не создаёт всё подряд', async () => {
+    const workbook = new Workbook();
+    workbook.addWorksheet('Объекты').addRow(['Название', 'Тип', 'Широта']);
+
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    await expect(parseObjectsWorkbook(buffer)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+});
+
+describe('objects-xlsx: план импорта', () => {
+  it('находит изменения и не считает их, если значения те же', () => {
+    const changed = planObjectsImport(
+      [row({ latitude: 51.98, longitude: 102.94 })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(changed.totals.update).toBe(1);
+    expect(changed.items[0].changes.map((change) => change.field)).toEqual([
+      'Широта',
+      'Долгота',
+    ]);
+
+    const same = planObjectsImport(
+      [row()],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(same.totals.unchanged).toBe(1);
+    expect(same.items[0].status).toBe('unchanged');
+  });
+
+  it('создаёт строку без ID и ловит дубль по имени, типу и родителю', () => {
+    const created = planObjectsImport(
+      [row({ id: null, action: 'create', name: 'Новая вершина' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+    expect(created.totals.create).toBe(1);
+    expect(created.items[0].targetId).toBeNull();
+
+    const duplicate = planObjectsImport(
+      [row({ id: null, action: 'create', name: 'Коротой' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+    expect(duplicate.totals.error).toBe(1);
+    expect(duplicate.items[0].errors.join(' ')).toContain('уже есть');
+  });
+
+  it('не принимает координаты без источника и источник без координат', () => {
+    const noSource = planObjectsImport(
+      [row({ coordSource: null })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+    expect(noSource.totals.error).toBe(1);
+
+    const noCoords = planObjectsImport(
+      [row({ latitude: null, longitude: null })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+    expect(noCoords.totals.error).toBe(1);
+    expect(noCoords.items[0].errors.join(' ')).toContain('Источник координат');
+  });
+
+  it('пропущенная строка не проверяется и не попадает в план', () => {
+    const plan = planObjectsImport(
+      [row({ action: 'skip', name: '' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(plan.totals.skip).toBe(1);
+    expect(plan.totals.error).toBe(0);
+    expect(plan.items).toHaveLength(0);
+  });
+
+  it('ловит чужой ID и родителя, которого нет в справочнике', () => {
+    const plan = planObjectsImport(
+      [row({ id: '999', parentId: '777' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(plan.totals.error).toBe(1);
+    expect(plan.items[0].errors.join(' ')).toContain('нет в справочнике');
+  });
+});

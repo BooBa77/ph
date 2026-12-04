@@ -1,4 +1,4 @@
-import { apiFetch } from '@/api/client'
+import { apiDownload, apiFetch } from '@/api/client'
 import type { GeoObject, ObjectRelations } from '@/types/trips'
 
 /**
@@ -113,4 +113,79 @@ export async function listObjectSiteNews(): Promise<{
 /** DELETE /api/objects/site-news — «просмотрено», закрыть все сообщения. */
 export async function acknowledgeObjectSiteNews(): Promise<{ closed: number }> {
   return apiFetch<{ closed: number }>('/objects/site-news', { method: 'DELETE' })
+}
+
+/**
+ * Обмен справочником книгой XLSX (04.12.2026).
+ *
+ * Заказчик правит объекты в Excel: 4200 строк в вебе редактировать
+ * неудобно. Сервер отдаёт книгу «как есть», принимает её обратно,
+ * показывает план (что создастся, что изменится, где ошибки) и только
+ * после «Применить» пишет в базу.
+ */
+export interface ObjectsImportChange {
+  field: string
+  from: string | null
+  to: string | null
+}
+
+export type ObjectsImportStatus = 'create' | 'update' | 'unchanged' | 'skip' | 'error'
+
+export interface ObjectsImportItem {
+  rowNumber: number
+  status: ObjectsImportStatus
+  name: string
+  targetId: string | null
+  changes: ObjectsImportChange[]
+  errors: string[]
+}
+
+export interface ObjectsImportTotals {
+  rows: number
+  create: number
+  update: number
+  unchanged: number
+  skip: number
+  error: number
+}
+
+export interface ObjectsImportPreview {
+  sheet: string
+  totals: ObjectsImportTotals
+  items: ObjectsImportItem[]
+}
+
+export interface ObjectsImportReport {
+  created: number
+  updated: number
+  unchanged: number
+  skipped: number
+  errors: number
+}
+
+/** GET /api/objects/export.xlsx — вся книга справочника. */
+export async function exportObjectsXlsx(): Promise<Blob> {
+  return apiDownload('/objects/export.xlsx')
+}
+
+/** POST /api/objects/import/preview — план по загруженной книге, без записи. */
+export async function previewObjectsImport(file: File): Promise<ObjectsImportPreview> {
+  const form = new FormData()
+  form.append('file', file)
+
+  return apiFetch<ObjectsImportPreview>('/objects/import/preview', {
+    method: 'POST',
+    body: form,
+  })
+}
+
+/** POST /api/objects/import/apply — применить книгу к справочнику. */
+export async function applyObjectsImport(file: File): Promise<ObjectsImportReport> {
+  const form = new FormData()
+  form.append('file', file)
+
+  return apiFetch<ObjectsImportReport>('/objects/import/apply', {
+    method: 'POST',
+    body: form,
+  })
 }

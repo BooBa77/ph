@@ -73,6 +73,7 @@ import { NotificationsService } from './notifications.service';
 import { MessageActionsController } from './message-actions.controller';
 import { MessageActionsService } from './message-actions.service';
 import { ObjectsController } from './objects.controller';
+import { ObjectsImportService } from './objects-import.service';
 import { ObjectsService } from './objects.service';
 
 /**
@@ -174,6 +175,8 @@ import { ObjectsService } from './objects.service';
     TripTransferService,
     VehiclesService,
     ObjectsService,
+    // Обмен справочником книгой XLSX (04.12.2026): выгрузка, превью, запись.
+    ObjectsImportService,
     MessageActionsService,
     ConversationsService,
     // Канал событий переписки: ключ — человек, а не диалог (24.11.2026).

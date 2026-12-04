@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -9,8 +10,18 @@ import {
   ParseIntPipe,
   Post,
   Query,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
@@ -18,23 +29,40 @@ import { GeoObjectListDto, GeoObjectQueryDto } from './dto/geo-object.dto';
 import { ObjectRelationsDto } from './dto/object-relations.dto';
 import { ObjectSiteNewsListDto } from './dto/object-site-news.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
+import type {
+  ObjectsImportPreview,
+  ObjectsImportReport,
+} from './objects-import.service';
+import { ObjectsImportService } from './objects-import.service';
 import { ObjectsService } from './objects.service';
+
+/**
+ * Потолок книги обмена. 4213 строк — это ~600 КБ; пять мегабайт дают
+ * десятикратный запас, а всё, что больше, — уже не справочник, а ошибка
+ * выбора файла. Multer отдаёт 413, роут не читает такой буфер целиком.
+ */
+const IMPORT_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
 
 /**
  * Справочник географических объектов.
  *
- * Только чтение: справочник наполняет админ скриптом, пользователь его
- * не создаёт и не правит. Нужен фронтенду, чтобы выбирать цель похода —
- * без него форма создания похода не может предложить ничего, кроме
- * вписанного руками id.
+ * Пользователь его только читает: создаёт и правит объекты админ — книгами
+ * XLSX через этот же контроллер (`export.xlsx` и `import/*`, 04.12.2026)
+ * или скриптами. Нужен фронтенду, чтобы выбирать цель похода — без него
+ * форма создания похода не может предложить ничего, кроме вписанного
+ * руками id.
  *
  * Роут защищён глобальным `JwtAuthGuard`, как и всё остальное: справочник
- * не тайна, но и не то, что нужно отдавать анонимам.
+ * не тайна, но и не то, что нужно отдавать анонимам. Обмен книгами
+ * дополнительно проверяет `isAdminUser` — как и прочие админские ручки.
  */
 @ApiTags('objects')
 @Controller('objects')
 export class ObjectsController {
-  constructor(private readonly objectsService: ObjectsService) {}
+  constructor(
+    private readonly objectsService: ObjectsService,
+    private readonly objectsImportService: ObjectsImportService,
+  ) {}
 
   /** Поиск объектов по подстроке имени. Без `search` — первые по алфавиту. */
   @Get()
@@ -67,6 +95,101 @@ export class ObjectsController {
     @CurrentUser() authUser: AuthUser,
   ): Promise<{ closed: number }> {
     return this.objectsService.acknowledgeSiteNews(authUser.id);
+  }
+
+  /**
+   * Выгрузка справочника книгой XLSX (04.12.2026).
+   *
+   * Заказчик: объектов больше четырёх тысяч, править их по одному в вебе
+   * неудобно — проще выгрузить книгу, поправить в Excel и загрузить
+   * обратно. Файл собирается из базы здесь же, без скриптов: экран должен
+   * работать и тогда, когда рядом нет разработчика с терминалом.
+   *
+   * Имя файла латиницей с датой: `objects-2026-12-04.xlsx`. Кириллица
+   * в `Content-Disposition` требует RFC 5987 и ломается в старых клиентах.
+   */
+  @Get('export.xlsx')
+  @ApiOperation({ summary: 'Скачать справочник объектов книгой XLSX' })
+  async exportXlsx(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } = await this.objectsImportService.exportFile(
+      authUser.id,
+    );
+
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${filename}"`,
+    });
+  }
+
+  /**
+   * Проверка загруженной книги: план без записи.
+   *
+   * Ответ — итоги по файлу и только строки, которые что-то меняют или
+   * содержат ошибку. «Без изменений» и «пропущено» остаются в `totals`:
+   * админу не нужны четыре тысячи строк, где ничего не поменялось.
+   */
+  @Post('import/preview')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: IMPORT_FILE_LIMIT_BYTES } }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    description: 'Книга обмена объектами',
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOperation({ summary: 'Проверить книгу обмена объектами без записи' })
+  async previewImport(
+    @CurrentUser() authUser: AuthUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<ObjectsImportPreview> {
+    return this.objectsImportService.preview(
+      authUser.id,
+      this.requireImportFile(file),
+    );
+  }
+
+  /**
+   * Запись книги в справочник.
+   *
+   * Тот же файл, что у превью: план считается заново по свежему состоянию
+   * базы, а строки с ошибками пропускаются и попадают в отчёт. Удаления
+   * нет — снять объект можно только вручную и отдельным решением.
+   */
+  @Post('import/apply')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: IMPORT_FILE_LIMIT_BYTES } }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    description: 'Книга обмена объектами',
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOperation({ summary: 'Применить книгу обмена к справочнику' })
+  async applyImport(
+    @CurrentUser() authUser: AuthUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<ObjectsImportReport> {
+    return this.objectsImportService.apply(
+      authUser.id,
+      this.requireImportFile(file),
+    );
+  }
+
+  /** Файл обязателен: без него это не «пустой импорт», а ошибка запроса. */
+  private requireImportFile(file?: Express.Multer.File): Buffer {
+    if (!file || file.buffer.length === 0) {
+      throw new BadRequestException('Файл не загружен');
+    }
+
+    return file.buffer;
   }
 
   /**

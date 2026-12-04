@@ -52,6 +52,12 @@ const ADMIN_SECTIONS: readonly AdminSectionLink[] = [
     description:
       '«Природа Байкала» пополнилась объектами, которых нет в справочнике. Список собирает cron, админ решает, что заводить.',
   },
+  {
+    to: '/admin/objects/exchange',
+    title: 'Обмен объектами',
+    description:
+      'Скачать справочник книгой XLSX, поправить в Excel и загрузить обратно. Перед записью — проверка файла и план изменений.',
+  },
 ]
 
 const isAdmin = computed(() => auth.user?.isAdmin === true)
