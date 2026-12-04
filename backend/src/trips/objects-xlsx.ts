@@ -44,6 +44,9 @@ export interface ParsedObjectsRow {
   rowNumber: number;
   id: string | null;
   name: string;
+  /** Имя с ударением для показа (U+0301); пусто — как в 
+ame. */
+  nameStressed: string | null;
   type: string;
   url: string | null;
   parentId: string | null;
@@ -60,6 +63,7 @@ export interface ParsedObjectsRow {
 export interface ObjectsExportRow {
   id: string;
   name: string;
+  nameStressed: string | null;
   type: string;
   url: string | null;
   parentId: string | null;
@@ -73,6 +77,7 @@ export interface ObjectsExportRow {
 export interface ExistingObject {
   id: string;
   name: string;
+  nameStressed: string | null;
   type: string;
   url: string | null;
   parentId: string | null;
@@ -117,6 +122,7 @@ export interface ObjectsImportPlan {
 const COLUMNS = [
   { key: 'id', header: 'ID', width: 10 },
   { key: 'name', header: 'Название', width: 40 },
+  { key: 'nameStressed', header: 'Название с ударением', width: 26 },
   { key: 'type', header: 'Тип', width: 16 },
   { key: 'url', header: 'Ссылка', width: 55 },
   { key: 'parentId', header: 'Родитель (ID)', width: 14 },
@@ -134,6 +140,8 @@ type ColumnKey = (typeof COLUMNS)[number]['key'];
 const HEADER_FIELDS: Record<string, ColumnKey> = {
   id: 'id',
   название: 'name',
+  'название с ударением': 'nameStressed',
+  name_stressed: 'nameStressed',
   // «Сборная» книга (`nature-import-book.mjs`) называет колонку явно:
   // рядом стоит «Название на nature.baikal.ru», и без уточнения их легко
   // перепутать. Обе колонки читаются как одно поле «имя в базе».
@@ -188,6 +196,7 @@ export async function buildObjectsWorkbook(
     const added = sheet.addRow({
       id: row.id,
       name: row.name,
+      nameStressed: row.nameStressed ?? '',
       type: row.type,
       url: row.url ?? '',
       parentId: row.parentId ?? '',
@@ -225,6 +234,9 @@ function addHelpSheet(workbook: Workbook): void {
     '',
     'ID — id объекта в базе. Пустой ID означает новый объект.',
     'Название, Тип — обязательны. Название до 200 символов, тип до 50.',
+    'Название с ударением — вариант для карточки (например, Хабара́й).',
+    '  Почти всегда пусто; если заполнено, должно совпадать с названием',
+    '  в БД, отличаясь только знаками ударения.',
     'Ссылка — страница на nature.baikal.ru (до 500 символов), можно пустую.',
     'Родитель (ID) — id района, хребта или другого родителя. Пусто — без родителя.',
     '  Список родителей есть на этом же листе «Объекты»: отфильтруйте',
@@ -319,6 +331,7 @@ export async function parseObjectsWorkbook(
       rowNumber,
       id: parseId(text('id'), 'ID', errors),
       name: text('name'),
+      nameStressed: text('nameStressed') || null,
       type: text('type'),
       url: text('url') || null,
       parentId: parseId(text('parentId'), 'Родитель (ID)', errors),
@@ -558,6 +571,21 @@ export function planObjectsImport(
       errors.push('Название длиннее 200 символов');
     }
 
+    // Ударение — отдельная колонка, но это то же имя: разойтись оно может
+    // только знаками ударения. Иначе в карточке появится «Хабарай (Хабарой)».
+    if (row.nameStressed !== null) {
+      if (row.nameStressed.length > 200) {
+        errors.push('Название с ударением длиннее 200 символов');
+      } else if (
+        row.name !== '' &&
+        stripStress(row.nameStressed) !== stripStress(row.name)
+      ) {
+        errors.push(
+          'Название с ударением должно совпадать с названием в БД, кроме знаков ударения',
+        );
+      }
+    }
+
     if (row.type === '') {
       errors.push('Тип не заполнен');
     } else if (row.type.length > 50) {
@@ -666,8 +694,7 @@ export function planObjectsImport(
 }
 
 /** Ключ сравнения для дублей: «имя (в нижнем регистре)|тип|родитель». */
-function rowKey(row: ParsedObjectsRow): string {
-  return [
+function rowKey(row: ParsedObjectsRow): string {  return [
     row.name.toLowerCase(),
     row.type.toLowerCase(),
     row.parentId ?? '',
@@ -689,6 +716,13 @@ function diffObject(
 
   if (target.name !== row.name) {
     changes.push({ field: 'Название', from: target.name, to: row.name });
+  }
+  if ((target.nameStressed ?? '') !== (row.nameStressed ?? '')) {
+    changes.push({
+      field: 'Название с ударением',
+      from: target.nameStressed,
+      to: row.nameStressed,
+    });
   }
   if (target.type !== row.type) {
     changes.push({ field: 'Тип', from: target.type, to: row.type });
@@ -732,6 +766,16 @@ function diffObject(
 function sameCoordinate(left: number | null, right: number | null): boolean {
   if (left === null || right === null) return left === right;
   return Math.abs(left - right) < 1e-9;
+}
+
+/**
+ * Имя без знаков ударения.
+ *
+ * Для сравнения «Хабарай» и «Хабара́й»: U+0301 — комбинирующий знак,
+ * разложение NFD отделяет его от буквы, а `\p{M}` убирает.
+ */
+export function stripStress(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '');
 }
 
 function coordText(value: number | null): string | null {

@@ -123,6 +123,12 @@ export const MONTH_SHORT_NAMES = [
 export interface GeoObject {
   id: string
   name: string
+  /**
+   * Имя с ударением для показа (04.12.2026): «Хабара́й». Почти всегда
+   * `null`; карточка показывает его в скобках рядом с рабочим именем,
+   * чтобы поиск и сверка работали по имени без ударения.
+   */
+  nameStressed?: string | null
   type: string
   url: string | null
   /**

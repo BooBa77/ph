@@ -22,6 +22,7 @@ import {
 const EXISTING: ExistingObject = {
   id: '10',
   name: 'Коротой',
+  nameStressed: null,
   type: 'вершина',
   url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy',
   parentId: '9',
@@ -33,6 +34,7 @@ const EXISTING: ExistingObject = {
 const EXPORTED: ObjectsExportRow = {
   id: '10',
   name: 'Коротой',
+  nameStressed: null,
   type: 'вершина',
   url: 'https://nature.baikal.ru/obj.shtml?obj=peak&id=korotoy',
   parentId: '9',
@@ -47,6 +49,7 @@ function row(overrides: Partial<ParsedObjectsRow> = {}): ParsedObjectsRow {
     rowNumber: 2,
     id: '10',
     name: 'Коротой',
+    nameStressed: null,
     type: 'вершина',
     url: EXISTING.url,
     parentId: '9',
@@ -118,6 +121,15 @@ describe('objects-xlsx: выгрузка и разбор', () => {
     expect(rows[0].longitude).toBeCloseTo(108.182599, 6);
     expect(rows[0].coordSource).toBe('exact');
     expect(rows[0].errors).toEqual([]);
+  });
+
+  it('выгружает и читает название с ударением', async () => {
+    const buffer = await buildObjectsWorkbook([
+      { ...EXPORTED, nameStressed: 'Хабара́й' },
+    ]);
+    const rows = await parseObjectsWorkbook(buffer);
+
+    expect(rows[0].nameStressed).toBe('Хабара́й');
   });
 
   it('отказывает книге без колонки ID, а не создаёт всё подряд', async () => {
@@ -218,6 +230,29 @@ describe('objects-xlsx: план импорта', () => {
     expect(plan.totals.skip).toBe(1);
     expect(plan.totals.error).toBe(0);
     expect(plan.items).toHaveLength(0);
+  });
+
+  it('ударение живёт в отдельной колонке и не считается переименованием', () => {
+    const plan = planObjectsImport(
+      [row({ name: 'Хабарай', nameStressed: 'Хабара́й' })],
+      existingMap({ ...EXISTING, name: 'Хабарай', nameStressed: null }),
+      new Set(['9', '10']),
+    );
+
+    expect(plan.totals.error).toBe(0);
+    expect(plan.totals.update).toBe(1);
+    expect(plan.items[0].changes).toEqual([
+      { field: 'Название с ударением', from: null, to: 'Хабара́й' },
+    ]);
+
+    const wrong = planObjectsImport(
+      [row({ nameStressed: 'Другой' })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(wrong.totals.error).toBe(1);
+    expect(wrong.items[0].errors.join(' ')).toContain('кроме знаков ударения');
   });
 
   it('ловит чужой ID и родителя, которого нет в справочнике', () => {

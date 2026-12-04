@@ -26,6 +26,18 @@ export class GeoObjectDto {
   @ApiProperty({ description: 'Имя объекта', example: 'Витязь' })
   name: string;
 
+  /**
+   * Имя с ударением для показа (04.12.2026). Почти всегда `null`:
+   * заполняется у названий, где ударение меняет произношение (бурятские).
+   * Карточка показывает его рядом с рабочим именем: «Хабарай (Хабара́й)».
+   */
+  @ApiProperty({
+    description: 'Имя с ударением для показа',
+    example: 'Хабара́й',
+    nullable: true,
+  })
+  nameStressed: string | null;
+
   @ApiProperty({ description: 'Тип объекта', example: 'скальник' })
   type: string;
 
@@ -86,6 +98,7 @@ export class GeoObjectDto {
     return {
       id: object.id,
       name: object.name,
+      nameStressed: object.nameStressed,
       type: object.type,
       url: object.url,
       latitude: object.latitude,

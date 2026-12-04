@@ -199,6 +199,21 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
   })
 
+  it('показывает ударение в скобках, если оно заполнено', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([
+      { ...MUNKU, name: 'Хабарай', nameStressed: 'Хабара́й' },
+    ])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    const name = wrapper.find('[data-test="object-name"]')
+    expect(name.text()).toContain('Хабарай')
+    expect(name.text()).toContain('Хабара́й')
+    expect(wrapper.find('[data-test="object-name-stressed"]').exists()).toBe(true)
+  })
+
   it('карта — nakarte во фрейме, с точкой и именем объекта', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([MUNKU])

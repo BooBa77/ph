@@ -40,6 +40,7 @@ const DEFAULT_OUT =
 const COLUMNS = [
   { header: 'ID', key: 'id', width: 10 },
   { header: 'Название в БД', key: 'name', width: 38 },
+  { header: 'Название с ударением', key: 'nameStressed', width: 22 },
   { header: 'Название на nature.baikal.ru', key: 'siteName', width: 38 },
   { header: 'Тип', key: 'type', width: 14 },
   { header: 'Ссылка', key: 'url', width: 52 },
@@ -51,6 +52,14 @@ const COLUMNS = [
   { header: 'Действие', key: 'action', width: 13 },
   { header: 'Примечание', key: 'note', width: 40 },
 ];
+
+/**
+ * Имя без знаков ударения — чтобы «Хабарай» и «Хабара́й» считались одним
+ * именем. U+0301 — комбинирующий знак, NFD отделяет его от буквы.
+ */
+function stripStress(value) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '');
+}
 
 /** `<раздел>|<слаг>` из ссылки — тот же ключ, что у `nature-compare`. */
 function linkParts(url) {
@@ -107,6 +116,7 @@ async function main() {
       await client.query(
         `SELECT o.id,
                 o.name,
+                o.name_stressed,
                 o.type,
                 o.url,
                 o.latitude,
@@ -171,16 +181,32 @@ async function main() {
 
     if (matched) {
       usedDbIds.add(matched.id);
+
       const sameName = matched.name === site.name;
+      // Имена совпадают, если не считать знаков ударения: «Хабарай»
+      // и «Хабара́й» — один объект, а ударение — отдельная колонка.
+      const sameNameWithoutStress =
+        stripStress(matched.name) === stripStress(site.name);
+      const stressFromSite =
+        sameNameWithoutStress &&
+        !sameName &&
+        matched.name_stressed !== site.name;
 
       rows.push({
         id: matched.id,
         // «Название в БД» остаётся тем, что уже лежит в базе: сайт часто
-        // называет объект короче или с HTML-сущностью («Ина&#769;»,
-        // «ручей Мраморный» → «Мраморный»). Автоматически переименовывать
-        // нельзя — заказчик вписывает сюда то имя, которое считает верным;
-        // пока не вписал, строка ничего не меняет.
+        // называет объект короче («ручей Мраморный» → «Мраморный»).
+        // Автоматически переименовывать нельзя — заказчик вписывает сюда
+        // то имя, которое считает верным; пока не вписал, строка ничего
+        // не меняет. Расхождение помечается «пропустить» с примечанием,
+        // чтобы фильтр по «обновить» оставался чистым.
         name: matched.name,
+        // Ударение с сайта подставляем сами: это не переименование,
+        // а заполнение отдельной колонки, которую иначе пришлось бы
+        // набирать руками.
+        nameStressed: stressFromSite
+          ? site.name
+          : (matched.name_stressed ?? ''),
         siteName: site.name,
         type: matched.type,
         url: matched.url,
@@ -190,12 +216,14 @@ async function main() {
         longitude:
           matched.longitude === null ? null : Number(matched.longitude),
         coordSource: matched.coord_source ?? '',
-        action: sameName ? 'пропустить' : 'обновить',
-        note: sameName
-          ? site.orphan
-            ? 'страница вне списка района'
-            : ''
-          : `на сайте имя «${site.name}» — решите, какое оставить`,
+        action: stressFromSite ? 'обновить' : 'пропустить',
+        note: stressFromSite
+          ? 'ударение с сайта'
+          : sameName
+            ? site.orphan
+              ? 'страница вне списка района'
+              : ''
+            : `на сайте имя «${site.name}» — решите, какое оставить`,
       });
       continue;
     }
@@ -214,6 +242,7 @@ async function main() {
       rows.push({
         id: twin.id,
         name: twin.name,
+        nameStressed: twin.name_stressed ?? '',
         siteName: site.name,
         type: twin.type,
         url: twin.url ?? '',
@@ -234,6 +263,7 @@ async function main() {
       // Имя сразу подставлено с сайта — заказчику остаётся его проверить
       // и поправить там, где сайт назвал объект иначе, чем нужно в базе.
       name: site.name,
+      nameStressed: stripStress(site.name) !== site.name ? site.name : '',
       siteName: site.name,
       type: site.type,
       url: site.url,
@@ -255,6 +285,7 @@ async function main() {
     rows.push({
       id: row.id,
       name: row.name,
+      nameStressed: row.name_stressed ?? '',
       siteName: '',
       type: row.type,
       url: row.url ?? '',
@@ -326,11 +357,17 @@ function addHelpSheet(workbook) {
     '',
     '«Название на nature.baikal.ru» — как объект назван на сайте. Только для сверки.',
     '«Название в БД» — то, что попадёт в базу. Правится здесь: это ваша колонка.',
+    '«Название с ударением» — вариант для карточки (Хабара́й). Почти всегда пусто;',
+    '  если заполнено, отличается от «Название в БД» только знаками ударения.',
     '',
     'Действие уже расставлено, его можно менять:',
     '  создать   — объекта нет в базе: строка заведёт его (ID пуст);',
-    '  обновить  — имя в базе отличается от сайта: строка переименует объект;',
-    '  пропустить — всё совпадает или объекта нет на сайте: строку не трогаем.',
+    '  обновить  — заполнено ударение: оно придёт в карточку объекта;',
+    '  пропустить — всё совпадает или имя разошлось: решаете вы.',
+    '',
+    'Если имена разошлись, «Название в БД» оставлено текущим, а имя сайта —',
+    'в соседней колонке. Впишите нужное в «Название в БД» и поставьте действие',
+    '«обновить» — тогда объект переименуется.',
     '',
     'Остальные колонки заполнены из базы (для новых объектов — с сайта):',
     '  Тип, Ссылка, Родитель (ID), Широта, Долгота, Источник.',

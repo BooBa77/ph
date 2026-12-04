@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Обмен справочником объектов: выгрузка книги, проверка файла, запись.
  *
  * Три шага намеренно разделены:
@@ -68,6 +68,7 @@ export class ObjectsImportService {
     const rows: ObjectsExportRow[] = objects.map((object) => ({
       id: object.id,
       name: object.name,
+      nameStressed: object.nameStressed,
       type: object.type,
       url: object.url,
       parentId: object.parentId,
@@ -138,6 +139,7 @@ export class ObjectsImportService {
 
         const values = {
           name: row.name,
+          nameStressed: row.nameStressed,
           type: row.type,
           url: row.url,
           parentId: row.parentId,
@@ -177,6 +179,7 @@ export class ObjectsImportService {
         {
           id: object.id,
           name: object.name,
+          nameStressed: object.nameStressed,
           type: object.type,
           url: object.url,
           parentId: object.parentId,

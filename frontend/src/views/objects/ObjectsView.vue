@@ -730,7 +730,9 @@ function clearSelection(): void {
               {{ selected.type }}
             </p>
             <h3 class="mt-1 text-2xl font-semibold text-text" data-test="object-name">
-              {{ selected.name }}
+              {{ selected.name }}<template v-if="selected.nameStressed"> (<span
+                data-test="object-name-stressed"
+              >{{ selected.nameStressed }}</span>)</template>
             </h3>
             <p
               v-if="selected.parentName"
