@@ -51,6 +51,12 @@ import {
   'chk_objects_coords_pair',
   `("latitude" IS NULL) = ("longitude" IS NULL) AND ("coord_source" IS NULL OR "latitude" IS NOT NULL)`,
 )
+// Ограничение объявлено и здесь, и в миграции `ObjectsMapScale` — по той же
+// причине, что и проверки координат: иначе `schema:log` предложит его удалить.
+@Check(
+  'chk_objects_map_scale',
+  `"map_scale" IS NULL OR ("map_scale" >= 1 AND "map_scale" <= 19)`,
+)
 export class GeoObject {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -128,6 +134,14 @@ export class GeoObject {
    */
   @Column({ name: 'coord_source', type: 'varchar', length: 10, nullable: true })
   coordSource: 'exact' | 'scheme' | null;
+
+  /**
+   * Зум карты nakarte.me (04.12.2026). `NULL` — старое правило: 13 для
+   * `exact`, 12 для `scheme`. У озёр — площадных объектов — по умолчанию 13,
+   * чтобы в кадр попадало само озеро, а не точка на его берегу.
+   */
+  @Column({ name: 'map_scale', type: 'smallint', nullable: true })
+  mapScale: number | null;
 
   /**
    * Родитель в иерархии. Индекс нужен не для красоты: без него проверка

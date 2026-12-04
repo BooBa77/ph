@@ -44,8 +44,7 @@ export interface ParsedObjectsRow {
   rowNumber: number;
   id: string | null;
   name: string;
-  /** Имя с ударением для показа (U+0301); пусто — как в 
-ame. */
+  /** Имя с ударением для показа (U+0301); пусто — как в имени. */
   nameStressed: string | null;
   type: string;
   url: string | null;
@@ -53,6 +52,13 @@ ame. */
   latitude: number | null;
   longitude: number | null;
   coordSource: 'exact' | 'scheme' | null;
+  /** Зум карты nakarte.me, 1…19; пусто — правило карточки. */
+  mapScale: number | null;
+  /**
+   * Ссылка nakarte.me из книги. Не хранится: из неё берутся координаты,
+   * когда действие «создать» или «обновить».
+   */
+  nakarteUrl: string | null;
   action: 'create' | 'update' | 'skip' | null;
   comment: string | null;
   /** Ошибки разбора ячеек: «широта не число», «источник не распознан». */
@@ -71,6 +77,7 @@ export interface ObjectsExportRow {
   latitude: number | null;
   longitude: number | null;
   coordSource: 'exact' | 'scheme' | null;
+  mapScale?: number | null;
 }
 
 /** Объект справочника в том виде, в каком его видит сравнение. */
@@ -84,6 +91,7 @@ export interface ExistingObject {
   latitude: number | null;
   longitude: number | null;
   coordSource: 'exact' | 'scheme' | null;
+  mapScale: number | null;
 }
 
 export type ObjectsImportStatus =
@@ -129,7 +137,9 @@ const COLUMNS = [
   { key: 'parentName', header: 'Родитель', width: 28 },
   { key: 'latitude', header: 'Широта', width: 14 },
   { key: 'longitude', header: 'Долгота', width: 14 },
+  { key: 'mapScale', header: 'Масштаб', width: 10 },
   { key: 'coordSource', header: 'Источник', width: 12 },
+  { key: 'nakarteUrl', header: 'nakarte.me', width: 58 },
   { key: 'action', header: 'Действие', width: 14 },
   { key: 'comment', header: 'Примечание', width: 36 },
 ] as const;
@@ -157,8 +167,12 @@ const HEADER_FIELDS: Record<string, ColumnKey> = {
   latitude: 'latitude',
   долгота: 'longitude',
   longitude: 'longitude',
+  масштаб: 'mapScale',
+  map_scale: 'mapScale',
   источник: 'coordSource',
   coord_source: 'coordSource',
+  'nakarte.me': 'nakarteUrl',
+  nakarte: 'nakarteUrl',
   действие: 'action',
   action: 'action',
   примечание: 'comment',
@@ -203,8 +217,13 @@ export async function buildObjectsWorkbook(
       parentName: row.parentName ?? '',
       latitude: row.latitude,
       longitude: row.longitude,
+      mapScale: row.mapScale ?? '',
       coordSource: row.coordSource ?? '',
-      action: 'обновить',
+      nakarteUrl: '',
+      // Выгрузка — это уже существующие объекты. «Обновить» здесь означало
+      // бы «перезаписать всё»; по правилу обмена такие строки «пропустить»,
+      // а «обновить» ставит человек там, где действительно правил.
+      action: 'пропустить',
       comment: '',
     });
 
@@ -242,10 +261,17 @@ function addHelpSheet(workbook: Workbook): void {
     '  Список родителей есть на этом же листе «Объекты»: отфильтруйте',
     '  колонку «Тип» по «район» и возьмите нужный ID.',
     'Широта, Долгота — WGS 84, только вместе. Пусто — координат нет.',
+    'Масштаб — зум карты nakarte.me, целое 1…19. Пусто — правило карточки.',
+    '  У озёр по умолчанию 13: в кадр должно попадать само озеро.',
     'Источник — exact (точная точка сайта) или scheme (по схеме района).',
     '  Заполняется, только если есть координаты: без источника пара не принимается.',
-    'Действие — «обновить», «создать» или «пропустить».',
+    'nakarte.me — ссылка вида https://nakarte.me/#m=зум/широта/долгота.',
+    '  Если она заполнена, координаты берутся из неё, а не из колонок',
+    '  «Широта/Долгота»; источник становится exact. Работает при действии',
+    '  «создать» и «обновить», при «пропустить» ссылка не применяется.',
+    'Действие — «создать», «обновить» или «пропустить».',
     '  «Пропустить» — строку не трогать, даже если в ней что-то изменено.',
+    '  «Обновить» ставит человек там, где он действительно правил строку.',
     'Примечание — свободный текст, в базу не попадает.',
     '',
     'Импорт ничего не удаляет: снять объект можно только вручную и отдельно.',
@@ -327,6 +353,16 @@ export async function parseObjectsWorkbook(
     };
 
     const errors: string[] = [];
+    const nakarteUrl = text('nakarteUrl') || null;
+    const nakarte = parseNakarteLink(nakarteUrl, errors);
+    // Ссылка nakarte.me — способ задать координаты руками. Если она есть,
+    // она главнее колонок «Широта/Долгота»: человек поставил точку на карте.
+    const latitude = nakarte
+      ? nakarte.lat
+      : parseCoordinate(text('latitude'), 'Широта', errors);
+    const longitude = nakarte
+      ? nakarte.lng
+      : parseCoordinate(text('longitude'), 'Долгота', errors);
     const parsed: ParsedObjectsRow = {
       rowNumber,
       id: parseId(text('id'), 'ID', errors),
@@ -335,9 +371,13 @@ export async function parseObjectsWorkbook(
       type: text('type'),
       url: text('url') || null,
       parentId: parseId(text('parentId'), 'Родитель (ID)', errors),
-      latitude: parseCoordinate(text('latitude'), 'Широта', errors),
-      longitude: parseCoordinate(text('longitude'), 'Долгота', errors),
-      coordSource: parseCoordSource(text('coordSource'), errors),
+      latitude,
+      longitude,
+      coordSource: nakarte
+        ? 'exact'
+        : parseCoordSource(text('coordSource'), errors),
+      mapScale: parseMapScale(text('mapScale'), errors),
+      nakarteUrl,
       action: parseAction(text('action'), errors),
       comment: text('comment') || null,
       errors,
@@ -352,6 +392,8 @@ export async function parseObjectsWorkbook(
       parsed.parentId === null &&
       parsed.latitude === null &&
       parsed.longitude === null &&
+      parsed.mapScale === null &&
+      parsed.nakarteUrl === null &&
       parsed.comment === null &&
       parsed.errors.length === 0
     ) {
@@ -478,6 +520,86 @@ function parseCoordSource(
 
   errors.push(`Источник: «${text}» — допустимо exact или scheme`);
   return null;
+}
+
+/**
+ * Масштаб карты nakarte.me: целое 1…19. Пусто — правило карточки
+ * (13 для точных, 12 для приближённых, 13 для озёр).
+ */
+function parseMapScale(text: string, errors: string[]): number | null {
+  if (text === '') return null;
+
+  const value = Number(text.replace(',', '.'));
+  if (!Number.isInteger(value) || value < 1 || value > 19) {
+    errors.push(`Масштаб: «${text}» — нужно целое число от 1 до 19`);
+    return null;
+  }
+
+  return value;
+}
+
+/**
+ * Координаты из ссылки nakarte.me.
+ *
+ * Формат — `#m=<зум>/<широта>/<долгота>&...` (docs.nakarte.me/hashParams).
+ * Фрагмент после `#` на сервер nakarte не уходит, поэтому разбор локальный:
+ * сеть не нужна, и в проде это работает так же.
+ *
+ * `m` — центр карты, а не отдельный маркер. Человек ставит объект в центр
+ * и копирует адрес; этого достаточно, чтобы получить точку.
+ */
+function parseNakarteLink(
+  text: string | null,
+  errors: string[],
+): { lat: number; lng: number } | null {
+  if (text === null || text.trim() === '') return null;
+
+  const raw = text.trim();
+  const withScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(raw)
+    ? raw
+    : `https://${raw}`;
+
+  let url: URL;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    errors.push(`nakarte.me: «${text}» — не похоже на ссылку`);
+    return null;
+  }
+
+  const host = url.hostname.toLowerCase();
+  if (host !== 'nakarte.me' && !host.endsWith('.nakarte.me')) {
+    errors.push(`nakarte.me: «${text}» — ссылка должна вести на nakarte.me`);
+    return null;
+  }
+
+  const hash = url.hash.replace(/^#/, '');
+  const position = hash
+    .split('&')
+    .find((part) => part.startsWith('m='))
+    ?.slice(2)
+    .split('/');
+
+  if (!position || position.length < 3 || !position[1] || !position[2]) {
+    errors.push(
+      `nakarte.me: в ссылке нет положения «m=зум/широта/долгота» — скопируйте адрес из карты целиком`,
+    );
+    return null;
+  }
+
+  const lat = Number(position[1].replace(',', '.'));
+  const lng = Number(position[2].replace(',', '.'));
+
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    errors.push(`nakarte.me: широта «${position[1]}» вне диапазона -90…90`);
+    return null;
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    errors.push(`nakarte.me: долгота «${position[2]}» вне диапазона -180…180`);
+    return null;
+  }
+
+  return { lat, lng };
 }
 
 function parseAction(
@@ -756,6 +878,13 @@ function diffObject(
       field: 'Источник',
       from: target.coordSource,
       to: row.coordSource,
+    });
+  }
+  if ((target.mapScale ?? null) !== (row.mapScale ?? null)) {
+    changes.push({
+      field: 'Масштаб',
+      from: target.mapScale === null ? null : String(target.mapScale),
+      to: row.mapScale === null ? null : String(row.mapScale),
     });
   }
 

@@ -79,6 +79,17 @@ export class GeoObjectDto {
   })
   coordSource: 'exact' | 'scheme' | null;
 
+  /**
+   * Масштаб карты (04.12.2026). `null` — прежнее правило фронтенда:
+   * 13 для точных координат, 12 для приближённых. У озёр — 13 по умолчанию.
+   */
+  @ApiProperty({
+    description: 'Зум карты nakarte.me (1…19)',
+    example: 13,
+    nullable: true,
+  })
+  mapScale: number | null;
+
   @ApiProperty({
     description: 'Id родителя в иерархии справочника',
     example: '9',
@@ -104,6 +115,7 @@ export class GeoObjectDto {
       latitude: object.latitude,
       longitude: object.longitude,
       coordSource: object.coordSource,
+      mapScale: object.mapScale,
       parentId: object.parentId,
       parentName: object.parent?.name ?? null,
     };

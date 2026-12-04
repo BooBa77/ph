@@ -120,6 +120,15 @@ export const POINT_TYPES = [
   'пещера',
 ];
 
+/**
+ * Типы, для которых считается положение по схеме района. Озёра добавлены
+ * 04.12.2026: заказчик попросил показать их на карте. Озеро — площадной
+ * объект, поэтому координата — центр со схемы (`scheme`), а не GPS-точка;
+ * точных страниц у озёр на сайте обычно нет, поэтому `collectExact` их
+ * по-прежнему не обходит.
+ */
+export const SCHEME_TYPES = [...POINT_TYPES, 'озеро'];
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ─────────────────────────── разбор ───────────────────────────
@@ -577,8 +586,16 @@ export async function collectSite({
     return { collectedAt: new Date().toISOString(), regions, objects };
   }
 
-  // Схемы районов нужны только точечным типам: у озера или реки точки
-  // на схеме тоже есть, но карту для них заказчик рисовать не просил.
+  // Схемы районов нужны точечным типам и озёрам (04.12.2026): у озера
+  // на схеме тоже есть точка, и по ней считается центр для карты.
+  const schemeSections = new Set(
+    Object.entries(SITE_TYPES)
+      .filter(([, type]) => SCHEME_TYPES.includes(type))
+      .map(([section]) => section),
+  );
+  const schemeObjects = objects.filter((object) =>
+    schemeSections.has(object.section),
+  );
   const pointSections = new Set(
     Object.entries(SITE_TYPES)
       .filter(([, type]) => POINT_TYPES.includes(type))
@@ -601,7 +618,7 @@ export async function collectSite({
   /** Схема и константы района: один запрос на район, а не на объект. */
   const schemes = new Map();
 
-  for (const object of pointObjects) {
+  for (const object of schemeObjects) {
     if (object.coordSource === 'exact') continue;
 
     let scheme = schemes.get(object.region);

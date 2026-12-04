@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Обмен справочником объектов: выгрузка книги, проверка файла, запись.
  *
  * Три шага намеренно разделены:
@@ -76,6 +76,7 @@ export class ObjectsImportService {
       latitude: object.latitude,
       longitude: object.longitude,
       coordSource: object.coordSource,
+      mapScale: object.mapScale,
     }));
 
     const buffer = await buildObjectsWorkbook(rows);
@@ -146,6 +147,7 @@ export class ObjectsImportService {
           latitude: row.latitude,
           longitude: row.longitude,
           coordSource: row.coordSource,
+          mapScale: row.mapScale,
         };
 
         if (item.status === 'create') {
@@ -186,6 +188,7 @@ export class ObjectsImportService {
           latitude: object.latitude,
           longitude: object.longitude,
           coordSource: object.coordSource,
+          mapScale: object.mapScale,
         },
       ]),
     );

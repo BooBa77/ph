@@ -140,6 +140,11 @@ export interface GeoObject {
   longitude?: number | null
   /** `exact` — GPS-точка сайта, `scheme` — пересчёт со схемы (приближение). */
   coordSource?: 'exact' | 'scheme' | null
+  /**
+   * Зум карты nakarte.me (04.12.2026). `null` — правило карточки:
+   * 13 для точных, 12 для приближённых. У озёр — 13 по умолчанию.
+   */
+  mapScale?: number | null
   parentId: string | null
   parentName: string | null
 }

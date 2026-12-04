@@ -29,6 +29,7 @@ const EXISTING: ExistingObject = {
   latitude: 51.976397,
   longitude: 102.940848,
   coordSource: 'exact',
+  mapScale: null,
 };
 
 const EXPORTED: ObjectsExportRow = {
@@ -42,6 +43,7 @@ const EXPORTED: ObjectsExportRow = {
   latitude: 51.976397,
   longitude: 102.940848,
   coordSource: 'exact',
+  mapScale: null,
 };
 
 function row(overrides: Partial<ParsedObjectsRow> = {}): ParsedObjectsRow {
@@ -56,6 +58,8 @@ function row(overrides: Partial<ParsedObjectsRow> = {}): ParsedObjectsRow {
     latitude: 51.976397,
     longitude: 102.940848,
     coordSource: 'exact',
+    mapScale: null,
+    nakarteUrl: null,
     action: 'update',
     comment: null,
     errors: [],
@@ -82,7 +86,9 @@ describe('objects-xlsx: выгрузка и разбор', () => {
       latitude: 51.976397,
       longitude: 102.940848,
       coordSource: 'exact',
-      action: 'update',
+      mapScale: null,
+      // Выгрузка — существующие объекты; «обновить» ставит человек.
+      action: 'skip',
     });
   });
 
@@ -130,6 +136,61 @@ describe('objects-xlsx: выгрузка и разбор', () => {
     const rows = await parseObjectsWorkbook(buffer);
 
     expect(rows[0].nameStressed).toBe('Хабара́й');
+  });
+
+  it('берёт координаты из ссылки nakarte.me и читает масштаб', async () => {
+    const workbook = new Workbook();
+    const sheet = workbook.addWorksheet('Объекты');
+    sheet.addRow([
+      'ID',
+      'Название',
+      'Тип',
+      'Широта',
+      'Долгота',
+      'Масштаб',
+      'Источник',
+      'nakarte.me',
+      'Действие',
+    ]);
+    sheet.addRow([
+      '10',
+      'Байкал',
+      'озеро',
+      '',
+      '',
+      '13',
+      '',
+      'https://nakarte.me/#m=7/52.47943/108.45703&l=O/Q/R',
+      'обновить',
+    ]);
+
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const rows = await parseObjectsWorkbook(buffer);
+
+    expect(rows[0].latitude).toBeCloseTo(52.47943, 6);
+    expect(rows[0].longitude).toBeCloseTo(108.45703, 6);
+    expect(rows[0].coordSource).toBe('exact');
+    expect(rows[0].mapScale).toBe(13);
+    expect(rows[0].errors).toEqual([]);
+  });
+
+  it('сообщает об ошибке в ссылке nakarte.me, а не пишет наугад', async () => {
+    const workbook = new Workbook();
+    const sheet = workbook.addWorksheet('Объекты');
+    sheet.addRow(['ID', 'Название', 'Тип', 'nakarte.me', 'Действие']);
+    sheet.addRow([
+      '10',
+      'Байкал',
+      'озеро',
+      'https://example.com/#m=7/52.47943/108.45703',
+      'обновить',
+    ]);
+
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const rows = await parseObjectsWorkbook(buffer);
+
+    expect(rows[0].latitude).toBeNull();
+    expect(rows[0].errors.join(' ')).toContain('nakarte.me');
   });
 
   it('отказывает книге без колонки ID, а не создаёт всё подряд', async () => {
@@ -253,6 +314,19 @@ describe('objects-xlsx: план импорта', () => {
 
     expect(wrong.totals.error).toBe(1);
     expect(wrong.items[0].errors.join(' ')).toContain('кроме знаков ударения');
+  });
+
+  it('пишет масштаб карты отдельным изменением', () => {
+    const plan = planObjectsImport(
+      [row({ mapScale: 13 })],
+      existingMap(EXISTING),
+      new Set(['9', '10']),
+    );
+
+    expect(plan.totals.update).toBe(1);
+    expect(plan.items[0].changes).toEqual([
+      { field: 'Масштаб', from: null, to: '13' },
+    ]);
   });
 
   it('ловит чужой ID и родителя, которого нет в справочнике', () => {

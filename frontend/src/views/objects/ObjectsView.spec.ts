@@ -640,18 +640,29 @@ describe('ObjectsView', () => {
     )
   })
 
-  it('карта — только у точечных типов: у озера её нет вовсе', async () => {
+  it('у озера карта есть: площадной объект, масштаб 13', async () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([{ ...MUNKU, type: 'озеро' }])
 
     const wrapper = mount(ObjectsView)
     await flushPromises()
 
-    // Не «сайт координат не публикует», а блока нет совсем: карта озеру
-    // не положена, и обещать её незачем.
-    expect(wrapper.find('[data-test="object-map"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="object-no-coordinates"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
+    const src = wrapper.find('[data-test="object-map-frame"]').attributes('src') ?? ''
+    expect(src).toContain('#m=13/51.719281/100.596998')
+  })
+
+  it('масштаб из книги перекрывает правило карточки', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([
+      { ...MUNKU, type: 'озеро', mapScale: 15 },
+    ])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    const src = wrapper.find('[data-test="object-map-frame"]').attributes('src') ?? ''
+    expect(src).toContain('#m=15/51.719281/100.596998')
   })
 
   it('карта у скальника — тоже точечный тип', async () => {

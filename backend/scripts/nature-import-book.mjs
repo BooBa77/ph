@@ -48,9 +48,11 @@ const COLUMNS = [
   { header: 'Родитель', key: 'parentName', width: 26 },
   { header: 'Широта', key: 'latitude', width: 12 },
   { header: 'Долгота', key: 'longitude', width: 12 },
+  { header: 'Масштаб', key: 'mapScale', width: 10 },
   { header: 'Источник', key: 'coordSource', width: 11 },
+  { header: 'nakarte.me', key: 'nakarteUrl', width: 52 },
   { header: 'Действие', key: 'action', width: 13 },
-  { header: 'Примечание', key: 'note', width: 40 },
+  { header: 'Примечание', key: 'note', width: 44 },
 ];
 
 /**
@@ -122,6 +124,7 @@ async function main() {
                 o.latitude,
                 o.longitude,
                 o.coord_source,
+                o.map_scale,
                 o.parent_id,
                 p.name AS parent_name
            FROM objects o
@@ -192,6 +195,16 @@ async function main() {
         !sameName &&
         matched.name_stressed !== site.name;
 
+      // Площадные объекты (озёра) на сайте часто есть только на схеме
+      // района, а в базе координат ещё нет. Показываем их в книге и
+      // подсказываем поставить «обновить»: сами ничего не пишем.
+      const siteHasCoords =
+        site.latitude !== undefined && site.longitude !== undefined;
+      const coordsFromSite =
+        matched.latitude === null &&
+        matched.type === 'озеро' &&
+        siteHasCoords;
+
       rows.push({
         id: matched.id,
         // «Название в БД» остаётся тем, что уже лежит в базе: сайт часто
@@ -203,7 +216,8 @@ async function main() {
         name: matched.name,
         // Ударение с сайта подставляем сами: это не переименование,
         // а заполнение отдельной колонки, которую иначе пришлось бы
-        // набирать руками.
+        // набирать руками. Но действие остаётся «пропустить»: применит
+        // его человек, поставив «обновить».
         nameStressed: stressFromSite
           ? site.name
           : (matched.name_stressed ?? ''),
@@ -212,18 +226,33 @@ async function main() {
         url: matched.url,
         parentId: matched.parent_id ?? '',
         parentName: matched.parent_name ?? '',
-        latitude: matched.latitude === null ? null : Number(matched.latitude),
-        longitude:
-          matched.longitude === null ? null : Number(matched.longitude),
-        coordSource: matched.coord_source ?? '',
-        action: stressFromSite ? 'обновить' : 'пропустить',
-        note: stressFromSite
-          ? 'ударение с сайта'
-          : sameName
-            ? site.orphan
-              ? 'страница вне списка района'
-              : ''
-            : `на сайте имя «${site.name}» — решите, какое оставить`,
+        latitude: coordsFromSite
+          ? Number(site.latitude)
+          : matched.latitude === null
+            ? null
+            : Number(matched.latitude),
+        longitude: coordsFromSite
+          ? Number(site.longitude)
+          : matched.longitude === null
+            ? null
+            : Number(matched.longitude),
+        coordSource: coordsFromSite
+          ? (site.coordSource ?? '')
+          : (matched.coord_source ?? ''),
+        mapScale:
+          matched.map_scale ??
+          (matched.type === 'озеро' ? 13 : ''),
+        nakarteUrl: '',
+        action: 'пропустить',
+        note: coordsFromSite
+          ? 'координаты со схемы сайта — поставьте «обновить», если нужны'
+          : stressFromSite
+            ? 'ударение с сайта — поставьте «обновить», если нужно'
+            : sameName
+              ? site.orphan
+                ? 'страница вне списка района'
+                : ''
+              : `на сайте имя «${site.name}» — решите, какое оставить`,
       });
       continue;
     }
@@ -251,6 +280,8 @@ async function main() {
         latitude: twin.latitude === null ? null : Number(twin.latitude),
         longitude: twin.longitude === null ? null : Number(twin.longitude),
         coordSource: twin.coord_source ?? '',
+        mapScale: twin.map_scale ?? (twin.type === 'озеро' ? 13 : ''),
+        nakarteUrl: '',
         action: 'пропустить',
         note: `в базе уже есть с другой ссылкой; на сайте ${site.url} — возможно, дубль страницы`,
       });
@@ -258,12 +289,14 @@ async function main() {
     }
 
     // Объекта в базе нет: он появится по действию «создать».
+    const cleanName = stripStress(site.name);
     rows.push({
       id: '',
       // Имя сразу подставлено с сайта — заказчику остаётся его проверить
       // и поправить там, где сайт назвал объект иначе, чем нужно в базе.
-      name: site.name,
-      nameStressed: stripStress(site.name) !== site.name ? site.name : '',
+      // Ударение в рабочее имя не попадает: оно живёт отдельной колонкой.
+      name: cleanName,
+      nameStressed: cleanName !== site.name ? site.name : '',
       siteName: site.name,
       type: site.type,
       url: site.url,
@@ -272,6 +305,8 @@ async function main() {
       latitude: site.latitude ?? null,
       longitude: site.longitude ?? null,
       coordSource: site.coordSource ?? '',
+      mapScale: site.type === 'озеро' ? 13 : '',
+      nakarteUrl: '',
       action: 'создать',
       note: 'в базе нет',
     });
@@ -294,6 +329,8 @@ async function main() {
       latitude: row.latitude === null ? null : Number(row.latitude),
       longitude: row.longitude === null ? null : Number(row.longitude),
       coordSource: row.coord_source ?? '',
+      mapScale: row.map_scale ?? (row.type === 'озеро' ? 13 : ''),
+      nakarteUrl: '',
       action: 'пропустить',
       note: row.url ? 'на сайте не найдено' : 'нет ссылки на сайт',
     });
@@ -361,10 +398,11 @@ function addHelpSheet(workbook) {
     '  если заполнено, отличается от «Название в БД» только знаками ударения.',
     '',
     'Действие уже расставлено, его можно менять:',
-    '  создать   — объекта нет в базе: строка заведёт его (ID пуст);',
-    '  обновить  — заполнено ударение: оно придёт в карточку объекта;',
-    '  пропустить — всё совпадает или имя разошлось: решаете вы.',
+    '  создать    — объекта нет в базе: строка заведёт его (ID пуст);',
+    '  пропустить — объект есть в базе: строка ничего не меняет;',
+    '  обновить   — ставите сами, когда правили строку (имя, координаты, масштаб).',
     '',
+    'Ударение — только в колонке «Название с ударением»; в «Название в БД» его нет.',
     'Если имена разошлись, «Название в БД» оставлено текущим, а имя сайта —',
     'в соседней колонке. Впишите нужное в «Название в БД» и поставьте действие',
     '«обновить» — тогда объект переименуется.',
@@ -372,6 +410,17 @@ function addHelpSheet(workbook) {
     'Остальные колонки заполнены из базы (для новых объектов — с сайта):',
     '  Тип, Ссылка, Родитель (ID), Широта, Долгота, Источник.',
     '  Координаты новых объектов взяты с сайта; у существующих не меняются.',
+    '',
+    'Озёра — площадные объекты. Им проставлен «Масштаб» 13 по умолчанию:',
+    '  в кадр nakarte.me попадает само озеро, а не точка на берегу.',
+    '  Если в базе у озера координат ещё нет, в книге показаны координаты',
+    '  со схемы сайта; поставьте «обновить», чтобы их записать.',
+    '',
+    '«nakarte.me» — необязательная ссылка вида',
+    '  https://nakarte.me/#m=13/52.47943/108.45703 (объект в центре карты).',
+    '  Если она заполнена при действии «создать» или «обновить», координаты',
+    '  берутся из ссылки, а источник становится exact. Сама ссылка в базу не',
+    '  попадает: это способ ввести точку руками.',
     '',
     'Дальше: админка → «Обмен объектами» → выбрать файл → «Проверить файл» →',
     '«Применить». До «Применить» база не меняется, ошибки видно в проверке.',
