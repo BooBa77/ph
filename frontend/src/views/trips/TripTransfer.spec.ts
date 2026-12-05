@@ -249,12 +249,26 @@ async function openMonth(
 ) {
   await wrapper.find('[data-test="transfer-departure-input"]').trigger('click')
 
-  // Календарь открывается на текущем месяце, листаем вперёд до нужного.
+  // Календарь открывается на текущем месяце. Раньше тест листал только
+  // вперёд и держался на дате: после декабря 2026 `PICKED_AT` (ноябрь 2026)
+  // оказывался в прошлом, 36 кликов «вперёд» уводили в декабрь 2029,
+  // и падали обе проверки — сумма отправки и границы похода. Теперь идём
+  // в нужную сторону: месяц может быть и до, и после текущего.
   const title = `${MONTH_NAMES[at.getMonth()]} ${at.getFullYear()}`
-  for (let step = 0; step < 36; step += 1) {
-    if (wrapper.find('#datetime-picker-title').text() === title) break
-    await wrapper.find('[data-test="datetime-next"]').trigger('click')
+  const target = at.getFullYear() * 12 + at.getMonth()
+
+  for (let step = 0; step < 60; step += 1) {
+    const text = wrapper.find('#datetime-picker-title').text()
+    if (text === title) break
+
+    const [monthName, yearText] = text.split(' ')
+    const current = Number(yearText) * 12 + MONTH_NAMES.indexOf(monthName)
+    await wrapper
+      .find(`[data-test="${current < target ? 'datetime-next' : 'datetime-prev'}"]`)
+      .trigger('click')
   }
+
+  expect(wrapper.find('#datetime-picker-title').text()).toBe(title)
 }
 
 /** Выбрать время в своей модалке: нужный месяц, день, 09:00, «ОК». */
