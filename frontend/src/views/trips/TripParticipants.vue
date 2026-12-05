@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
+import { listContactGroups, type ContactGroup } from '@/api/contacts'
 import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { subscribeTripEvents } from '@/api/events'
@@ -900,6 +901,243 @@ function invite(person: UserSearchResult) {
     found.value = []
   })
 }
+
+// ─── Приглашение группы из «Контактов» (05.12.2026) ───
+
+/**
+ * Заказчик: «В походе есть поле „Пригласить пользователя“, нужно добавить
+ * отправление в группу из Контактов». Точка входа — эта панель, а не экран
+ * «Контактов»: приглашение живёт там же, где одиночное, и подчиняется тем же
+ * правам (`canBringPeople`; окончательно решает сервер в `assertCanInvite`).
+ *
+ * **Новой ручки нет.** Каждый участник идёт тем же
+ * `POST /trips/:id/requests` с `direction: 'invite'`, что и одиночное
+ * приглашение: только этот путь пишет системное сообщение, уведомление
+ * и SSE. Второй серверный путь неизбежно разошёлся бы с первым, а состав
+ * и тикеты фронт уже знает — ему остаётся решить, кого пропустить.
+ *
+ * **Пропуск одного не отменяет пачку.** Ошибку человека (409 «уже в походе»,
+ * 400 «без аккаунта», 403) ловим и записываем в итог, остальные идут.
+ */
+const contactGroups = ref<ContactGroup[]>([])
+const groupsLoaded = ref(false)
+const groupsLoading = ref(false)
+const groupsError = ref<string | null>(null)
+const selectedGroupId = ref('')
+const inviteGroupBusy = ref(false)
+const groupSummary = ref<string | null>(null)
+
+/**
+ * Блок группы открыт. Состояние держим в ref, а не в самом `<details>`:
+ * после пачки `load()` на миг убирает вкладку («Загружаем состав…»),
+ * `<details>` пересоздаётся закрытым — и итог, ради которого человек
+ * нажимал кнопку, оказывается спрятан. С привязкой `:open` блок остаётся
+ * раскрытым.
+ */
+const groupBlockOpen = ref(false)
+
+/**
+ * Группа, по которой пачка уже уходила. Нужна для повторной отправки:
+ * после неё все участники уже приглашены, и без этой отметки кнопка
+ * погасла бы навсегда. Повтор — нормальный итог «все пропущены»,
+ * а не ошибка (решение заказчика).
+ */
+const attemptedGroupId = ref<string | null>(null)
+
+const selectedGroup = computed(
+  () => contactGroups.value.find((group) => group.id === selectedGroupId.value) ?? null,
+)
+
+/**
+ * Почему человека не приглашаем. `null` — приглашаем.
+ *
+ * Себя и уже приглашённых сервер отклонил бы (400/409), но пачка не должна
+ * на этом спотыкаться: пропуск — часть нормального итога. Тикет важнее
+ * состава: приглашение создаёт и строку состава, и тикет, а статус
+ * `invited` — признак того же приглашения.
+ */
+function groupSkipReason(userId: string): string | null {
+  if (userId === auth.user?.id) return 'это ты'
+
+  const request = requests.value.find((item) => item.userId === userId)
+  if (request) {
+    if (request.direction === 'invite') return 'уже приглашён'
+
+    return 'уже подал заявку'
+  }
+
+  const participant = participants.value.find((person) => person.userId === userId)
+  if (participant) {
+    return participant.status === 'invited' ? 'уже приглашён' : 'уже в походе'
+  }
+
+  return null
+}
+
+const groupPlan = computed(() =>
+  (selectedGroup.value?.members ?? []).map((member) => ({
+    ...member,
+    skip: groupSkipReason(member.userId),
+  })),
+)
+
+const groupInvitable = computed(() => groupPlan.value.filter((member) => member.skip === null))
+
+const groupSkipped = computed(() =>
+  groupPlan.value.filter((member) => member.skip !== null),
+)
+
+/** «1 человек», «2 человека», «5 человек» — иначе «5 человек» читалось бы кодом. */
+function peopleLabel(count: number): string {
+  const tail = count % 100
+  if (tail >= 11 && tail <= 14) return 'человек'
+
+  const last = count % 10
+  if (last === 1) return 'человек'
+  if (last >= 2 && last <= 4) return 'человека'
+
+  return 'человек'
+}
+
+/**
+ * Превью до отправки: «В группе „Семья“ 5 человек: пригласим 4,
+ * пропустим 1 — уже в походе». Причины пропуска перечисляем, а не считаем
+ * вслепую: человек должен понимать, почему кого-то не позовут.
+ */
+const groupPreview = computed(() => {
+  const group = selectedGroup.value
+  if (group === null) return ''
+
+  const total = group.members.length
+  if (total === 0) return `В группе «${group.name}» пока нет участников.`
+
+  const invite = groupInvitable.value.length
+  const skipped = groupSkipped.value
+  const reasons = [...new Set(skipped.map((member) => member.skip as string))]
+
+  if (invite === 0) {
+    return `В группе «${group.name}» ${total} ${peopleLabel(total)}: приглашать некого — ${reasons.join(', ')}.`
+  }
+
+  const head = `В группе «${group.name}» ${total} ${peopleLabel(total)}: пригласим ${invite}`
+  if (skipped.length === 0) return `${head}.`
+
+  return `${head}, пропустим ${skipped.length} — ${reasons.join(', ')}.`
+})
+
+/**
+ * Кнопка доступна, если в группе есть кого пригласить. Исключение —
+ * повторная отправка той же группы после пачки: тогда все уже приглашены,
+ * но нажатие показывает честный итог «все пропущены».
+ */
+const canSendGroup = computed(
+  () =>
+    selectedGroup.value !== null &&
+    selectedGroup.value.members.length > 0 &&
+    (groupInvitable.value.length > 0 || attemptedGroupId.value === selectedGroup.value.id),
+)
+
+/**
+ * Группы читаем при раскрытии блока, как историю сообщества и «Следы»:
+ * большинству панель приглашения нужна ради поиска по имени, а лишний
+ * запрос на каждое открытие вкладки — лишний запрос.
+ */
+async function loadContactGroups(): Promise<void> {
+  if (groupsLoaded.value || groupsLoading.value) return
+
+  groupsLoading.value = true
+  groupsError.value = null
+
+  try {
+    contactGroups.value = await listContactGroups()
+    groupsLoaded.value = true
+  } catch {
+    groupsError.value = 'Не удалось загрузить группы из «Контактов»'
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+function onGroupsToggle(event: Event): void {
+  const target = event.target as HTMLDetailsElement
+  groupBlockOpen.value = target.open
+  if (target.open) void loadContactGroups()
+}
+
+watch(selectedGroupId, () => {
+  groupSummary.value = null
+  attemptedGroupId.value = null
+})
+
+/**
+ * Разослать приглашения группе.
+ *
+ * После пачки перечитываем состав и тикеты — как после одиночного
+ * приглашения: приглашение сразу добавляет человека в состав, и собирать
+ * новое состояние из ответов руками значило бы показать неправду.
+ *
+ * Итог:
+ * - кто-то приглашён — «Приглашено N. Пропущены: …»;
+ * - все пропущены — тот же итог без «Приглашено», это норма, не ошибка;
+ * - упали все — сообщение об ошибке, пустого итога не показываем.
+ */
+async function inviteGroup(): Promise<void> {
+  const group = selectedGroup.value
+  if (group === null || inviteGroupBusy.value || !canSendGroup.value) return
+
+  const skipped = groupSkipped.value.map((member) => ({
+    name: member.displayName,
+    reason: member.skip as string,
+  }))
+  const failed: { name: string; reason: string }[] = []
+  let invited = 0
+
+  inviteGroupBusy.value = true
+  groupSummary.value = null
+  actionError.value = null
+
+  for (const member of groupInvitable.value) {
+    try {
+      await createRequest(props.trip.id, {
+        direction: 'invite',
+        userId: member.userId,
+      })
+      invited += 1
+    } catch (problem) {
+      failed.push({
+        name: member.displayName,
+        reason:
+          problem instanceof ApiError ? problem.message : 'не удалось пригласить',
+      })
+    }
+  }
+
+  await load()
+  attemptedGroupId.value = group.id
+
+  // Родителя здесь не дёргаем (`emit('changed')`): его `load()` поднимает
+  // «Загружаем поход…» и монтирует вкладку заново — вместе с итогом пачки,
+  // который человек только что ждёт. Состав и тикеты уже перечитаны
+  // выше; права и шапка похода от приглашения чужих людей не меняются.
+
+  const failedText = failed.map((item) => `${item.name} — ${item.reason}`).join('; ')
+
+  if (invited === 0 && failed.length > 0) {
+    actionError.value = `Не удалось пригласить никого: ${failedText}`
+  } else {
+    const parts: string[] = []
+    if (invited > 0) parts.push(`Приглашено ${invited}.`)
+    if (skipped.length > 0) {
+      parts.push(
+        `Пропущены: ${skipped.map((item) => `${item.name} — ${item.reason}`).join('; ')}.`,
+      )
+    }
+    if (failed.length > 0) parts.push(`Не удалось: ${failedText}.`)
+    groupSummary.value = parts.length > 0 ? parts.join(' ') : null
+  }
+
+  inviteGroupBusy.value = false
+}
 </script>
 
 <template>
@@ -1142,6 +1380,87 @@ function invite(person: UserSearchResult) {
         >
           Никого не нашлось.
         </p>
+
+        <!--
+          Приглашение группы из «Контактов» (05.12.2026). Свёрнуто, чтобы
+          не спорить с поиском по имени; группы читаются при первом
+          раскрытии. Выбранная группа рассылает приглашения всем, кого
+          можно позвать, — пропуски попадают в итог, а не отменяют пачку.
+        -->
+        <details
+          class="rounded-xl border border-border bg-field/40 px-3 py-2"
+          :open="groupBlockOpen"
+          data-test="invite-group"
+          @toggle="onGroupsToggle"
+        >
+          <summary
+            class="cursor-pointer select-none text-sm font-medium text-text"
+            data-test="invite-group-summary-title"
+          >
+            Пригласить группу из «Контактов»
+          </summary>
+
+          <div class="flex flex-col gap-2 pt-2">
+            <p v-if="groupsLoading" class="text-sm text-muted" data-test="invite-group-loading">
+              Загружаем группы…
+            </p>
+
+            <p v-else-if="groupsError" class="text-sm text-red-600" data-test="invite-group-error">
+              {{ groupsError }}
+            </p>
+
+            <p
+              v-else-if="groupsLoaded && contactGroups.length === 0"
+              class="text-sm text-muted"
+              data-test="invite-group-empty"
+            >
+              В «Контактах» пока нет групп. Создать их можно в разделе «Контакты».
+            </p>
+
+            <template v-else-if="contactGroups.length > 0">
+              <label class="flex flex-col gap-1 text-xs text-muted">
+                Группа
+                <select
+                  v-model="selectedGroupId"
+                  class="w-full cursor-pointer rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                  data-test="invite-group-select"
+                >
+                  <option value="">Выбери группу</option>
+                  <option v-for="group in contactGroups" :key="group.id" :value="group.id">
+                    {{ group.name }} ({{ group.members.length }})
+                  </option>
+                </select>
+              </label>
+
+              <p
+                v-if="groupPreview"
+                class="text-sm text-muted"
+                data-test="invite-group-preview"
+              >
+                {{ groupPreview }}
+              </p>
+
+              <button
+                type="button"
+                class="cursor-pointer self-start rounded-xl border border-primary bg-primary px-4 py-2 text-sm text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                :disabled="!canSendGroup || inviteGroupBusy"
+                data-test="invite-group-submit"
+                @click="inviteGroup"
+              >
+                {{ inviteGroupBusy ? 'Приглашаем…' : 'Пригласить группу' }}
+              </button>
+            </template>
+
+            <p
+              v-if="groupSummary"
+              class="text-sm text-text"
+              role="status"
+              data-test="invite-group-summary"
+            >
+              {{ groupSummary }}
+            </p>
+          </div>
+        </details>
       </div>
 
       <!--

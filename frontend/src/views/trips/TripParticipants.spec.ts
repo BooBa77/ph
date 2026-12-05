@@ -4,6 +4,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { User } from '@/api/types'
+import type { ContactGroup } from '@/api/contacts'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
 import type { Trip, TripParticipant, TripRequest } from '@/types/trips'
@@ -37,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   createVirtualParticipant: vi.fn(),
   addVirtualParticipant: vi.fn(),
   getTripDeparture: vi.fn(),
+  listContactGroups: vi.fn(),
   subscribeTripEvents: vi.fn(),
   subscribeConversationEvents: vi.fn(),
   openDirectConversation: vi.fn(),
@@ -82,6 +84,10 @@ vi.mock('@/api/users', () => ({
 
 vi.mock('@/api/finance', () => ({
   getTripDeparture: mocks.getTripDeparture,
+}))
+
+vi.mock('@/api/contacts', () => ({
+  listContactGroups: mocks.listContactGroups,
 }))
 
 vi.mock('@/api/conversations', () => ({
@@ -146,6 +152,27 @@ function ticket(overrides: Partial<TripRequest> = {}): TripRequest {
   }
 }
 
+/** Человек в кастомной группе «Контактов». */
+function groupMember(userId: string, displayName: string) {
+  return {
+    userId,
+    displayName,
+    avatarUrl: null,
+    addedAt: '2026-12-01T10:00:00.000Z',
+  }
+}
+
+/** Кастомная группа из «Контактов» (05.12.2026). */
+function contactGroup(overrides: Partial<ContactGroup> = {}): ContactGroup {
+  return {
+    id: 'g-1',
+    name: 'Семья',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    members: [groupMember('u-anna', 'Анна'), groupMember('u-petr', 'Пётр')],
+    ...overrides,
+  }
+}
+
 /** Войти как конкретный человек: вкладка смотрит на id из auth-store. */
 function signIn(id: string) {
   const auth = useAuthStore()
@@ -181,6 +208,17 @@ async function open(
   return wrapper
 }
 
+/**
+ * Раскрыть блок «Пригласить группу из „Контактов“»: `open` + `toggle`,
+ * как это делает браузер. Группы читаются лениво.
+ */
+async function openGroupBlock(wrapper: VueWrapper): Promise<void> {
+  const details = wrapper.find('[data-test="invite-group"]')
+  ;(details.element as HTMLDetailsElement).open = true
+  await details.trigger('toggle')
+  await flushPromises()
+}
+
 describe('TripParticipants', () => {
   enableAutoUnmount(afterEach)
 
@@ -213,6 +251,7 @@ describe('TripParticipants', () => {
     mocks.subscribeTripEvents.mockReturnValue(() => {})
     mocks.subscribeConversationEvents.mockReturnValue(() => {})
     mocks.openDirectConversation.mockResolvedValue({ id: '77' })
+    mocks.listContactGroups.mockResolvedValue([])
   })
 
   it('показывает состав с ролями и статусами', async () => {
@@ -592,6 +631,188 @@ describe('TripParticipants', () => {
 
     expect(wrapper.find('[data-test="invite-candidates"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="invite-nothing"]').exists()).toBe(true)
+  })
+
+  // ─── Приглашение группы из «Контактов» (05.12.2026) ───
+
+  it('группа: превью считает, кого пригласим и кого пропустим', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([
+      contactGroup({
+        members: [
+          groupMember('u-anna', 'Анна'),
+          groupMember('u-petr', 'Пётр'),
+          groupMember('u-going', 'Гоша'),
+        ],
+      }),
+    ])
+
+    const wrapper = await open([
+      person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true }),
+      person({ userId: 'u-going', displayName: 'Гоша' }),
+    ])
+
+    // Группы не читаются, пока блок свёрнут: лишнего запроса нет.
+    expect(mocks.listContactGroups).not.toHaveBeenCalled()
+
+    await openGroupBlock(wrapper)
+    expect(mocks.listContactGroups).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+
+    const preview = wrapper.find('[data-test="invite-group-preview"]').text()
+    expect(preview).toContain('В группе «Семья» 3 человека')
+    expect(preview).toContain('пригласим 2')
+    expect(preview).toContain('пропустим 1 — уже в походе')
+  })
+
+  it('группа: приглашает всех и показывает итог, состав перечитан', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([contactGroup()])
+
+    const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })])
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.createRequest).toHaveBeenCalledTimes(2)
+    expect(mocks.createRequest).toHaveBeenNthCalledWith(1, '7', {
+      direction: 'invite',
+      userId: 'u-anna',
+    })
+    expect(mocks.createRequest).toHaveBeenNthCalledWith(2, '7', {
+      direction: 'invite',
+      userId: 'u-petr',
+    })
+    // Состав и тикеты перечитаны после пачки, как после одиночного приглашения.
+    expect(mocks.listParticipants).toHaveBeenCalledTimes(2)
+    expect(mocks.listRequests).toHaveBeenCalledTimes(2)
+
+    expect(wrapper.find('[data-test="invite-group-summary"]').text()).toBe('Приглашено 2.')
+  })
+
+  it('группа: себя и уже приглашённых пропускает, остальных зовёт', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([
+      contactGroup({
+        members: [
+          groupMember(ORGANIZER, 'Я'),
+          groupMember('u-petr', 'Пётр'),
+          groupMember('u-anna', 'Анна'),
+        ],
+      }),
+    ])
+
+    const wrapper = await open(
+      [person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })],
+      [ticket({ userId: 'u-petr', displayName: 'Пётр', direction: 'invite' })],
+    )
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+
+    const preview = wrapper.find('[data-test="invite-group-preview"]').text()
+    expect(preview).toContain('пригласим 1')
+    expect(preview).toContain('пропустим 2 — это ты, уже приглашён')
+
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.createRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.createRequest).toHaveBeenCalledWith('7', {
+      direction: 'invite',
+      userId: 'u-anna',
+    })
+    expect(wrapper.find('[data-test="invite-group-summary"]').text()).toBe(
+      'Приглашено 1. Пропущены: Я — это ты; Пётр — уже приглашён.',
+    )
+  })
+
+  it('группа: ошибка одного не отменяет остальных', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([contactGroup()])
+    mocks.createRequest.mockRejectedValueOnce(new Error('сеть'))
+
+    const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })])
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    // Анна упала, Пётр всё равно приглашён.
+    expect(mocks.createRequest).toHaveBeenCalledTimes(2)
+    const summary = wrapper.find('[data-test="invite-group-summary"]').text()
+    expect(summary).toContain('Приглашено 1.')
+    expect(summary).toContain('Не удалось: Анна — не удалось пригласить.')
+  })
+
+  it('группа: если упали все — ошибка, а не пустой итог', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([contactGroup()])
+    mocks.createRequest.mockRejectedValue(new Error('сеть'))
+
+    const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })])
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="participants-action-error"]').text()).toContain(
+      'Не удалось пригласить никого',
+    )
+    expect(wrapper.find('[data-test="invite-group-summary"]').exists()).toBe(false)
+  })
+
+  it('группа: повторная отправка — все пропущены, это нормальный итог', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([
+      contactGroup({ members: [groupMember('u-anna', 'Анна')] }),
+    ])
+
+    const organizer = person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })
+    const wrapper = await open([organizer])
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+
+    // После пачки сервер вернёт Анну уже приглашённой — так и проверяем
+    // повтор: состав и тикеты перечитываются, кнопка не гаснет.
+    mocks.listParticipants.mockResolvedValue([
+      organizer,
+      person({ userId: 'u-anna', displayName: 'Анна', status: 'invited' }),
+    ])
+    mocks.listRequests.mockResolvedValue([
+      ticket({ userId: 'u-anna', displayName: 'Анна', direction: 'invite' }),
+    ])
+
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="invite-group-summary"]').text()).toBe('Приглашено 1.')
+
+    await wrapper.find('[data-test="invite-group-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.createRequest).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="invite-group-summary"]').text()).toBe(
+      'Пропущены: Анна — уже приглашён.',
+    )
+    expect(wrapper.find('[data-test="participants-action-error"]').exists()).toBe(false)
+  })
+
+  it('группа без участников: подпись и кнопка недоступна', async () => {
+    signIn(ORGANIZER)
+    mocks.listContactGroups.mockResolvedValue([
+      contactGroup({ members: [] }),
+    ])
+
+    const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })])
+    await openGroupBlock(wrapper)
+    await wrapper.find('[data-test="invite-group-select"]').setValue('g-1')
+
+    expect(wrapper.find('[data-test="invite-group-preview"]').text()).toContain(
+      'пока нет участников',
+    )
+    expect(wrapper.find('[data-test="invite-group-submit"]').attributes('disabled')).toBeDefined()
   })
 
   it('сбой действия показывается, а не глотается', async () => {
