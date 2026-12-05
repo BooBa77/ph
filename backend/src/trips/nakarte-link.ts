@@ -24,6 +24,15 @@ export interface NakarteLink {
   name: string | null;
   /** Сколько путевых точек `nktp` было в ссылке. */
   pointCount: number;
+  /**
+   * Идентификатор трека `nktl` (05.12.2026).
+   *
+   * Это не имя и не координата: `nktl` — ключ на `tracks.nakarte.me`,
+   * и имя/точку можно узнать только сетевым запросом и разбором protobuf.
+   * Сам парсер остаётся сетевым-нейтральным: он только достаёт ключ,
+   * а ходит за треком отдельный сервис.
+   */
+  trackId: string | null;
 }
 
 interface NakartePoint {
@@ -99,7 +108,25 @@ export function parseNakarteLink(
     zoom: Number.isInteger(zoom) && zoom >= 1 && zoom <= 19 ? zoom : null,
     name: points.length === 1 ? points[0].name : null,
     pointCount: points.length,
+    trackId: parseTrackId(parts),
   };
+}
+
+/**
+ * `nktl=<url-safe base64>` — ключ трека на nakarte.
+ *
+ * Ключ состоит из символов base64url; всё остальное — мусор, и в URL
+ * к чужому серверу его лучше не подставлять. Несколько `nktl` в ссылке
+ * (склеенный трек) не поддерживаем: неясно, чьё имя брать, — пусть имя
+ * впишут руками.
+ */
+function parseTrackId(parts: string[]): string | null {
+  const values = parts
+    .filter((part) => part.startsWith('nktl='))
+    .map((part) => part.slice(5).trim())
+    .filter((value) => /^[A-Za-z0-9_-]+$/.test(value));
+
+  return values.length === 1 ? values[0] : null;
 }
 
 /**

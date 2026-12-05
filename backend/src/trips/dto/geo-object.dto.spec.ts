@@ -62,3 +62,32 @@ describe('GeoObjectDto: координаты', () => {
     expect(dto.url).toContain('munku');
   });
 });
+
+describe('GeoObjectDto: автор', () => {
+  it('у импортированного объекта автора и даты нет', () => {
+    const dto = GeoObjectDto.from(object());
+
+    expect(dto.author).toBeNull();
+    expect(dto.createdAt).toBeNull();
+  });
+
+  it('авторский объект отдаёт имя, аватарку и дату создания', () => {
+    const dto = GeoObjectDto.from(
+      object({
+        author: {
+          id: 'author-1',
+          displayName: 'Борис',
+          avatarUrl: '/uploads/boris.webp',
+        } as unknown as GeoObject['author'],
+        createdAt: new Date('2026-12-05T10:15:00.000Z'),
+      }),
+    );
+
+    expect(dto.author).toEqual({
+      id: 'author-1',
+      displayName: 'Борис',
+      avatarUrl: '/uploads/boris.webp',
+    });
+    expect(dto.createdAt).toBe('2026-12-05T10:15:00.000Z');
+  });
+});

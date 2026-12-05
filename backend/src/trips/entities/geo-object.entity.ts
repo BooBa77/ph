@@ -8,6 +8,8 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 
+import { User } from '../../users/entities/user.entity';
+
 /**
  * Географический объект — справочник целей и точек маршрута.
  *
@@ -155,4 +157,38 @@ export class GeoObject {
   @ManyToOne(() => GeoObject, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'parent_id' })
   parent: GeoObject | null;
+
+  /**
+   * Автор объекта (05.12.2026).
+   *
+   * `NULL` — объект пришёл из справочника nature.baikal.ru. Это не «автор
+   * неизвестен», а именно импорт: у таких объектов карточку не правит никто,
+   * а координаты уточняет картограф. У объекта, заведённого исследователем
+   * через `POST /api/objects`, здесь стоит его `users.id`; правит и удаляет
+   * такой объект только автор.
+   *
+   * `ON DELETE SET NULL` — потому что NULL здесь означает «импортированный»:
+   * если человека когда-нибудь удалят физически, объект станет обычным
+   * объектом справочника и перейдёт картографам. Мягкое удаление
+   * (`users.deleted_at`) строку не трогает, и автор остаётся автором.
+   */
+  @Index('IDX_objects_author_user_id')
+  @Column({ name: 'author_user_id', type: 'uuid', nullable: true })
+  authorUserId: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'author_user_id',
+    foreignKeyConstraintName: 'FK_objects_author',
+  })
+  author: User | null;
+
+  /**
+   * Когда объект создан. `NULL` у всего, что было в справочнике до
+   * 05.12.2026: даты импорта никто не сохранял, и выдумывать её нельзя —
+   * в карточке лучше пусто, чем «создано 05.12.2026» у импортированной
+   * вершины.
+   */
+  @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
+  createdAt: Date | null;
 }

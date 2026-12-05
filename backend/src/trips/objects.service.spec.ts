@@ -66,7 +66,7 @@ describe('ObjectsService: дочерние объекты', () => {
 
     expect(repository.find).toHaveBeenCalledWith({
       where: { parentId: '1760' },
-      relations: { parent: true },
+      relations: { parent: true, author: true },
       order: { type: 'ASC', name: 'ASC' },
     });
     expect(result.objects).toHaveLength(1);

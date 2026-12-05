@@ -31,7 +31,10 @@ export class ProjectHistoryEntry {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
 
-  /** Код события: `object_created`, `object_coordinates_refined`. */
+  /**
+   * Код события: `object_created`, `object_coordinates_refined`,
+   * `object_updated`, `object_deleted`.
+   */
   @Column({ type: 'varchar', length: 60 })
   event: string;
 

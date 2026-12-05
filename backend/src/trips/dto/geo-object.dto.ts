@@ -19,6 +19,35 @@ import type { GeoObject } from '../entities/geo-object.entity';
  * на Олхинском плато), и выбирать цель в списке, где написано просто
  * «Витязь», невозможно — нужен родитель рядом с именем.
  */
+/**
+ * Автор объекта наружу (05.12.2026).
+ *
+ * Только то, что нужно карточке: имя, аватарка и id для проверки «это мой
+ * объект». Почты и города здесь нет — карточка справочника не профайл.
+ */
+export class GeoObjectAuthorDto {
+  @ApiProperty({ description: 'Id автора', example: '90ca6b06-…' })
+  id: string;
+
+  @ApiProperty({ description: 'Имя автора', example: 'Борис' })
+  displayName: string;
+
+  @ApiProperty({ description: 'URL аватарки', nullable: true })
+  avatarUrl: string | null;
+
+  static from(user: {
+    id: string;
+    displayName: string;
+    avatarUrl: string | null;
+  }): GeoObjectAuthorDto {
+    return {
+      id: user.id,
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl,
+    };
+  }
+}
+
 export class GeoObjectDto {
   @ApiProperty({ description: 'Id объекта', example: '10' })
   id: string;
@@ -105,6 +134,25 @@ export class GeoObjectDto {
   })
   parentName: string | null;
 
+  /**
+   * Автор объекта (05.12.2026). `null` — объект с nature.baikal.ru:
+   * в карточке вместо автора показывается ссылка на сайт.
+   */
+  @ApiProperty({
+    description: 'Автор объекта. null — объект импортирован с сайта',
+    type: () => GeoObjectAuthorDto,
+    nullable: true,
+  })
+  author: GeoObjectAuthorDto | null;
+
+  /** Дата создания; `null` — объект был в справочнике до 05.12.2026. */
+  @ApiProperty({
+    description: 'Дата создания объекта',
+    example: '2026-12-05T10:15:00.000Z',
+    nullable: true,
+  })
+  createdAt: string | null;
+
   static from(object: GeoObject): GeoObjectDto {
     return {
       id: object.id,
@@ -118,6 +166,8 @@ export class GeoObjectDto {
       mapScale: object.mapScale,
       parentId: object.parentId,
       parentName: object.parent?.name ?? null,
+      author: object.author ? GeoObjectAuthorDto.from(object.author) : null,
+      createdAt: object.createdAt?.toISOString() ?? null,
     };
   }
 }

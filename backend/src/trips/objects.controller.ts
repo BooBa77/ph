@@ -8,6 +8,7 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   StreamableFile,
@@ -18,6 +19,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBody,
   ApiConsumes,
+  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -33,6 +35,7 @@ import {
 import {
   CreateObjectByResearcherDto,
   RefineObjectCoordinatesDto,
+  UpdateObjectByAuthorDto,
 } from './dto/object-submission.dto';
 import { ObjectRelationsDto } from './dto/object-relations.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
@@ -54,9 +57,10 @@ const IMPORT_FILE_LIMIT_BYTES = 5 * 1024 * 1024;
 /**
  * Справочник географических объектов.
  *
- * Пользователь его читает. С 05.12.2026 два узких действия открыты группам:
- * картограф уточняет координаты ссылкой nakarte.me (`POST :id/coordinates`),
- * исследователь добавляет объект (`POST /objects`). Остальное — админ:
+ * Пользователь его читает. С 05.12.2026 к нему добавлены действия людей,
+ * а не админки: картограф уточняет координаты ссылкой nakarte.me
+ * (`POST :id/coordinates`), исследователь добавляет объект (`POST /objects`),
+ * автор правит и удаляет свой (`PATCH`/`DELETE :id`). Остальное — админ:
  * книга XLSX (`export.xlsx` и `import/*`) или скрипты. Нужен фронтенду,
  * чтобы выбирать цель похода — без него форма создания похода не может
  * предложить ничего, кроме вписанного руками id.
@@ -118,6 +122,43 @@ export class ObjectsController {
     @Body() dto: RefineObjectCoordinatesDto,
   ): Promise<GeoObjectDto> {
     return this.submissions.refineCoordinates(authUser.id, String(id), dto);
+  }
+
+  /**
+   * Правка своего объекта автором (05.12.2026).
+   *
+   * Заказчик: автор правит свой объект, даже не будучи картографом; чужой
+   * картограф его объект не правит. Поэтому проверка здесь не групповая,
+   * а по `objects.author_user_id`. У импортированного объекта автора нет —
+   * ему отвечаем 403, его карточку не меняет никто.
+   */
+  @Patch(':id')
+  @ApiOperation({ summary: 'Изменить свой объект' })
+  @ApiOkResponse({ type: GeoObjectDto })
+  async updateByAuthor(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateObjectByAuthorDto,
+  ): Promise<GeoObjectDto> {
+    return this.submissions.updateObject(authUser.id, String(id), dto);
+  }
+
+  /**
+   * Удалить свой объект (05.12.2026).
+   *
+   * Только автор. Если на объект ссылаются дети, походы или маршруты,
+   * сервис отвечает 409 и объясняет, что мешает, — молчаливое «нельзя»
+   * человеку ничего не говорит.
+   */
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Удалить свой объект' })
+  @ApiNoContentResponse({ description: 'Объект удалён' })
+  async deleteByAuthor(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.submissions.deleteObject(authUser.id, String(id));
   }
 
   /**

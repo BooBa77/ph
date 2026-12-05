@@ -6,12 +6,14 @@ import { ApiError } from '@/api/errors'
 import {
   cancelObjectVisited,
   createObject,
+  deleteObject,
   getObjectRelations,
   listDistricts,
   listObjectChildren,
   listObjectsByIds,
   markObjectVisited,
   refineObjectCoordinates,
+  updateObject,
 } from '@/api/objects'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -120,6 +122,26 @@ const auth = useAuthStore()
 const userGroups = computed(() => auth.user?.groups ?? [])
 const canRefineCoordinates = computed(() => userGroups.value.includes('cartographers'))
 const canAddObjects = computed(() => userGroups.value.includes('researchers'))
+
+/**
+ * Автор объекта (05.12.2026).
+ *
+ * `selected.author` приходит с сервера: `null` — объект импортирован
+ * с nature.baikal.ru. Свой объект автор правит и удаляет сам, даже если
+ * он не картограф; чужой картограф тоже не правит. Это только видимость
+ * кнопок — ручки всё равно проверяют авторство в базе.
+ */
+const isOwnObject = computed(
+  () => selected.value?.author != null && selected.value.author.id === auth.user?.id,
+)
+
+/**
+ * Поле картографа — только у импортированного объекта. У авторского
+ * координаты меняет автор через правку карточки, а не картограф.
+ */
+const canRefineSelected = computed(
+  () => canRefineCoordinates.value && selected.value?.author == null,
+)
 
 /**
  * Типы, которые можно завести кнопкой исследователя. Совпадает с
@@ -336,6 +358,37 @@ const refineError = ref<string | null>(null)
 const refineSuccess = ref<string | null>(null)
 
 /**
+ * Правка своего объекта (05.12.2026).
+ *
+ * Отдельное состояние, а не переиспользование формы исследователя: у правки
+ * другие поля (район уже выбран, ссылка необязательна) и другой ответ —
+ * объект остаётся открытым. Форма живёт в карточке, чтобы человек не терял
+ * место, где смотрел объект.
+ */
+const editOpen = ref(false)
+const editName = ref('')
+const editType = ref('вершина')
+const editDistrict = ref<GeoObject | null>(null)
+const editDistrictQuery = ref('')
+const editNakarteUrl = ref('')
+const editSaving = ref(false)
+const editError = ref<string | null>(null)
+
+/** Удаление в два шага: «Удалить» → «Точно удалить?», без browser confirm. */
+const deleteArmed = ref(false)
+const deleteSaving = ref(false)
+const deleteError = ref<string | null>(null)
+
+/** Районы для формы правки: тот же загруженный список, своя подстрока. */
+const filteredEditDistricts = computed(() => {
+  const query = editDistrictQuery.value.trim().toLowerCase()
+  const all = districts.value ?? []
+  if (query === '') return all
+
+  return all.filter((district) => district.name.toLowerCase().includes(query))
+})
+
+/**
  * Человек в списке бывалых: у похода — дата похода, у ручной отметки — то,
  * что человек помнит. «Был(а)» без рода: пола в ответе нет, а выдумывать
  * его по имени — хуже, чем нейтральная форма.
@@ -420,6 +473,130 @@ async function submitRefine(): Promise<void> {
       problem instanceof ApiError ? problem.message : 'Не удалось обновить координаты'
   } finally {
     refineSaving.value = false
+  }
+}
+
+/**
+ * Открыть правку своего объекта.
+ *
+ * Поля заполняются текущими значениями, район ищется в уже загруженном
+ * списке. Ссылку не подставляем: пустое поле означает «координаты
+ * не трогать», а не «стереть».
+ */
+async function startEdit(): Promise<void> {
+  const object = selected.value
+  if (object === null || !isOwnObject.value) return
+
+  editOpen.value = true
+  editError.value = null
+  deleteArmed.value = false
+  deleteError.value = null
+  editName.value = object.name
+  editType.value = object.type
+  editDistrict.value =
+    districts.value?.find((district) => district.id === object.parentId) ?? null
+  editDistrictQuery.value = ''
+  editNakarteUrl.value = ''
+  await loadDistricts()
+
+  // Районы загрузились уже после открытия формы: подставляем текущий,
+  // иначе человек видел бы пустое поле «Район» и должен был выбирать его
+  // заново, хотя объект никуда не переезжает.
+  if (editOpen.value && editDistrict.value === null && selected.value !== null) {
+    editDistrict.value =
+      districts.value?.find((district) => district.id === selected.value?.parentId) ??
+      null
+  }
+}
+
+function cancelEdit(): void {
+  editOpen.value = false
+  editError.value = null
+  editName.value = ''
+  editDistrict.value = null
+  editDistrictQuery.value = ''
+  editNakarteUrl.value = ''
+}
+
+function chooseEditDistrict(object: GeoObject): void {
+  if (object.type !== 'район') {
+    editError.value = 'Районом может быть только объект типа «район»'
+    return
+  }
+
+  editDistrict.value = object
+  editDistrictQuery.value = ''
+  editError.value = null
+}
+
+/** Сохранить правку: сервер сам проверит авторство и дубли. */
+async function submitEdit(): Promise<void> {
+  const object = selected.value
+  const district = editDistrict.value
+  if (object === null || !isOwnObject.value || editSaving.value) return
+
+  const name = editName.value.trim()
+  if (name === '') {
+    editError.value = 'Название не может быть пустым'
+    return
+  }
+  if (district === null) {
+    editError.value = 'Выберите район'
+    return
+  }
+
+  editSaving.value = true
+  editError.value = null
+
+  try {
+    const updated = await updateObject(object.id, {
+      name,
+      type: editType.value,
+      parentId: district.id,
+      nakarteUrl: editNakarteUrl.value.trim() || undefined,
+    })
+
+    selected.value = updated
+    editOpen.value = false
+    notice.value = `Объект «${updated.name}» обновлён`
+  } catch (problem) {
+    editError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось сохранить объект'
+  } finally {
+    editSaving.value = false
+  }
+}
+
+/** Первый шаг удаления: показать подтверждение вместо browser confirm. */
+function armDelete(): void {
+  if (!isOwnObject.value) return
+  deleteArmed.value = true
+  deleteError.value = null
+}
+
+function cancelDelete(): void {
+  deleteArmed.value = false
+  deleteError.value = null
+}
+
+/** Удалить свой объект. После успеха карточка закрывается. */
+async function submitDelete(): Promise<void> {
+  const object = selected.value
+  if (object === null || !isOwnObject.value || deleteSaving.value) return
+
+  deleteSaving.value = true
+  deleteError.value = null
+
+  try {
+    await deleteObject(object.id)
+    deleteSaving.value = false
+    deleteArmed.value = false
+    clearSelection()
+    notice.value = `Объект «${object.name}» удалён`
+  } catch (problem) {
+    deleteError.value =
+      problem instanceof ApiError ? problem.message : 'Не удалось удалить объект'
+    deleteSaving.value = false
   }
 }
 
@@ -508,7 +685,10 @@ async function submitCreate(): Promise<void> {
   }
 }
 
-async function loadObject(id: string, remember?: string): Promise<void> {  isLoading.value = true
+async function loadObject(id: string, remember?: string): Promise<void> {
+  cancelEdit()
+  cancelDelete()
+  isLoading.value = true
   error.value = null
 
   try {
@@ -571,6 +751,8 @@ function choose(object: GeoObject): void {
   refineUrl.value = ''
   refineError.value = null
   refineSuccess.value = null
+  cancelEdit()
+  cancelDelete()
   void router.replace({ query: { ...route.query, object: object.id } })
 }
 
@@ -870,6 +1052,8 @@ function openChild(child: GeoObject): void {
 
   selected.value = child
   error.value = null
+  cancelEdit()
+  cancelDelete()
   trail.value = [...trail.value, current.id]
   void router.replace({ query: { ...route.query, object: child.id } })
 }
@@ -879,6 +1063,8 @@ function clearSelection(): void {
   selected.value = null
   error.value = null
   notice.value = null
+  cancelEdit()
+  cancelDelete()
   void router.replace({ query: {} })
 }
 </script>
@@ -1144,15 +1330,203 @@ function clearSelection(): void {
             </p>
           </div>
 
-          <button
-            type="button"
-            class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-muted transition-colors hover:border-primary hover:text-text"
-            data-test="object-clear"
-            @click="clearSelection"
-          >
-            Сменить
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <!--
+              Инструменты автора (05.12.2026): только у своего объекта.
+              Импортированный объект (`author === null`) не правит никто,
+              поэтому кнопок нет — картограф уточняет только координаты.
+            -->
+            <button
+              v-if="isOwnObject && !editOpen"
+              type="button"
+              class="cursor-pointer rounded-lg border border-primary px-2 py-1 text-xs text-primary transition-colors hover:bg-primary/5"
+              data-test="object-edit-start"
+              @click="startEdit"
+            >
+              Редактировать
+            </button>
+            <button
+              v-if="isOwnObject && !deleteArmed"
+              type="button"
+              class="cursor-pointer rounded-lg border border-red-300 px-2 py-1 text-xs text-red-700 transition-colors hover:bg-red-50"
+              data-test="object-delete-start"
+              @click="armDelete"
+            >
+              Удалить
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-muted transition-colors hover:border-primary hover:text-text"
+              data-test="object-clear"
+              @click="clearSelection"
+            >
+              Сменить
+            </button>
+          </div>
         </div>
+
+        <!--
+          Подтверждение удаления в два шага: browser confirm в тестах
+          и на мобильных ведёт себя по-разному, а «Точно удалить?» честно
+          показывает, что произойдёт.
+        -->
+        <div
+          v-if="isOwnObject && deleteArmed"
+          class="mt-3 rounded-xl border border-red-200 bg-red-50 p-3"
+          data-test="object-delete-confirm"
+        >
+          <p class="text-sm text-red-800">
+            Удалить объект «{{ selected.name }}» из справочника? Это действие
+            необратимо.
+          </p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="cursor-pointer rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+              :disabled="deleteSaving"
+              data-test="object-delete-submit"
+              @click="submitDelete"
+            >
+              {{ deleteSaving ? 'Удаляем…' : 'Точно удалить' }}
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+              :disabled="deleteSaving"
+              data-test="object-delete-cancel"
+              @click="cancelDelete"
+            >
+              Отмена
+            </button>
+          </div>
+          <p
+            v-if="deleteError"
+            class="mt-2 text-sm text-red-700"
+            data-test="object-delete-error"
+          >
+            {{ deleteError }}
+          </p>
+        </div>
+
+        <!-- Правка своего объекта: имя, тип, район и необязательная точка. -->
+        <section
+          v-if="isOwnObject && editOpen"
+          class="mt-3 rounded-xl border border-border bg-bg p-3"
+          data-test="object-edit-form"
+        >
+          <h4 class="text-sm font-semibold text-text">Правка объекта</h4>
+
+          <div class="mt-2 space-y-3">
+            <label class="block text-sm text-muted">
+              Название
+              <input
+                v-model="editName"
+                type="text"
+                maxlength="200"
+                class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                data-test="object-edit-name"
+              />
+            </label>
+
+            <label class="block text-sm text-muted">
+              Тип
+              <select
+                v-model="editType"
+                class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text"
+                data-test="object-edit-type"
+              >
+                <option v-for="type in CREATABLE_OBJECT_TYPES" :key="type" :value="type">
+                  {{ type }}
+                </option>
+              </select>
+            </label>
+
+            <div class="text-sm text-muted">
+              <p>Район</p>
+
+              <div
+                v-if="editDistrict"
+                class="mt-1 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2"
+                data-test="object-edit-district"
+              >
+                <span class="text-text">{{ editDistrict.name }}</span>
+                <button
+                  type="button"
+                  class="ml-auto cursor-pointer text-xs text-muted underline decoration-border underline-offset-2 hover:text-text"
+                  @click="editDistrict = null"
+                >
+                  Сменить
+                </button>
+              </div>
+
+              <div v-else class="mt-1">
+                <input
+                  v-model="editDistrictQuery"
+                  type="search"
+                  placeholder="Начни вводить название района"
+                  class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                  data-test="object-edit-district-search"
+                />
+                <ul
+                  v-if="districts !== null"
+                  class="mt-1 max-h-40 overflow-y-auto rounded-xl border border-border"
+                  data-test="object-edit-district-options"
+                >
+                  <li v-for="district in filteredEditDistricts" :key="district.id">
+                    <button
+                      type="button"
+                      class="w-full cursor-pointer px-3 py-2 text-left text-sm text-text transition-colors hover:bg-bg"
+                      data-test="object-edit-district-option"
+                      @click="chooseEditDistrict(district)"
+                    >
+                      {{ district.name }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <label class="block text-sm text-muted">
+              Новая точка nakarte.me — если объект стоит не там
+              <input
+                v-model="editNakarteUrl"
+                type="url"
+                maxlength="2000"
+                placeholder="Можно не заполнять — координаты не изменятся"
+                class="mt-1 w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                data-test="object-edit-url"
+              />
+            </label>
+
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                :disabled="editSaving"
+                data-test="object-edit-submit"
+                @click="submitEdit"
+              >
+                {{ editSaving ? 'Сохраняем…' : 'Сохранить' }}
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-lg px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+                :disabled="editSaving"
+                @click="cancelEdit"
+              >
+                Отмена
+              </button>
+            </div>
+
+            <p
+              v-if="editError"
+              class="text-sm text-red-600"
+              data-test="object-edit-error"
+            >
+              {{ editError }}
+            </p>
+          </div>
+        </section>
 
         <section v-if="children.length > 0" class="mt-4" data-test="object-children">
           <p class="text-xs uppercase tracking-wide text-muted">Внутри</p>
@@ -1249,7 +1623,7 @@ function clearSelection(): void {
             и вставь ссылку»; сервер берёт из неё координаты и ставит exact.
           -->
           <div
-            v-if="canRefineCoordinates"
+            v-if="canRefineSelected"
             class="mt-3 border-t border-border pt-3"
             data-test="object-refine"
           >
@@ -1300,7 +1674,37 @@ function clearSelection(): void {
           </div>
         </div>
 
-        <p v-if="selected.url" class="mt-4">
+        <!--
+          Автор объекта вместо ссылки на сайт (05.12.2026). У импортированного
+          объекта автора нет — там остаётся прежняя ссылка на «Природу
+          Байкала». Дата создания есть только у объектов, заведённых после
+          появления поля: у старых `created_at` пуст, и выдумывать её нельзя.
+        -->
+        <div
+          v-if="selected.author"
+          class="mt-4 flex items-center gap-2"
+          data-test="object-author"
+        >
+          <UserAvatar
+            :src="selected.author.avatarUrl"
+            :size="32"
+            :alt="selected.author.displayName"
+          />
+          <div class="min-w-0">
+            <p class="truncate text-sm text-text" data-test="object-author-name">
+              {{ selected.author.displayName }}
+            </p>
+            <p
+              v-if="selected.createdAt"
+              class="text-xs text-muted"
+              data-test="object-created-at"
+            >
+              создано {{ formatTripDate(selected.createdAt) }}
+            </p>
+          </div>
+        </div>
+
+        <p v-else-if="selected.url" class="mt-4">
           <a
             :href="selected.url"
             target="_blank"

@@ -172,6 +172,30 @@ export class UsersService {
   }
 
   /**
+   * Поиск человека для админского экрана сообщества (05.12.2026).
+   *
+   * Отличается от обычного поиска двумя вещами: себя не исключает (админ
+   * вправе выдать группу и себе, если заказчик так решит) и удалённых
+   * не показывает. Люди без аккаунта по-прежнему не находятся: назначать
+   * группу некому — входа у них нет.
+   */
+  async searchForAdmin(search?: string): Promise<User[]> {
+    const text = search?.trim();
+    if (!text) return [];
+
+    const escaped = text.replace(/[%_\\]/g, '\\$&');
+
+    return this.usersRepository
+      .createQueryBuilder('user')
+      .where('user.displayName ILIKE :search', { search: `%${escaped}%` })
+      .andWhere('user.is_virtual = false')
+      .andWhere('user.deleted_at IS NULL')
+      .orderBy('user.displayName', 'ASC')
+      .take(SEARCH_LIMIT)
+      .getMany();
+  }
+
+  /**
    * Люди по списку id — для подписей в тексте сообщений (02.12.2026).
    *
    * Сообщение хранит токен `[[user:UUID]]`, и имя для него берётся здесь.

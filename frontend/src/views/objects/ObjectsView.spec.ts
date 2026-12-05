@@ -33,10 +33,14 @@ const mocks = vi.hoisted(() => ({
   cancelObjectVisited: vi.fn(),
   refineObjectCoordinates: vi.fn(),
   createObject: vi.fn(),
+  updateObject: vi.fn(),
+  deleteObject: vi.fn(),
   replace: vi.fn(),
   query: {} as Record<string, string>,
   /** Группы смотрящего: тесты меняют их перед монтированием. */
   groups: [] as string[],
+  /** Id смотрящего: по нему карточка решает, «мой» ли объект. */
+  userId: 'user-me',
 }))
 
 vi.mock('@/api/objects', () => ({
@@ -49,6 +53,8 @@ vi.mock('@/api/objects', () => ({
   cancelObjectVisited: mocks.cancelObjectVisited,
   refineObjectCoordinates: mocks.refineObjectCoordinates,
   createObject: mocks.createObject,
+  updateObject: mocks.updateObject,
+  deleteObject: mocks.deleteObject,
 }))
 
 /**
@@ -57,7 +63,7 @@ vi.mock('@/api/objects', () => ({
  * а какие поля экран рисует по списку групп.
  */
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { groups: mocks.groups } }),
+  useAuthStore: () => ({ user: { id: mocks.userId, groups: mocks.groups } }),
 }))
 
 vi.mock('vue-router', () => ({
@@ -78,6 +84,20 @@ const MUNKU = {
   coordSource: 'exact' as const,
   parentId: '1760',
   parentName: 'Мунку-Сардык',
+}
+
+/** Авторский объект (05.12.2026): у него есть автор и дата создания. */
+const AUTHOR = {
+  id: 'author-1',
+  displayName: 'Борис',
+  avatarUrl: '/uploads/boris.webp',
+}
+
+const AUTHORED = {
+  ...MUNKU,
+  url: null,
+  author: AUTHOR,
+  createdAt: '2026-12-05T10:15:00.000Z',
 }
 
 const DISTRICT = {
@@ -194,9 +214,13 @@ describe('ObjectsView', () => {
     mocks.cancelObjectVisited.mockResolvedValue(undefined)
     mocks.refineObjectCoordinates.mockReset()
     mocks.createObject.mockReset()
+    mocks.updateObject.mockReset()
+    mocks.deleteObject.mockReset()
+    mocks.deleteObject.mockResolvedValue(undefined)
     mocks.replace.mockReset()
     mocks.query = {}
     mocks.groups = []
+    mocks.userId = 'user-me'
   })
 
   it('без выбора показывает «Выбери объект» и поле поиска', () => {
@@ -941,5 +965,125 @@ describe('ObjectsView', () => {
     const wrapper = mount(ObjectsView)
 
     expect(wrapper.find('[data-test="object-add-start"]').exists()).toBe(false)
+  })
+
+  /**
+   * Автор объекта (05.12.2026).
+   *
+   * В карточке авторского объекта — аватарка, имя и дата создания вместо
+   * ссылки на сайт. Импортированный объект (`author === null`) остаётся
+   * со ссылкой. Кнопки правки и удаления видит только автор, а поле
+   * картографа у авторского объекта скрыто: его координаты меняет автор.
+   */
+  it('у авторского объекта показывает автора и дату вместо ссылки на сайт', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-author"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-author-name"]').text()).toBe('Борис')
+    expect(wrapper.find('[data-test="object-created-at"]').text()).toContain('создано')
+    expect(wrapper.find('[data-test="object-source-link"]').exists()).toBe(false)
+  })
+
+  it('у импортированного объекта остаётся ссылка на nature.baikal.ru', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-author"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-source-link"]').exists()).toBe(true)
+  })
+
+  it('своему объекту показывает правку и удаление, чужому — нет', async () => {
+    mocks.userId = AUTHOR.id
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+
+    const own = mount(ObjectsView)
+    await flushPromises()
+
+    expect(own.find('[data-test="object-edit-start"]').exists()).toBe(true)
+    expect(own.find('[data-test="object-delete-start"]').exists()).toBe(true)
+
+    mocks.userId = 'other-user'
+    const foreign = mount(ObjectsView)
+    await flushPromises()
+
+    expect(foreign.find('[data-test="object-edit-start"]').exists()).toBe(false)
+    expect(foreign.find('[data-test="object-delete-start"]').exists()).toBe(false)
+  })
+
+  it('картографу у авторского объекта поле координат не показывает', async () => {
+    mocks.groups = ['cartographers']
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-refine"]').exists()).toBe(false)
+  })
+
+  it('автор правит имя, тип и район, объект остаётся открытым', async () => {
+    mocks.userId = AUTHOR.id
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+    mocks.updateObject.mockResolvedValue({
+      ...AUTHORED,
+      name: 'Мунку-Сардык (новая)',
+      type: 'перевал',
+    })
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-edit-start"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-edit-form"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="object-edit-name"]').setValue('Мунку-Сардык (новая)')
+    await wrapper.find('[data-test="object-edit-type"]').setValue('перевал')
+
+    // Текущий район подставляется сам, чтобы правка имени не требовала
+    // выбирать его заново.
+    expect(wrapper.find('[data-test="object-edit-district"]').text()).toContain('Мунку-Сардык')
+
+    await wrapper.find('[data-test="object-edit-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateObject).toHaveBeenCalledWith('1774', {
+      name: 'Мунку-Сардык (новая)',
+      type: 'перевал',
+      parentId: '1760',
+      nakarteUrl: undefined,
+    })
+    expect(wrapper.find('[data-test="object-edit-form"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-notice"]').text()).toContain('обновлён')
+  })
+
+  it('удаление в два шага: подтверждение и закрытие карточки', async () => {
+    mocks.userId = AUTHOR.id
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-delete-start"]').trigger('click')
+    expect(wrapper.find('[data-test="object-delete-confirm"]').exists()).toBe(true)
+    expect(mocks.deleteObject).not.toHaveBeenCalled()
+
+    await wrapper.find('[data-test="object-delete-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.deleteObject).toHaveBeenCalledWith('1774')
+    expect(wrapper.find('[data-test="object-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="object-notice"]').text()).toContain('удалён')
   })
 })

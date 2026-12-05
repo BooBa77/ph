@@ -119,6 +119,13 @@ export const MONTH_SHORT_NAMES = [
   'дек',
 ] as const
 
+/** Автор объекта: только то, что нужно карточке. */
+export interface GeoObjectAuthor {
+  id: string
+  displayName: string
+  avatarUrl: string | null
+}
+
 /** Объект справочника — цель похода. */
 export interface GeoObject {
   id: string
@@ -147,6 +154,15 @@ export interface GeoObject {
   mapScale?: number | null
   parentId: string | null
   parentName: string | null
+  /**
+   * Автор объекта (05.12.2026). `null` — объект импортирован
+   * с nature.baikal.ru; у такого карточка показывает ссылку на сайт,
+   * а координаты уточняет картограф. Если автор есть, правит и удаляет
+   * только он.
+   */
+  author?: GeoObjectAuthor | null
+  /** Дата создания; `null` — объект был в справочнике до 05.12.2026. */
+  createdAt?: string | null
 }
 
 /**

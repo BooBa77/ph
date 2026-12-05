@@ -179,7 +179,11 @@ export class ObjectsImportService {
         };
 
         if (item.status === 'create') {
-          await repository.save(repository.create(values));
+          // Импортированный объект: автора-пользователя нет (`NULL` —
+          // признак nature.baikal.ru), но дата появления в базе есть.
+          await repository.save(
+            repository.create({ ...values, createdAt: new Date() }),
+          );
           created += 1;
         } else if (item.targetId !== null) {
           await repository.update(item.targetId, values);

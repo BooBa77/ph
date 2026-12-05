@@ -64,10 +64,13 @@ const POINT_OBJECT_TYPES = [
 ];
 
 /**
- * Справочник географических объектов — только чтение.
+ * Справочник географических объектов — чтение.
  *
- * Создаёт и правит объекты админ скриптом или своим инструментом, через
- * API пользователь их не заводит. Отсюда единственный метод: найти.
+ * Запись живёт в `ObjectSubmissionsService`: создать объект может
+ * исследователь, правку и удаление своего объекта делает автор, координаты
+ * импортированного уточняет картограф. Здесь — поиск, дети и списки вокруг
+ * объекта: у чтения и у прав отдельные причины изменения, поэтому и классы
+ * разные.
  *
  * Отдельный сервис, а не метод в `TripsService`: тот уже отвечает за походы
  * целиком, и справочник в нём был бы ещё одной причиной его роста. Домен
@@ -108,6 +111,7 @@ export class ObjectsService {
       const found = await this.objectsRepository
         .createQueryBuilder('object')
         .leftJoinAndSelect('object.parent', 'parent')
+        .leftJoinAndSelect('object.author', 'author')
         .where('object.id IN (:...ids)', { ids })
         .orderBy('object.name', 'ASC')
         .getMany();
@@ -118,6 +122,7 @@ export class ObjectsService {
     const qb = this.objectsRepository
       .createQueryBuilder('object')
       .leftJoinAndSelect('object.parent', 'parent')
+      .leftJoinAndSelect('object.author', 'author')
       // Имя свойства, а не колонки: при `take` TypeORM пересобирает
       // ORDER BY и разыскивает колонку через findColumnWithPropertyPath.
       .orderBy('object.name', 'ASC')
@@ -155,7 +160,7 @@ export class ObjectsService {
 
     const found = await this.objectsRepository.find({
       where: { parentId: id },
-      relations: { parent: true },
+      relations: { parent: true, author: true },
       order: { type: 'ASC', name: 'ASC' },
     });
 

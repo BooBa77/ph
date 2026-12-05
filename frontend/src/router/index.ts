@@ -269,6 +269,14 @@ const router = createRouter({
           name: 'admin-objects-exchange',
           component: () => import('@/views/admin/ObjectExchange.vue'),
         },
+        {
+          // «Географическое сообщество» (05.12.2026): назначение и отзыв
+          // групп картографов и исследователей. До этого членство заводилось
+          // только SQL.
+          path: 'community',
+          name: 'admin-community',
+          component: () => import('@/views/admin/ObjectCommunity.vue'),
+        },
       ],
     },
   ],

@@ -215,3 +215,38 @@ export async function createObject(input: CreateObjectInput): Promise<GeoObject>
     body: JSON.stringify(input),
   })
 }
+
+/**
+ * Правка своего объекта автором (05.12.2026).
+ *
+ * Менять можно имя, тип, район и координаты ссылкой nakarte.me. Сервер
+ * проверяет авторство по `objects.author_user_id` и отвечает 403, если
+ * объект чужой или импортированный. `nakarteUrl` не передан — координаты
+ * остаются как были.
+ */
+export interface UpdateObjectInput {
+  name?: string
+  type?: string
+  parentId?: string
+  nakarteUrl?: string
+}
+
+export async function updateObject(
+  id: string,
+  input: UpdateObjectInput,
+): Promise<GeoObject> {
+  return apiFetch<GeoObject>(`/objects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+/**
+ * DELETE /api/objects/:id — удалить свой объект.
+ *
+ * Сервер удаляет только если на объект ничего не ссылается; иначе 409
+ * с объяснением, что мешает (дети, походы, маршрут).
+ */
+export async function deleteObject(id: string): Promise<void> {
+  await apiFetch(`/objects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

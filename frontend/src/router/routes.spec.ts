@@ -33,6 +33,12 @@ describe('маршруты админки', () => {
       '/admin',
       '/admin/activities',
     ])
+
+    expect(router.resolve('/admin/community').name).toBe('admin-community')
+    expect(router.resolve('/admin/community').matched.map((record) => record.path)).toEqual([
+      '/admin',
+      '/admin/community',
+    ])
   })
 
   it('авторизацию требует родитель, а не каждый ребёнок', () => {

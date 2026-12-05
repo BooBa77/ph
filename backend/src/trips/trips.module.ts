@@ -4,6 +4,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { CalendarActivityType } from '../calendar/entities/activity-type.entity';
 import { UsersModule } from '../users/users.module';
+import { UserGroup } from '../users/entities/user-group.entity';
+import { UserGroupMember } from '../users/entities/user-group-member.entity';
 import { Conversation } from './entities/conversation.entity';
 import { ConversationMember } from './entities/conversation-member.entity';
 import { GeoObject } from './entities/geo-object.entity';
@@ -73,6 +75,9 @@ import { NotificationsService } from './notifications.service';
 import { MessageActionsController } from './message-actions.controller';
 import { MessageActionsService } from './message-actions.service';
 import { ObjectsController } from './objects.controller';
+import { ObjectCommunityController } from './object-community.controller';
+import { ObjectCommunityService } from './object-community.service';
+import { NakarteTrackService } from './nakarte-track';
 import { ObjectsImportService } from './objects-import.service';
 import { ObjectSubmissionsService } from './object-submissions.service';
 import { ObjectsService } from './objects.service';
@@ -134,6 +139,10 @@ import { ObjectsService } from './objects.service';
       MessageAction,
       Notification,
       CalendarActivityType,
+      // Состав сообщества (05.12.2026): группы читаются и меняются
+      // админским экраном, поэтому репозитории нужны здесь.
+      UserGroup,
+      UserGroupMember,
     ]),
     UsersModule,
   ],
@@ -152,6 +161,7 @@ import { ObjectsService } from './objects.service';
     TripTransferController,
     VehiclesController,
     ObjectsController,
+    ObjectCommunityController,
     MessageActionsController,
     ConversationsController,
     NotificationsController,
@@ -180,6 +190,10 @@ import { ObjectsService } from './objects.service';
     ObjectsImportService,
     // Картограф и исследователь (05.12.2026): права по группе и история.
     ObjectSubmissionsService,
+    // Трек nakarte: имя и точка из `nktl` (05.12.2026).
+    NakarteTrackService,
+    // Админский экран «Географическое сообщество» (05.12.2026).
+    ObjectCommunityService,
     MessageActionsService,
     ConversationsService,
     // Канал событий переписки: ключ — человек, а не диалог (24.11.2026).
