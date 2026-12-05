@@ -261,7 +261,7 @@ async function openMonth(
     const text = wrapper.find('#datetime-picker-title').text()
     if (text === title) break
 
-    const [monthName, yearText] = text.split(' ')
+    const [monthName = '', yearText = ''] = text.split(' ')
     const current = Number(yearText) * 12 + MONTH_NAMES.indexOf(monthName)
     await wrapper
       .find(`[data-test="${current < target ? 'datetime-next' : 'datetime-prev'}"]`)
