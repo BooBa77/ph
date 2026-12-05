@@ -123,9 +123,6 @@ export class ObjectsService {
       .createQueryBuilder('object')
       .leftJoinAndSelect('object.parent', 'parent')
       .leftJoinAndSelect('object.author', 'author')
-      // Имя свойства, а не колонки: при `take` TypeORM пересобирает
-      // ORDER BY и разыскивает колонку через findColumnWithPropertyPath.
-      .orderBy('object.name', 'ASC')
       .take(query.limit ?? DEFAULT_LIMIT);
 
     const search = query.search?.trim();
@@ -136,6 +133,20 @@ export class ObjectsService {
 
     if (query.type) {
       qb.andWhere('object.type = :type', { type: query.type });
+    }
+
+    // Объекты одного автора (06.12.2026): «Мои объекты» в разделе и тот же
+    // список в чужом профиле. Свежие сверху — человек помнит, что завёл
+    // недавно; у старых `created_at` пуст, и они уходят в конец, а не
+    // притворяются созданными сегодня.
+    if (query.author) {
+      qb.andWhere('object.authorUserId = :author', { author: query.author })
+        // Имя свойства, а не колонки: при `take` TypeORM пересобирает
+        // ORDER BY и разыскивает колонку через findColumnWithPropertyPath.
+        .orderBy('object.createdAt', 'DESC', 'NULLS LAST')
+        .addOrderBy('object.name', 'ASC');
+    } else {
+      qb.orderBy('object.name', 'ASC');
     }
 
     const found = await qb.getMany();

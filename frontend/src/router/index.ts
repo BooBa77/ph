@@ -158,6 +158,17 @@ const router = createRouter({
       meta: { requiresAuth: true, sidebar: 'person', personSection: 'trip-mates' },
     },
     {
+      // Объекты, которые человек создал (06.12.2026). Пункт меню появляется
+      // только у того, кто что-то завёл: пустой раздел в чужом профиле —
+      // обманка, поэтому видимость решает `objectsCount` из `/users/:id`.
+      // Адрес отдельный, как у остальных публичных разделов: ссылку можно
+      // дать, меню подсвечивает ровно один пункт.
+      path: '/people/:id/objects',
+      name: 'person-objects',
+      component: () => import('@/views/people/PersonProfile.vue'),
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'objects' },
+    },
+    {
       path: '/people/:id',
       name: 'person',
       component: () => import('@/views/people/PersonProfile.vue'),

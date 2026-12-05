@@ -45,11 +45,22 @@ vi.mock('@/api/conversations', () => ({
   openDirectConversation: vi.fn(),
 }))
 
+/**
+ * Объекты человека (06.12.2026) грузятся своим запросом, а не вместе
+ * с публичными разделами: раздел «Объекты» должен открываться и тогда,
+ * когда походы с достижениями не пришли.
+ */
+vi.mock('@/api/objects', () => ({
+  listObjectsByAuthor: vi.fn(),
+}))
+
 import * as conversationsApi from '@/api/conversations'
+import * as objectsApi from '@/api/objects'
 import * as api from '@/api/users'
 
 const mocked = vi.mocked(api)
 const opened = vi.mocked(conversationsApi)
+const objects = vi.mocked(objectsApi)
 
 /**
  * Строка ленты — минимум полей, которые читает профиль.
@@ -205,12 +216,21 @@ async function open(
         meta: { personSection: 'trip-mates' },
       },
       {
+        path: '/people/:id/objects',
+        name: 'person-objects',
+        component: PersonProfile,
+        meta: { personSection: 'objects' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: PersonProfile,
         meta: { personSection: 'profile' },
       },
       { path: '/profile/personal', name: 'profile-personal', component: { template: '<div />' } },
+      // Строка созданного объекта ведёт в карточку раздела «Объекты»:
+      // маршрут нужен роутеру теста, иначе ссылка не разрешится.
+      { path: '/objects', name: 'objects', component: { template: '<div />' } },
       { path: '/messages/:id', name: 'messages', component: { template: '<div />' } },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
     ],
@@ -233,6 +253,7 @@ describe('PersonProfile', () => {
     vi.clearAllMocks()
     mocked.getPublicUser.mockResolvedValue(makePerson())
     mocked.getPublicProfileSections.mockResolvedValue(makeSections())
+    objects.listObjectsByAuthor.mockResolvedValue([])
     opened.openDirectConversation.mockResolvedValue(feedRow({ id: '42' }))
   })
 
@@ -502,5 +523,67 @@ describe('PersonProfile', () => {
     expect(
       JSON.parse(window.localStorage.getItem('ph.achievements.sections.open') ?? '{}'),
     ).toMatchObject({ alpinism: false })
+  })
+
+  /**
+   * «Объекты» человека (06.12.2026).
+   *
+   * Заказчик: в чужом профиле — раздел «Объекты» с тем же списком, что
+   * «Мои объекты» в разделе: строка {дата создания + район + тип + название}.
+   * Список грузится своим запросом, поэтому раздел обязан открыться и тогда,
+   * когда публичные разделы (походы, достижения) упали.
+   */
+  it('раздел «Объекты»: строка из даты, района, типа и названия', async () => {
+    objects.listObjectsByAuthor.mockResolvedValue([
+      {
+        id: '5001',
+        name: 'Пик Черского',
+        type: 'вершина',
+        url: null,
+        latitude: 51.51881,
+        longitude: 103.6336,
+        coordSource: 'exact',
+        parentId: '4001',
+        parentName: 'Олхинское плато',
+        createdAt: '2026-12-05T10:15:00.000Z',
+      },
+    ])
+
+    const { wrapper } = await open('/people/u-1/objects')
+
+    expect(objects.listObjectsByAuthor).toHaveBeenCalledWith('u-1')
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Объекты')
+
+    const row = wrapper.get('[data-test="created-object"]')
+    expect(row.get('[data-test="created-object-date"]').text()).toContain('2026')
+    expect(row.get('[data-test="created-object-district"]').text()).toBe('Олхинское плато')
+    expect(row.get('[data-test="created-object-type"]').text()).toBe('вершина')
+    expect(row.get('[data-test="created-object-name"]').text()).toBe('Пик Черского')
+    // Под списком не должно быть пустой подписи «Одногруппников»: общая ветка
+    // публичных разделов не рисуется для «Объектов» (поймано живьём 05.12.2026).
+    expect(wrapper.text()).not.toContain('Одногруппников пока нет')
+  })
+
+  it('раздел «Объекты» открывается, даже если публичные разделы упали', async () => {
+    mocked.getPublicProfileSections.mockRejectedValue(new ApiError(500, 'Сервер недоступен'))
+    objects.listObjectsByAuthor.mockResolvedValue([
+      {
+        id: '5001',
+        name: 'Пик Черского',
+        type: 'вершина',
+        url: null,
+        latitude: null,
+        longitude: null,
+        coordSource: null,
+        parentId: '4001',
+        parentName: 'Олхинское плато',
+        createdAt: '2026-12-05T10:15:00.000Z',
+      },
+    ])
+
+    const { wrapper } = await open('/people/u-1/objects')
+
+    expect(wrapper.find('[data-test="created-object"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="person-sections-error"]').exists()).toBe(false)
   })
 })

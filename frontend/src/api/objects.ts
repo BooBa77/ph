@@ -46,6 +46,22 @@ export async function listDistricts(): Promise<GeoObject[]> {
 }
 
 /**
+ * GET /api/objects?author=<uuid> — объекты, созданные человеком
+ * (06.12.2026).
+ *
+ * Заказчик: в разделе «Объекты» — секция «Мои объекты», а в чужом профиле
+ * тот же список этого человека. Отдельной ручки нет: формат ответа тот же,
+ * что у поиска (`GeoObjectDto`), отличается только выборка — по
+ * `author_user_id`, свежие сверху.
+ */
+export async function listObjectsByAuthor(authorId: string): Promise<GeoObject[]> {
+  const response = await apiFetch<{ objects: GeoObject[] }>(
+    `/objects?author=${encodeURIComponent(authorId)}&limit=200`,
+  )
+  return response.objects
+}
+
+/**
  * GET /api/objects/:id/children
  *
  * Дочерние объекты: что лежит внутри района, хребта или другого родителя.

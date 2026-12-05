@@ -42,6 +42,10 @@ export const PERSON_SECTIONS = [
     icon: 'people',
     routeName: 'person-trip-mates',
   },
+  // «Объекты» человека (06.12.2026): места, которые он сам завёл в
+  // справочнике. Стоят последними — это про вклад человека в общее дело,
+  // а не про то, кто он. Пункт необязательный: см. `personSections`.
+  { key: 'objects', label: 'Объекты', icon: 'peak', routeName: 'person-objects' },
 ] as const
 
 export type PersonSection = (typeof PERSON_SECTIONS)[number]
@@ -52,10 +56,18 @@ export type PersonSectionKey = PersonSection['key']
 /**
  * Разделы для конкретного человека.
  *
+ * «Объекты» — единственный условный пункт (решение заказчика 06.12.2026):
+ * он виден, только если человек что-то создал, иначе вёл бы в пустой
+ * раздел. Признак считает сервер и отдаёт в `GET /users/:id`
+ * (`objectsCount`); здесь — только фильтр, чтобы колонка и гамбургер
+ * решали одинаково.
+ *
  * Функция, а не голая константа, по той же причине, что `siteSections`:
  * сегодня у пунктов нет параметров, но ссылка уже собирается в одном
  * месте, и добавлять `:id` в два компонента потом не придётся.
  */
-export function personSections(): readonly PersonSection[] {
-  return PERSON_SECTIONS
+export function personSections(hasObjects = false): readonly PersonSection[] {
+  return hasObjects
+    ? PERSON_SECTIONS
+    : PERSON_SECTIONS.filter((section) => section.key !== 'objects')
 }

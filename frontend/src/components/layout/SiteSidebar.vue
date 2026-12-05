@@ -136,7 +136,7 @@ const navLabel = computed(() => {
         </div>
 
         <RouterLink
-          v-for="section in personSections()"
+          v-for="section in personSections(viewed.hasObjects)"
           :key="section.key"
           :to="{ name: section.routeName, params: { id: personId } }"
           class="mt-1 flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"

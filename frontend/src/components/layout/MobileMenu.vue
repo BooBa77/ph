@@ -85,7 +85,7 @@ const siteEntries = computed(() => {
 const personEntries = computed<MobileMenuEntry[]>(() => {
   const id = typeof route.params.id === 'string' ? route.params.id : ''
 
-  return personSections().map((section) => ({
+  return personSections(viewed.hasObjects).map((section) => ({
     key: `person-${section.key}`,
     label: section.label,
     icon: section.icon,

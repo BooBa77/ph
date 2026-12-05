@@ -87,6 +87,12 @@ function makeRouter(): Router {
         meta: { sidebar: 'person', personSection: 'trip-mates' },
       },
       {
+        path: '/people/:id/objects',
+        name: 'person-objects',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'objects' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
@@ -311,8 +317,36 @@ describe('SiteSidebar', () => {
     expect(wrapper.text()).not.toContain('Настройки')
   })
 
-  it('подсвечивает открытый раздел чужого профиля, а не «Профиль»', async () => {
+  /**
+   * «Объекты» чужого профиля (06.12.2026).
+   *
+   * Заказчик: пункт виден, только если человек что-то создал. Пустой раздел
+   * в чужом профиле — обманка, поэтому решение принимает `objectsCount`
+   * из `GET /users/:id`, а не сам раздел при открытии.
+   */
+  it('у человека с созданными объектами появляется пункт «Объекты»', async () => {
     const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson({ objectsCount: 2 }))
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1/objects')
+
+    const link = wrapper.get('[data-test="sidebar-person-objects"]')
+    expect(link.attributes('href')).toBe('/people/u-1/objects')
+    expect(link.attributes('aria-label')).toBe('Объекты')
+    expect(link.classes()).toContain('text-primary')
+  })
+
+  it('человеку без созданных объектов пункт «Объекты» не показывается', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson())
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1')
+
+    expect(wrapper.find('[data-test="sidebar-person-objects"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Объекты')
+  })
+
+  it('подсвечивает открытый раздел чужого профиля, а не «Профиль»', async () => {    const router = makeRouter()
     useViewedPersonStore().setPerson(makePerson())
 
     const { wrapper } = await mountSidebar(router, '/people/u-1/trips')

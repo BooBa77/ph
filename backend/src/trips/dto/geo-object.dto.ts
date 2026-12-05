@@ -4,6 +4,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -232,6 +233,24 @@ export class GeoObjectQueryDto {
   @IsString({ message: 'Тип должен быть строкой' })
   @MaxLength(50, { message: 'Тип не длиннее 50 символов' })
   type?: string;
+
+  /**
+   * Объекты, созданные конкретным человеком (06.12.2026).
+   *
+   * Заказчик: в разделе «Объекты» — секция «Мои объекты», а в чужом профиле —
+   * те же объекты этого человека. Фильтр по автору, а не отдельная ручка:
+   * формат ответа тот же (`GeoObjectDto`), отличается только выборка.
+   * `author_user_id` пишется при создании объекта исследователем; у импорта
+   * с nature.baikal.ru он `NULL`, поэтому под фильтр такие объекты не попадают.
+   */
+  @ApiProperty({
+    description: 'Id автора: вернуть созданные им объекты',
+    example: '90ca6b06-fb04-4c5e-8c49-36ef5d188c50',
+    required: false,
+  })
+  @IsOptional()
+  @IsUUID('4', { message: 'Id автора должен быть UUID' })
+  author?: string;
 
   @ApiProperty({
     description: 'Сколько объектов вернуть',

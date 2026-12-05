@@ -72,10 +72,24 @@ export class UserPublicProfileDto {
   })
   hasSharedTrip: boolean;
 
+  /**
+   * Сколько объектов справочника человек создал (06.12.2026).
+   *
+   * Заказчик: в чужом профиле пункт «Объекты» виден, только если человек
+   * что-то создал, иначе он ведёт в пустой раздел. Считается прямо в
+   * запросе профиля, а не отдельной ручкой: меню решает видимость пункта
+   * по ответу `GET /users/:id`, второго запроса ради цифры не нужно.
+   * Объекты, импортированные с nature.baikal.ru, не считаются: у них
+   * `author_user_id` пуст.
+   */
+  @ApiProperty({ description: 'Сколько объектов создал человек', example: 3 })
+  objectsCount: number;
+
   static from(
     user: User,
     isSelf: boolean,
     hasSharedTrip = false,
+    objectsCount = 0,
   ): UserPublicProfileDto {
     return {
       id: user.id,
@@ -85,6 +99,7 @@ export class UserPublicProfileDto {
       createdAt: user.createdAt.toISOString(),
       isSelf,
       hasSharedTrip,
+      objectsCount,
     };
   }
 }

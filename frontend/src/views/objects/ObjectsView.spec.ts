@@ -26,6 +26,7 @@ import ObjectsView from '@/views/objects/ObjectsView.vue'
 const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
+  listObjectsByAuthor: vi.fn(),
   listObjectChildren: vi.fn(),
   listDistricts: vi.fn(),
   getObjectRelations: vi.fn(),
@@ -46,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/objects', () => ({
   listObjects: mocks.listObjects,
   listObjectsByIds: mocks.listObjectsByIds,
+  listObjectsByAuthor: mocks.listObjectsByAuthor,
   listObjectChildren: mocks.listObjectChildren,
   listDistricts: mocks.listDistricts,
   getObjectRelations: mocks.getObjectRelations,
@@ -202,6 +204,8 @@ describe('ObjectsView', () => {
   beforeEach(() => {
     mocks.listObjects.mockReset()
     mocks.listObjectsByIds.mockReset()
+    mocks.listObjectsByAuthor.mockReset()
+    mocks.listObjectsByAuthor.mockResolvedValue([])
     mocks.listObjectChildren.mockReset()
     mocks.listObjectChildren.mockResolvedValue([])
     mocks.listDistricts.mockReset()
@@ -907,6 +911,89 @@ describe('ObjectsView', () => {
   })
 
   /**
+   * Заказчик (06.12.2026): у объекта без координат поле ссылки есть, но
+   * человеку негде поставить точку. Нужен такой же фрейм карты, как в форме
+   * исследователя. У объекта с координатами фрейм уже нарисован выше, и
+   * второй показывал бы то же самое.
+   */
+  it('у объекта без координат картограф видит фрейм карты, как при создании', async () => {
+    mocks.groups = ['cartographers']
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([
+      { ...MUNKU, latitude: null, longitude: null, coordSource: null },
+    ])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    const frame = wrapper.find('[data-test="object-refine-map-frame"]')
+    expect(frame.exists()).toBe(true)
+    expect(frame.attributes('src')).toContain('https://nakarte.me/#m=7/')
+    expect(wrapper.find('[data-test="object-refine-url"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-refine-map-link"]').exists()).toBe(true)
+    // Карты объекта у такого объекта нет — она появляется только после
+    // того, как координаты записаны.
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(false)
+  })
+
+  it('у объекта с координатами второго фрейма в блоке картографа нет', async () => {
+    mocks.groups = ['cartographers']
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([MUNKU])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="object-map-frame"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-refine-map-frame"]').exists()).toBe(false)
+  })
+
+  /**
+   * «Мои объекты» (06.12.2026): секция собирает ссылки на созданные
+   * человеком объекты строкой {дата создания + район + тип + название}.
+   * Пустая секция не рисуется вовсе — «Мои объекты (0)» читается как
+   * поломка.
+   */
+  it('«Мои объекты»: строка из даты, района, типа и названия, со ссылкой', async () => {
+    mocks.listObjectsByAuthor.mockResolvedValue([
+      {
+        ...AUTHORED,
+        id: '5001',
+        name: 'Пик Черского',
+        type: 'вершина',
+        parentId: '4001',
+        parentName: 'Олхинское плато',
+        createdAt: '2026-12-05T10:15:00.000Z',
+      },
+    ])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    expect(mocks.listObjectsByAuthor).toHaveBeenCalledWith('user-me')
+    expect(wrapper.find('[data-test="object-mine"]').exists()).toBe(true)
+
+    const row = wrapper.findComponent<typeof RouterLinkStub>('[data-test="created-object"]')
+    expect(row.find('[data-test="created-object-date"]').text()).toContain('2026')
+    expect(row.find('[data-test="created-object-district"]').text()).toBe(
+      'Олхинское плато',
+    )
+    expect(row.find('[data-test="created-object-type"]').text()).toBe('вершина')
+    expect(row.find('[data-test="created-object-name"]').text()).toBe('Пик Черского')
+    expect(row.props('to')).toEqual({ path: '/objects', query: { object: '5001' } })
+  })
+
+  it('без созданных объектов секции «Мои объекты» нет', async () => {
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    expect(mocks.listObjectsByAuthor).toHaveBeenCalled()
+    expect(wrapper.find('[data-test="object-mine"]').exists()).toBe(false)
+  })
+
+  /**
    * Исследователь (05.12.2026): кнопка и форма. Район выбирается тем же
    * `GeoObjectPicker`, что и объект; в форме он второй по счёту.
    */
@@ -1017,13 +1104,41 @@ describe('ObjectsView', () => {
     mocks.query = { object: '1774' }
     mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
 
-    const wrapper = mount(ObjectsView)
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
     await flushPromises()
 
     expect(wrapper.find('[data-test="object-author"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="object-author-name"]').text()).toBe('Борис')
+    expect(wrapper.find('[data-test="object-author-name"]').text()).toContain('Борис')
     expect(wrapper.find('[data-test="object-created-at"]').text()).toContain('создано')
     expect(wrapper.find('[data-test="object-source-link"]').exists()).toBe(false)
+  })
+
+  /**
+   * Заказчик (06.12.2026): автора подписываем словом «Автор: », а имя —
+   * ссылка. Раньше стояла голая строка с именем, и было непонятно, кто
+   * этот человек в карточке и куда по нему идти.
+   */
+  it('автор подписан «Автор: », имя ведёт в профиль', async () => {
+    mocks.query = { object: '1774' }
+    mocks.listObjectsByIds.mockResolvedValue([AUTHORED])
+
+    const wrapper = mount(ObjectsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+
+    const name = wrapper.find('[data-test="object-author-name"]')
+    expect(name.text()).toContain('Автор:')
+    expect(name.text()).toContain('Борис')
+
+    const link = wrapper.findComponent<typeof RouterLinkStub>(
+      '[data-test="object-author-link"]',
+    )
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe('Борис')
+    expect(link.props('to')).toEqual({ name: 'person', params: { id: AUTHOR.id } })
   })
 
   it('у импортированного объекта остаётся ссылка на nature.baikal.ru', async () => {

@@ -4,7 +4,9 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { openDirectConversation } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
+import { listObjectsByAuthor } from '@/api/objects'
 import { getPublicProfileSections, getPublicUser, type PublicProfileSections } from '@/api/users'
+import CreatedObjectsList from '@/components/objects/CreatedObjectsList.vue'
 import PersonTripList from '@/components/people/PersonTripList.vue'
 import PersonTripMates from '@/components/people/PersonTripMates.vue'
 import PersonAchievements from '@/components/people/PersonAchievements.vue'
@@ -12,6 +14,7 @@ import { PERSON_SECTIONS, type PersonSectionKey } from '@/components/layout/pers
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useConversationsStore } from '@/stores/conversations'
 import { useViewedPersonStore } from '@/stores/viewedPerson'
+import type { GeoObject } from '@/types/trips'
 
 /**
  * Публичный профиль человека: имя, город и «на сайте с».
@@ -106,6 +109,35 @@ const sectionsLoading = ref(false)
 const sectionsError = ref<string | null>(null)
 
 /**
+ * Объекты, которые человек создал (06.12.2026).
+ *
+ * Заказчик: в чужом профиле — раздел «Объекты», тот же список, что
+ * «Мои объекты» в разделе, и та же строка {дата + район + тип + название}.
+ * Пункт меню виден только у того, кто что-то завёл (`objectsCount`
+ * в профиле), но загружаем список отдельно и по требованию: `public-sections`
+ * уже тянет походы, достижения и одногруппников, и складывать в него ещё
+ * один список ради раздела, который открывают редко, — лишний вес каждому
+ * заходу в профиль.
+ */
+const personObjects = ref<GeoObject[]>([])
+const personObjectsLoading = ref(false)
+const personObjectsError = ref<string | null>(null)
+
+async function loadPersonObjects(id: string): Promise<void> {
+  personObjectsLoading.value = true
+  personObjectsError.value = null
+
+  try {
+    personObjects.value = await listObjectsByAuthor(id)
+  } catch {
+    personObjects.value = []
+    personObjectsError.value = 'Не удалось загрузить объекты'
+  } finally {
+    personObjectsLoading.value = false
+  }
+}
+
+/**
  * Открытый раздел. Берётся из маршрута, а не из клика: адрес — источник
  * правды, поэтому ссылку на «Одногруппников» можно дать и открыть заново.
  */
@@ -173,6 +205,9 @@ async function load(id: string) {
   sections.value = null
   sectionsError.value = null
   sectionsLoading.value = false
+  // Объекты предыдущего человека не должны мелькнуть в разделе нового.
+  personObjects.value = []
+  personObjectsError.value = null
 
   // Сбрасываем предыдущего человека до запроса: при переходе от Анны
   // к Борису сайдбар не должен показывать Анну, пока грузится Борис.
@@ -197,6 +232,23 @@ watch(
   () => route.params.id,
   (id) => {
     if (typeof id === 'string') void load(id)
+  },
+  { immediate: true },
+)
+
+/**
+ * Раздел «Объекты» грузится при первом открытии и на смену человека.
+ *
+ * `immediate` нужен для прямого захода по ссылке `/people/:id/objects`:
+ * маршрут уже знает раздел, а человека ещё нет — второй проход watcher
+ * дозапустит загрузку, когда профиль придёт.
+ */
+watch(
+  [() => section.value, () => person.value?.id],
+  ([current, id]) => {
+    if (current !== 'objects' || id === undefined) return
+    if (personObjects.value.length > 0 || personObjectsLoading.value) return
+    void loadPersonObjects(id)
   },
   { immediate: true },
 )
@@ -310,14 +362,36 @@ onUnmounted(() => viewed.setPerson(null))
           <p v-else-if="section === 'trip-mates'" class="text-sm text-muted">
             С кем {{ person.displayName }} сходил в завершённый поход.
           </p>
+          <p v-else-if="section === 'objects'" class="text-sm text-muted">
+            Объекты, которые {{ person.displayName }} добавил в справочник.
+          </p>
         </div>
 
-        <p v-if="sectionsLoading" class="text-sm text-muted" data-test="person-sections-loading">
+        <!--
+          «Объекты» (06.12.2026): тот же список и та же строка, что в секции
+          «Мои объекты» раздела, — дата, район, тип, название. Список не
+          зависит от `public-sections`: он грузится своим запросом, и поломка
+          достижений с походами не должна закрывать его.
+        -->
+        <CreatedObjectsList
+          v-if="section === 'objects'"
+          :objects="personObjects"
+          :loading="personObjectsLoading"
+          :error="personObjectsError"
+          empty="Этот человек пока не добавил ни одного объекта."
+        />
+
+        <!-- Раздел «Объекты» не ждёт `public-sections`: у него свой запрос. -->
+        <p
+          v-if="sectionsLoading && section !== 'objects'"
+          class="text-sm text-muted"
+          data-test="person-sections-loading"
+        >
           Загружаем разделы…
         </p>
 
         <div
-          v-else-if="sectionsError"
+          v-else-if="sectionsError && section !== 'objects'"
           class="flex flex-col items-start gap-2"
           data-test="person-sections-error"
         >
@@ -333,7 +407,13 @@ onUnmounted(() => viewed.setPerson(null))
           </button>
         </div>
 
-        <template v-else-if="sections">
+        <!--
+          «Объекты» рисуются выше и своим запросом, поэтому общая ветка
+          публичных разделов их не касается: иначе сюда проваливался бы
+          `v-else` «Одногруппников» и под списком объектов висела бы чужая
+          пустая подпись (поймано живьём 05.12.2026).
+        -->
+        <template v-else-if="sections && section !== 'objects'">
           <PersonTripList
             v-if="section === 'trips'"
             :trips="sections.trips"

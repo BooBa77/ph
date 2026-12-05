@@ -17,6 +17,7 @@ import { SportExperience } from './entities/sport-experience.entity';
 import { DisplayNameHistory } from './entities/display-name-history.entity';
 import { FamilyLink } from './entities/family-link.entity';
 import { detachTripParticipant } from '../trips/trip-participant-detach';
+import { GeoObject } from '../trips/entities/geo-object.entity';
 import { TripParticipant } from '../trips/entities/trip-participant.entity';
 import type { FamilyPerson } from './family.types';
 import type { UserGender } from './gender.types';
@@ -111,6 +112,21 @@ export class UsersService {
       .getCount();
 
     return count > 0;
+  }
+
+  /**
+   * Сколько объектов справочника создал человек (06.12.2026).
+   *
+   * Нужно публичному профилю: пункт «Объекты» в колонке показывается только
+   * тогда, когда человек что-то создал. Считаем по `author_user_id`, а не
+   * по `project_history`: у импортированных объектов автора нет, и они
+   * в счёт не входят — это и нужно.
+   */
+  async countCreatedObjects(userId: string): Promise<number> {
+    return this.dataSource.manager
+      .createQueryBuilder(GeoObject, 'object')
+      .where('object.authorUserId = :userId', { userId })
+      .getCount();
   }
 
   /**

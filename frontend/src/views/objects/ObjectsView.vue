@@ -10,11 +10,13 @@ import {
   getObjectRelations,
   listDistricts,
   listObjectChildren,
+  listObjectsByAuthor,
   listObjectsByIds,
   markObjectVisited,
   refineObjectCoordinates,
   updateObject,
 } from '@/api/objects'
+import CreatedObjectsList from '@/components/objects/CreatedObjectsList.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -150,6 +152,17 @@ const canRefineSelected = computed(
  */
 const CREATABLE_OBJECT_TYPES = ['вершина', 'перевал', 'водопад', 'скальник', 'пещера']
 
+/**
+ * Карта «просто посмотреть», без точки (06.12.2026).
+ *
+ * Один адрес на два места: форма исследователя (откуда берётся точка) и
+ * блок картографа у объекта без координат. Заказчик: поле ссылки у такого
+ * объекта есть, но человеку негде понять, куда ставить точку, — фрейм нужен
+ * такой же, как при создании. Масштаб 7 — весь юг Прибайкалья в кадре;
+ * слои не задаём, пусть остаются те, что nakarte показывает по умолчанию.
+ */
+const DEFAULT_NAKARTE_URL = 'https://nakarte.me/#m=7/53.47824/106.60034&l=O'
+
 /** Форма исследователя: открыта ли и что в ней введено. */
 const addOpen = ref(false)
 const addName = ref('')
@@ -160,6 +173,41 @@ const addSaving = ref(false)
 const addError = ref<string | null>(null)
 /** Сообщение после успешного добавления — над карточкой. */
 const notice = ref<string | null>(null)
+
+/**
+ * «Мои объекты» (06.12.2026).
+ *
+ * Заказчик: в разделе — секция со ссылками на созданные человеком объекты,
+ * строкой {дата создания + район + тип + название}. Список тот же, что
+ * в разделе «Объекты» чужого профиля: формат строки задан заказчиком и не
+ * должен разъезжаться между двумя местами (`CreatedObjectsList`).
+ *
+ * Грузится при открытии раздела и обновляется после создания и удаления,
+ * чтобы только что заведённая вершина появилась в списке сразу. Пустой
+ * список — секции нет вовсе: «Мои объекты (0)» над поиском читается как
+ * поломка, а не как «пока ничего». Ошибка тоже прячет блок: список — это
+ * удобство, а поиск и карточка от него не зависят.
+ */
+const myObjects = ref<GeoObject[]>([])
+const myObjectsLoading = ref(false)
+
+async function loadMyObjects(): Promise<void> {
+  const authorId = auth.user?.id
+  if (authorId === undefined) {
+    myObjects.value = []
+    return
+  }
+
+  myObjectsLoading.value = true
+
+  try {
+    myObjects.value = await listObjectsByAuthor(authorId)
+  } catch {
+    myObjects.value = []
+  } finally {
+    myObjectsLoading.value = false
+  }
+}
 
 /**
  * Районы для выпадающего списка (05.12.2026).
@@ -628,6 +676,7 @@ async function submitDelete(): Promise<void> {
     deleteArmed.value = false
     clearSelection()
     notice.value = `Объект «${object.name}» удалён`
+    void loadMyObjects()
   } catch (problem) {
     deleteError.value =
       problem instanceof ApiError ? problem.message : 'Не удалось удалить объект'
@@ -719,6 +768,9 @@ async function submitCreate(): Promise<void> {
     closeDistrictList()
     choose(created)
     notice.value = `Объект «${created.name}» добавлен в справочник и в историю проекта`
+    // Список «Мои объекты» — тот же справочник, только по автору: новый
+    // объект должен появиться в нём без перезагрузки страницы.
+    void loadMyObjects()
   } catch (problem) {
     addError.value =
       problem instanceof ApiError ? problem.message : 'Не удалось добавить объект'
@@ -758,6 +810,7 @@ async function loadObject(id: string, remember?: string): Promise<void> {
 onMounted(() => {
   const id = objectIdFromQuery()
   if (id !== null) void loadObject(id)
+  void loadMyObjects()
 })
 
 watch(
@@ -1143,6 +1196,24 @@ function clearSelection(): void {
       </button>
     </div>
 
+    <!--
+      «Мои объекты» (06.12.2026). Секция только у того, кто что-то завёл:
+      пустая она была бы обещанием, которого нет. Строки — ссылки на
+      карточку объекта, формат строки задан заказчиком: дата создания,
+      район, тип и название.
+    -->
+    <section
+      v-if="myObjects.length > 0"
+      class="mb-4 max-w-2xl rounded-2xl border border-border bg-surface p-4"
+      data-test="object-mine"
+    >
+      <h3 class="text-sm font-semibold uppercase tracking-wide text-muted">Мои объекты</h3>
+
+      <div class="mt-2">
+        <CreatedObjectsList :objects="myObjects" :loading="myObjectsLoading" />
+      </div>
+    </section>
+
     <section
       v-if="addOpen"
       class="mb-4 max-w-2xl rounded-2xl border border-border bg-surface p-4"
@@ -1252,7 +1323,7 @@ function clearSelection(): void {
             data-test="object-add-map"
           >
             <iframe
-              src="https://nakarte.me/#m=7/53.47824/106.60034&l=O"
+              :src="DEFAULT_NAKARTE_URL"
               title="Карта nakarte.me для выбора точки"
               class="block h-56 w-full border-0"
               loading="lazy"
@@ -1262,7 +1333,7 @@ function clearSelection(): void {
           </div>
           <p class="mt-1">
             <a
-              href="https://nakarte.me/#m=7/53.47824/106.60034&l=O"
+              :href="DEFAULT_NAKARTE_URL"
               target="_blank"
               rel="noopener noreferrer"
               class="text-sm text-primary underline decoration-primary/40 underline-offset-2"
@@ -1675,7 +1746,44 @@ function clearSelection(): void {
             class="mt-3 border-t border-border pt-3"
             data-test="object-refine"
           >
-            <label class="block text-sm text-muted">
+            <!--
+              У объекта без координат карты в карточке нет вовсе, и поле
+              ссылки висело в пустоте: человеку негде поставить точку.
+              Заказчик (06.12.2026): нужен такой же фрейм, как в форме
+              исследователя. У объекта с координатами фрейм уже выше,
+              второй не рисуем — он показывал бы то же самое.
+            -->
+            <template v-if="!hasCoordinates">
+              <p class="text-sm text-muted">Карта nakarte.me</p>
+
+              <div
+                class="mt-1 overflow-hidden rounded-lg border border-border bg-white"
+                data-test="object-refine-map"
+              >
+                <iframe
+                  :src="DEFAULT_NAKARTE_URL"
+                  title="Карта nakarte.me для поиска точки"
+                  class="block h-56 w-full border-0"
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  data-test="object-refine-map-frame"
+                />
+              </div>
+
+              <p class="mt-1">
+                <a
+                  :href="DEFAULT_NAKARTE_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-sm text-primary underline decoration-primary/40 underline-offset-2"
+                  data-test="object-refine-map-link"
+                >
+                  Открыть карту на nakarte.me
+                </a>
+              </p>
+            </template>
+
+            <label class="mt-3 block text-sm text-muted">
               Уточнить координаты ссылкой nakarte.me
               <input
                 v-model="refineUrl"
@@ -1739,8 +1847,21 @@ function clearSelection(): void {
             :alt="selected.author.displayName"
           />
           <div class="min-w-0">
+            <!--
+              Заказчик (06.12.2026): в секции объекта автор подписан словом
+              «Автор: », а имя — ссылка. Ведёт в публичный профиль, как и
+              любое другое имя на сайте: по нему видно, кто это и что он
+              ещё завёл.
+            -->
             <p class="truncate text-sm text-text" data-test="object-author-name">
-              {{ selected.author.displayName }}
+              Автор:
+              <RouterLink
+                :to="{ name: 'person', params: { id: selected.author.id } }"
+                class="text-primary underline decoration-primary/40 underline-offset-2"
+                data-test="object-author-link"
+              >
+                {{ selected.author.displayName }}
+              </RouterLink>
             </p>
             <p
               v-if="selected.createdAt"

@@ -26,10 +26,19 @@ export const useViewedPersonStore = defineStore('viewedPerson', () => {
   const avatarUrl = computed(() => person.value?.avatarUrl ?? null)
   const isSelf = computed(() => person.value?.isSelf === true)
 
+  /**
+   * Есть ли у человека созданные объекты (06.12.2026).
+   *
+   * По этому признаку колонка и гамбургер показывают пункт «Объекты» в чужом
+   * профиле. Считает сервер (`objectsCount` в `GET /users/:id`), а не клиент:
+   * для этого нужен запрос к справочнику, а профиль уже его сделал.
+   */
+  const hasObjects = computed(() => (person.value?.objectsCount ?? 0) > 0)
+
   /** Страница профиля загрузила человека (или сбросила при ошибке/уходе). */
   function setPerson(next: PublicUser | null) {
     person.value = next
   }
 
-  return { person, displayName, avatarUrl, isSelf, setPerson }
+  return { person, displayName, avatarUrl, isSelf, hasObjects, setPerson }
 })

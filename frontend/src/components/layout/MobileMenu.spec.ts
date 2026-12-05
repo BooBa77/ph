@@ -70,6 +70,12 @@ function makeRouter(): Router {
         meta: { sidebar: 'person', personSection: 'trip-mates' },
       },
       {
+        path: '/people/:id/objects',
+        name: 'person-objects',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'objects' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
@@ -335,6 +341,31 @@ describe('MobileMenu', () => {
     ])
     expect(wrapper.text()).not.toContain('← Мой профиль')
     expect(wrapper.text()).not.toContain('Чек-листы')
+  })
+
+  /**
+   * «Объекты» в гамбургере чужого профиля (06.12.2026): тот же пункт, что
+   * в колонке, и то же правило — только у того, кто что-то создал.
+   */
+  it('добавляет «Объекты» в меню чужого профиля, если человек их создал', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson({
+      id: 'u-1',
+      displayName: 'Анна',
+      avatarUrl: null,
+      location: 'Иркутск',
+      createdAt: '2026-03-01T10:00:00.000Z',
+      isSelf: false,
+      hasSharedTrip: false,
+      objectsCount: 1,
+    })
+
+    const { wrapper } = await mountMenu(router, '/people/u-1/objects')
+    await openMenu(wrapper)
+
+    const links = wrapper.findAll('[data-test="mobile-menu-link"]')
+    expect(links.map((link) => link.text())).toContain('Объекты')
+    expect(links.map((link) => link.attributes('href'))).toContain('/people/u-1/objects')
   })
 
   it('не даёт прокручивать страницу под открытой панелью', async () => {

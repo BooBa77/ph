@@ -97,6 +97,65 @@ describe('ObjectsService: дочерние объекты', () => {
   });
 });
 
+describe('ObjectsService: объекты одного автора', () => {
+  /**
+   * «Мои объекты» (06.12.2026) — выборка по `author_user_id`, свежие сверху.
+   *
+   * Проверяем два решения, которые нельзя увидеть в ответе: фильтр идёт
+   * по автору, а не по имени, и порядок — по дате создания (у импорта дата
+   * пуста, такие объекты уходят в конец, а не притворяются новыми).
+   */
+  const authorQb = {
+    leftJoinAndSelect: vi.fn(),
+    take: vi.fn(),
+    andWhere: vi.fn(),
+    orderBy: vi.fn(),
+    addOrderBy: vi.fn(),
+    getMany: vi.fn(),
+  };
+
+  beforeEach(() => {
+    for (const method of Object.values(authorQb)) method.mockReset();
+    for (const method of [
+      authorQb.leftJoinAndSelect,
+      authorQb.take,
+      authorQb.andWhere,
+      authorQb.orderBy,
+      authorQb.addOrderBy,
+    ]) {
+      method.mockReturnValue(authorQb);
+    }
+    authorQb.getMany.mockResolvedValue([]);
+    (repository as unknown as { createQueryBuilder: unknown }).createQueryBuilder =
+      vi.fn(() => authorQb);
+  });
+
+  it('фильтрует по автору и ставит свежие сверху', async () => {
+    await service.list({
+      author: '90ca6b06-fb04-4c5e-8c49-36ef5d188c50',
+      limit: 200,
+    });
+
+    expect(authorQb.andWhere).toHaveBeenCalledWith(
+      'object.authorUserId = :author',
+      { author: '90ca6b06-fb04-4c5e-8c49-36ef5d188c50' },
+    );
+    expect(authorQb.orderBy).toHaveBeenCalledWith(
+      'object.createdAt',
+      'DESC',
+      'NULLS LAST',
+    );
+    expect(authorQb.addOrderBy).toHaveBeenCalledWith('object.name', 'ASC');
+  });
+
+  it('без автора сортирует по имени', async () => {
+    await service.list({});
+
+    expect(authorQb.andWhere).not.toHaveBeenCalled();
+    expect(authorQb.orderBy).toHaveBeenCalledWith('object.name', 'ASC');
+  });
+});
+
 describe('ObjectsService: походы и люди вокруг объекта', () => {
   beforeEach(() => {
     repository.existsBy.mockReset();

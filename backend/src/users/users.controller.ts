@@ -269,7 +269,16 @@ export class UsersController {
       ? false
       : await this.usersService.hasSharedTrip(authUser.id, user.id);
 
-    return UserPublicProfileDto.from(user, isSelf, hasSharedTrip);
+    // Меню покажет пункт «Объекты» только тому, кто что-то создал
+    // (06.12.2026): пустой раздел в чужом профиле — обманка.
+    const objectsCount = await this.usersService.countCreatedObjects(user.id);
+
+    return UserPublicProfileDto.from(
+      user,
+      isSelf,
+      hasSharedTrip,
+      objectsCount,
+    );
   }
 
   /**
