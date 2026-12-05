@@ -42,6 +42,16 @@ export const UPLOADS_URL_PREFIX = '/api/uploads';
 export const AVATARS_DIR = 'avatars';
 
 /**
+ * Подкаталог для фотографий походов и дневников (06.12.2026).
+ *
+ * Раскладка: `photos/trips/<tripId>/<uuid>.webp` — фото похода,
+ * `photos/diary/<tripId>/<entryId>/<photoId>.webp` — фото записи дневника.
+ * Отдельно от `avatars`, чтобы уборка и бэкап могли различать домены,
+ * а проверки путей не путали аватарку с фото.
+ */
+export const PHOTOS_DIR = 'photos';
+
+/**
  * Максимальный размер загружаемого файла — 10 МБ.
  *
  * Ограничение ставится дважды: в multer (чтобы не держать в памяти
@@ -105,3 +115,10 @@ export const MAX_INPUT_PIXELS = 50_000_000;
  * Дальше путь достраивается как `<userId>/<uuid>.webp`.
  */
 export const AVATAR_URL_PREFIX = `${UPLOADS_URL_PREFIX}/${AVATARS_DIR}`;
+
+/**
+ * Публичный префикс URL фотографий — то, что уходит в `trips.photo_url`
+ * и `trip_diary_photos.url`. Дальше путь достраивается по домену:
+ * `trips/<tripId>/<uuid>.webp` или `diary/<tripId>/<entryId>/<photoId>.webp`.
+ */
+export const PHOTO_URL_PREFIX = `${UPLOADS_URL_PREFIX}/${PHOTOS_DIR}`;

@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import {
   AVATARS_DIR,
   AVATAR_URL_PREFIX,
+  PHOTOS_DIR,
+  PHOTO_URL_PREFIX,
   UPLOADS_DIR,
 } from '../config/uploads.config';
 
@@ -22,6 +24,15 @@ export interface SavedFile {
 /** Каталог с аватарками: <uploads>/avatars. */
 const AVATARS_ROOT = join(UPLOADS_DIR, AVATARS_DIR);
 
+/** Корень фотографий: <uploads>/photos. */
+const PHOTOS_ROOT = join(UPLOADS_DIR, PHOTOS_DIR);
+
+/** Фото походов: <uploads>/photos/trips. */
+const TRIP_PHOTOS_ROOT = join(PHOTOS_ROOT, 'trips');
+
+/** Фото дневников: <uploads>/photos/diary. */
+const DIARY_PHOTOS_ROOT = join(PHOTOS_ROOT, 'diary');
+
 /**
  * Имя файла, которое мы генерируем сами: <uuid>.webp.
  *
@@ -35,6 +46,14 @@ const FILE_NAME_RE =
 /** UUID пользователя — тоже проверяем, он приходит из URL/БД. */
 const USER_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Id похода — `bigint`, в строке только цифры.
+ *
+ * Проверка нужна, потому что id приходит из URL и из БД, а дальше попадает
+ * в путь на диске. `../` и слэши сюда не пройдут.
+ */
+const TRIP_ID_RE = /^\d{1,18}$/;
 
 /**
  * Работа с файлами на диске.
@@ -60,6 +79,8 @@ export class StorageService {
    */
   async init(): Promise<void> {
     await mkdir(AVATARS_ROOT, { recursive: true });
+    await mkdir(TRIP_PHOTOS_ROOT, { recursive: true });
+    await mkdir(DIARY_PHOTOS_ROOT, { recursive: true });
   }
 
   /**
@@ -152,5 +173,158 @@ export class StorageService {
    */
   isAvatarUrl(url: string): boolean {
     return this.parseAvatarUrl(url) !== null;
+  }
+
+  // ─── фотографии похода и дневника (06.12.2026) ───
+
+  /**
+   * Сохранить фото похода: `<uploads>/photos/trips/<tripId>/<uuid>.webp`.
+   *
+   * Имя генерируем сами по той же причине, что у аватарок: оригинальное
+   * имя приносит пробелы, юникод и `../`. Новое имя при замене ещё и
+   * работает как cache-busting.
+   */
+  async saveTripPhoto(tripId: string, data: Buffer): Promise<SavedFile> {
+    if (!TRIP_ID_RE.test(tripId)) {
+      throw new Error(`Некорректный id похода: ${tripId}`);
+    }
+
+    const tripDir = join(TRIP_PHOTOS_ROOT, tripId);
+    await mkdir(tripDir, { recursive: true });
+
+    const fileName = `${randomUUID()}.webp`;
+    const filePath = join(tripDir, fileName);
+    await writeFile(filePath, data);
+
+    return { url: `${PHOTO_URL_PREFIX}/trips/${tripId}/${fileName}`, filePath };
+  }
+
+  /**
+   * Сохранить фото записи дневника:
+   * `<uploads>/photos/diary/<tripId>/<entryId>/<photoId>.webp`.
+   *
+   * Здесь имя файла — **клиентский UUID фото**, а не случайный: повторная
+   * отправка того же фото из офлайн-очереди должна попасть в тот же файл,
+   * а сервер тем же ключом узнаёт, что строка уже есть.
+   */
+  async saveDiaryPhoto(
+    tripId: string,
+    entryId: string,
+    photoId: string,
+    data: Buffer,
+  ): Promise<SavedFile> {
+    if (!TRIP_ID_RE.test(tripId)) {
+      throw new Error(`Некорректный id похода: ${tripId}`);
+    }
+    if (!USER_ID_RE.test(entryId) || !USER_ID_RE.test(photoId)) {
+      throw new Error(
+        `Некорректный id записи или фото: ${entryId}/${photoId}`,
+      );
+    }
+
+    const entryDir = join(DIARY_PHOTOS_ROOT, tripId, entryId);
+    await mkdir(entryDir, { recursive: true });
+
+    const filePath = join(entryDir, `${photoId}.webp`);
+    await writeFile(filePath, data);
+
+    return {
+      url: `${PHOTO_URL_PREFIX}/diary/${tripId}/${entryId}/${photoId}.webp`,
+      filePath,
+    };
+  }
+
+  /**
+   * Удалить фотографию по публичному URL.
+   *
+   * Как и у аватарок: «лучше не удалить, чем удалить не то». Путь
+   * пересобирается из проверенных частей, а не берётся из строки URL;
+   * чужой URL молча игнорируется. Подходит и для фото похода, и для фото
+   * дневника — вызывающему не нужно помнить, какой это домен.
+   */
+  async deletePhotoByUrl(url: string): Promise<boolean> {
+    const tripPhoto = this.parseTripPhotoUrl(url);
+    if (tripPhoto) {
+      return this.unlinkIfExists(
+        join(TRIP_PHOTOS_ROOT, tripPhoto.tripId, tripPhoto.fileName),
+      );
+    }
+
+    const diaryPhoto = this.parseDiaryPhotoUrl(url);
+    if (diaryPhoto) {
+      return this.unlinkIfExists(
+        join(
+          DIARY_PHOTOS_ROOT,
+          diaryPhoto.tripId,
+          diaryPhoto.entryId,
+          diaryPhoto.fileName,
+        ),
+      );
+    }
+
+    return false;
+  }
+
+  /** Разобрать URL фото похода: `<prefix>/trips/<tripId>/<uuid>.webp`. */
+  parseTripPhotoUrl(url: string): {
+    tripId: string;
+    fileName: string;
+  } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/trips/`;
+    if (!url.startsWith(prefix)) return null;
+
+    const rest = url.slice(prefix.length).split('/');
+    if (rest.length !== 2) return null;
+
+    const [tripId, fileName] = rest as [string, string];
+    if (!TRIP_ID_RE.test(tripId) || !FILE_NAME_RE.test(fileName)) return null;
+
+    return { tripId, fileName };
+  }
+
+  /**
+   * Разобрать URL фото дневника:
+   * `<prefix>/diary/<tripId>/<entryId>/<photoId>.webp`.
+   */
+  parseDiaryPhotoUrl(url: string): {
+    tripId: string;
+    entryId: string;
+    fileName: string;
+  } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/diary/`;
+    if (!url.startsWith(prefix)) return null;
+
+    const rest = url.slice(prefix.length).split('/');
+    if (rest.length !== 3) return null;
+
+    const [tripId, entryId, fileName] = rest as [string, string, string];
+    if (
+      !TRIP_ID_RE.test(tripId) ||
+      !USER_ID_RE.test(entryId) ||
+      !FILE_NAME_RE.test(fileName)
+    ) {
+      return null;
+    }
+
+    return { tripId, entryId, fileName };
+  }
+
+  /** Принадлежит ли URL хранилищу фотографий (любого домена). */
+  isPhotoUrl(url: string): boolean {
+    return (
+      this.parseTripPhotoUrl(url) !== null ||
+      this.parseDiaryPhotoUrl(url) !== null
+    );
+  }
+
+  /** Удалить файл, если он есть: `ENOENT` — не ошибка. */
+  private async unlinkIfExists(filePath: string): Promise<boolean> {
+    try {
+      await unlink(filePath);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw e;
+    }
   }
 }

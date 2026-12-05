@@ -13,6 +13,7 @@ import {
   type CreateAlmanacEntryDto,
   type UpdateAlmanacEntryDto,
 } from './dto/trip-almanac.dto';
+import { DiaryPhotoDto } from './dto/diary-photo.dto';
 import type { AlmanacPlacement } from './entities/trip-almanac-entry.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
@@ -348,6 +349,40 @@ export class TripAlmanacService {
       avatarUrl: (row.avatarUrl as string | null) ?? null,
     });
 
+    /**
+     * Фото дневниковых строк (06.12.2026). Запрос идёт по тем же id,
+     * что уже отобраны условием `shared_with_trip`: фото непомеченных
+     * записей в альманах не попадают вместе с самой записью, а не
+     * фильтруются на экране.
+     */
+    const photosByEntry = new Map<string, DiaryPhotoDto[]>();
+    if (diaryRows.length > 0) {
+      const photoRows = (await manager.query(
+        `SELECT id, entry_id AS "entryId", url, position
+           FROM trip_diary_photos
+          WHERE entry_id = ANY($1::uuid[])
+          ORDER BY position ASC, created_at ASC`,
+        [diaryRows.map((row) => row.id as string)],
+      )) as Array<{
+        id: string;
+        entryId: string;
+        url: string;
+        position: number;
+      }>;
+
+      for (const photoRow of photoRows) {
+        const list = photosByEntry.get(photoRow.entryId) ?? [];
+        list.push(
+          DiaryPhotoDto.from({
+            id: photoRow.id,
+            url: photoRow.url,
+            position: photoRow.position,
+          }),
+        );
+        photosByEntry.set(photoRow.entryId, list);
+      }
+    }
+
     const diary: AlmanacEntryDto[] = diaryRows.map((row) => ({
       id: row.id as string,
       kind: 'diary',
@@ -359,6 +394,7 @@ export class TripAlmanacService {
       author: author(row),
       canEdit: false,
       canDelete: canManage,
+      photos: photosByEntry.get(row.id as string) ?? [],
     }));
 
     const memories: AlmanacEntryDto[] = memoryRows.map((row) => ({
@@ -372,6 +408,7 @@ export class TripAlmanacService {
       author: author(row),
       canEdit: row.userId === viewerId,
       canDelete: canManage,
+      photos: [],
     }));
 
     return [...diary, ...memories];

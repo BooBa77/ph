@@ -13,6 +13,7 @@ import { TripEventsService } from './trip-events.service';
 import { NotificationsService } from './notifications.service';
 import { isValidDiaryTimes } from './trip-diary.types';
 import { notifyAlmanacUpdated } from './trip-almanac-notify';
+import { TripPhotosService } from './trip-photos.service';
 import { TripsService } from './trips.service';
 
 /**
@@ -48,6 +49,8 @@ export class TripDiaryService {
     private readonly events: TripEventsService,
     /** Уведомления правой панели: «Альманах» — карточка, а не сообщение. */
     private readonly notifications: NotificationsService,
+    /** Фото записей: при мягком удалении строки убираем и файлы. */
+    private readonly photos: TripPhotosService,
   ) {}
 
   /** Мои записи похода, старые сверху. */
@@ -119,6 +122,13 @@ export class TripDiaryService {
      */
     let almanacFirstShare = false;
 
+    /**
+     * Файлы фото, удалённых вместе с мягко удалёнными записями. Убираем
+     * их **после коммита**: транзакция может откатиться, и тогда удалять
+     * файлы нечего. Строки `trip_diary_photos` уходят в той же транзакции.
+     */
+    const removedPhotoUrls: string[] = [];
+
     await this.dataSource.transaction(async (manager) => {
       const stored =
         prepared.length === 0
@@ -135,6 +145,32 @@ export class TripDiaryService {
       for (const entry of prepared) {
         const previous = before.get(entry.id);
         await this.upsert(manager, trip.id, userId, entry);
+
+        /**
+         * Мягкое удаление записи убирает и её фото (06.12.2026).
+         *
+         * Важно проверить владельца **в базе**: `upsert` не применился бы
+         * к чужой записи с тем же UUID, а без проверки мы удалили бы фото
+         * чужого дневника по id из тела запроса.
+         */
+        if (entry.deletedAt !== null) {
+          const owned = (await manager.query(
+            `SELECT user_id AS "userId", deleted_at AS "deletedAt"
+               FROM trip_diary_entries
+              WHERE id = $1 AND trip_id = $2`,
+            [entry.id, trip.id],
+          )) as Array<{ userId: string; deletedAt: Date | null }>;
+
+          if (owned[0]?.userId === userId && owned[0].deletedAt !== null) {
+            removedPhotoUrls.push(
+              ...(await this.photos.deleteEntryPhotos(
+                manager,
+                trip.id,
+                entry.id,
+              )),
+            );
+          }
+        }
 
         if (completedAt === null || previous === undefined) continue;
 
@@ -158,6 +194,12 @@ export class TripDiaryService {
         }
       }
     });
+
+    // Файлы удалённых фото — после коммита: если транзакция откатилась,
+    // удалять их было бы не за что.
+    if (removedPhotoUrls.length > 0) {
+      await this.photos.removePhotoFiles(removedPhotoUrls);
+    }
 
     // Уведомления — после коммита: получатель откроет уже сохранённое.
     // Карточка «Альманах» — без личного сообщения (24.11.2026, §14.4 п.2):
@@ -298,7 +340,29 @@ export class TripDiaryService {
       order: { createdAt: 'ASC', id: 'ASC' },
     });
 
-    return TripDiaryDto.from(entries);
+    /**
+     * Фото — одним запросом на весь дневник (06.12.2026). По одному
+     * запросу на запись было бы N+1 на каждое открытие вкладки.
+     * `ANY($1::uuid[])` — не украшение: TypeORM передаёт массив параметром,
+     * и без приведения драйвер не знает тип.
+     */
+    const photos =
+      entries.length === 0
+        ? []
+        : ((await manager.query(
+            `SELECT id, entry_id AS "entryId", url, position
+               FROM trip_diary_photos
+              WHERE entry_id = ANY($1::uuid[])
+              ORDER BY position ASC, created_at ASC`,
+            [entries.map((entry) => entry.id)],
+          )) as Array<{
+            id: string;
+            entryId: string;
+            url: string;
+            position: number;
+          }>);
+
+    return TripDiaryDto.from(entries, photos);
   }
 
   /** Дневник доступен только участникам похода; `declined` — уже не участник. */

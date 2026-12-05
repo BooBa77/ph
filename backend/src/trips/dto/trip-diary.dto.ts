@@ -17,6 +17,8 @@ import {
   MAX_DIARY_SYNC_ENTRIES,
 } from '../trip-diary.types';
 import type { TripDiaryEntry } from '../entities/trip-diary-entry.entity';
+import type { TripDiaryPhoto } from '../entities/trip-diary-photo.entity';
+import { DiaryPhotoDto } from './diary-photo.dto';
 
 /**
  * Запись дневника в ответе сервера.
@@ -44,13 +46,25 @@ export class TripDiaryEntryDto {
   })
   sharedWithTrip: boolean;
 
-  static from(entry: TripDiaryEntry): TripDiaryEntryDto {
+  @ApiProperty({
+    description: 'Фото записи по порядку (слот 0…8). Пусто — фото нет',
+    type: () => [DiaryPhotoDto],
+  })
+  photos: DiaryPhotoDto[];
+
+  static from(
+    entry: TripDiaryEntry,
+    photos: Array<Pick<TripDiaryPhoto, 'id' | 'url' | 'position'>> = [],
+  ): TripDiaryEntryDto {
     return {
       id: entry.id,
       body: entry.body,
       createdAt: entry.createdAt.toISOString(),
       updatedAt: entry.updatedAt.toISOString(),
       sharedWithTrip: entry.sharedWithTrip,
+      photos: [...photos]
+        .sort((a, b) => Number(a.position) - Number(b.position))
+        .map((photo) => DiaryPhotoDto.from(photo as TripDiaryPhoto)),
     };
   }
 }
@@ -63,8 +77,33 @@ export class TripDiaryDto {
   })
   entries: TripDiaryEntryDto[];
 
-  static from(entries: TripDiaryEntry[]): TripDiaryDto {
-    return { entries: entries.map((entry) => TripDiaryEntryDto.from(entry)) };
+  /**
+   * `photos` — плоский список строк `trip_diary_photos`, загруженный одним
+   * запросом на весь дневник. Собирать фото по одному на запись значило бы
+   * N+1 на каждое открытие вкладки.
+   */
+  static from(
+    entries: TripDiaryEntry[],
+    photos: Array<
+      Pick<TripDiaryPhoto, 'id' | 'entryId' | 'url' | 'position'>
+    > = [],
+  ): TripDiaryDto {
+    const byEntry = new Map<
+      string,
+      Array<Pick<TripDiaryPhoto, 'id' | 'url' | 'position'>>
+    >();
+
+    for (const photo of photos) {
+      const list = byEntry.get(photo.entryId) ?? [];
+      list.push(photo);
+      byEntry.set(photo.entryId, list);
+    }
+
+    return {
+      entries: entries.map((entry) =>
+        TripDiaryEntryDto.from(entry, byEntry.get(entry.id) ?? []),
+      ),
+    };
   }
 }
 

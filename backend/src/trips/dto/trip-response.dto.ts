@@ -135,6 +135,16 @@ export class TripResponseDto {
   })
   announcement: string | null;
 
+  /**
+   * Фото похода — квадрат 400×400 (06.12.2026). Обложка Альманаха
+   * и карточка в списках; `null` — заглушка. Ставит только автор.
+   */
+  @ApiProperty({
+    description: 'Фото похода или null',
+    nullable: true,
+  })
+  photoUrl: string | null;
+
   @ApiProperty({
     description: 'Маршрут: markdown со ссылками [[object:N]]',
     example: 'Заброска на [[object:2]]',
@@ -297,6 +307,7 @@ export class TripResponseDto {
           }
         : null,
       announcement: trip.announcement,
+      photoUrl: trip.photoUrl ?? null,
       routeText: trip.routeText,
       requirementsText: trip.requirementsText,
       hasGuitar: trip.hasGuitar,

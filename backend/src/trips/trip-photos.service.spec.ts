@@ -1,0 +1,297 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import sharp from 'sharp';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { TripPhotosService } from './trip-photos.service';
+import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
+import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
+import type { DataSource } from 'typeorm';
+import type { StorageService } from '../storage/storage.service';
+import type { TripsService } from './trips.service';
+
+/**
+ * Фото похода и дневника (06.12.2026).
+ *
+ * Проверяем то, что нельзя увидеть в чистой функции: права (автор похода,
+ * автор записи, соорганизатор — 403), лимит девяти фото, идемпотентность
+ * повторного `PUT` с клиентским UUID и уборку старого файла. База и диск
+ * подменяются моками: тут проверяется порядок решений, а не SQL.
+ */
+const TRIP_ID = '1674';
+const AUTHOR = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+const OTHER = '9c858901-8a57-4791-81fe-4c455b099bc9';
+const ENTRY_ID = '4c1f3a84-1111-4111-8111-111111111111';
+const PHOTO_ID = '4c1f3a84-2222-4222-8222-222222222222';
+
+function file(
+  mimetype = 'image/jpeg',
+  size = 1024,
+): Express.Multer.File {
+  return {
+    buffer: Buffer.from('image'),
+    mimetype,
+    size,
+    originalname: 'photo.jpg',
+  } as Express.Multer.File;
+}
+
+async function jpeg(): Promise<Express.Multer.File> {
+  const buffer = await sharp({
+    create: { width: 800, height: 600, channels: 3, background: '#ffffff' },
+  })
+    .jpeg()
+    .toBuffer();
+
+  return { buffer, mimetype: 'image/jpeg', size: buffer.length } as Express.Multer.File;
+}
+
+describe('TripPhotosService', () => {
+  let service: TripPhotosService;
+  let manager: {
+    findOne: ReturnType<typeof vi.fn>;
+    query: ReturnType<typeof vi.fn>;
+  };
+  let dataSource: {
+    manager: typeof manager;
+    query: ReturnType<typeof vi.fn>;
+    transaction: ReturnType<typeof vi.fn>;
+  };
+  let trips: {
+    getVisibleTrip: ReturnType<typeof vi.fn>;
+    findOne: ReturnType<typeof vi.fn>;
+  };
+  let storage: {
+    saveTripPhoto: ReturnType<typeof vi.fn>;
+    saveDiaryPhoto: ReturnType<typeof vi.fn>;
+    deletePhotoByUrl: ReturnType<typeof vi.fn>;
+    isPhotoUrl: ReturnType<typeof vi.fn>;
+  };
+
+  beforeEach(() => {
+    manager = { findOne: vi.fn(), query: vi.fn() };
+    dataSource = {
+      manager,
+      query: vi.fn(),
+      transaction: vi.fn(async (cb: (m: typeof manager) => unknown) => cb(manager)),
+    };
+    trips = {
+      getVisibleTrip: vi.fn().mockResolvedValue({
+        id: TRIP_ID,
+        organizerUserId: AUTHOR,
+        photoUrl: null,
+      }),
+      findOne: vi.fn().mockResolvedValue({ id: TRIP_ID, photoUrl: '/new.webp' }),
+    };
+    storage = {
+      saveTripPhoto: vi.fn().mockResolvedValue({
+        url: '/api/uploads/photos/trips/1674/new.webp',
+        filePath: 'new.webp',
+      }),
+      saveDiaryPhoto: vi.fn().mockResolvedValue({
+        url: `/api/uploads/photos/diary/1674/${ENTRY_ID}/${PHOTO_ID}.webp`,
+        filePath: 'photo.webp',
+      }),
+      deletePhotoByUrl: vi.fn().mockResolvedValue(true),
+      isPhotoUrl: vi.fn().mockReturnValue(true),
+    };
+
+    service = new TripPhotosService(
+      dataSource as unknown as DataSource,
+      trips as unknown as TripsService,
+      storage as unknown as StorageService,
+    );
+  });
+
+  describe('фото похода', () => {
+    it('автор ставит фото и получает поход с photoUrl', async () => {
+      dataSource.query.mockResolvedValue([{ photoUrl: '/new.webp' }]);
+
+      const result = await service.setTripPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        await jpeg(),
+      );
+
+      expect(result).toMatchObject({ photoUrl: '/new.webp' });
+      expect(storage.saveTripPhoto).toHaveBeenCalledWith(
+        TRIP_ID,
+        expect.any(Buffer),
+      );
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE trips'),
+        [expect.any(String), TRIP_ID, AUTHOR],
+      );
+    });
+
+    it('не автор получает 403, файл не пишется', async () => {
+      await expect(service.setTripPhoto(OTHER, Number(TRIP_ID), file())).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(storage.saveTripPhoto).not.toHaveBeenCalled();
+    });
+
+    it('замена удаляет старый файл', async () => {
+      trips.getVisibleTrip.mockResolvedValue({
+        id: TRIP_ID,
+        organizerUserId: AUTHOR,
+        photoUrl: '/api/uploads/photos/trips/1674/old.webp',
+      });
+      dataSource.query.mockResolvedValue([{ photoUrl: '/new.webp' }]);
+
+      await service.setTripPhoto(AUTHOR, Number(TRIP_ID), await jpeg());
+
+      expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(
+        '/api/uploads/photos/trips/1674/old.webp',
+      );
+    });
+
+    it('убирает фото и старый файл', async () => {
+      trips.getVisibleTrip.mockResolvedValue({
+        id: TRIP_ID,
+        organizerUserId: AUTHOR,
+        photoUrl: '/api/uploads/photos/trips/1674/old.webp',
+      });
+      dataSource.query.mockResolvedValue([undefined, 1]);
+
+      await service.removeTripPhoto(AUTHOR, Number(TRIP_ID));
+
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('photo_url = NULL'),
+        [TRIP_ID, AUTHOR],
+      );
+      expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(
+        '/api/uploads/photos/trips/1674/old.webp',
+      );
+    });
+  });
+
+  describe('фото дневника', () => {
+    function entry(overrides: Partial<TripDiaryEntry> = {}): TripDiaryEntry {
+      return {
+        id: ENTRY_ID,
+        tripId: TRIP_ID,
+        userId: AUTHOR,
+        deletedAt: null,
+        ...overrides,
+      } as TripDiaryEntry;
+    }
+
+    beforeEach(() => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripDiaryEntry) return entry();
+        if (entity === TripDiaryPhoto) return null;
+        return null;
+      });
+    });
+
+    it('автор записи добавляет фото в первый свободный слот', async () => {
+      manager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FOR UPDATE')) return [];
+        if (sql.includes('SELECT position')) return [{ position: 0 }];
+        if (sql.includes('INSERT INTO trip_diary_photos')) {
+          return [
+            {
+              id: PHOTO_ID,
+              url: `/api/uploads/photos/diary/1674/${ENTRY_ID}/${PHOTO_ID}.webp`,
+              position: 1,
+            },
+          ];
+        }
+        return [];
+      });
+
+      const photo = await service.uploadDiaryPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        ENTRY_ID,
+        PHOTO_ID,
+        await jpeg(),
+      );
+
+      expect(photo).toMatchObject({ id: PHOTO_ID, position: 1 });
+      expect(storage.saveDiaryPhoto).toHaveBeenCalledWith(
+        TRIP_ID,
+        ENTRY_ID,
+        PHOTO_ID,
+        expect.any(Buffer),
+      );
+    });
+
+    it('чужую запись править нельзя — 403', async () => {
+      manager.findOne.mockResolvedValue(entry({ userId: OTHER }));
+
+      await expect(
+        service.uploadDiaryPhoto(AUTHOR, Number(TRIP_ID), ENTRY_ID, PHOTO_ID, file()),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(storage.saveDiaryPhoto).not.toHaveBeenCalled();
+    });
+
+    it('десятое фото — 400 с понятным текстом', async () => {
+      manager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FOR UPDATE')) return [];
+        if (sql.includes('SELECT position')) {
+          return Array.from({ length: 9 }, (_, position) => ({ position }));
+        }
+        return [];
+      });
+
+      await expect(
+        service.uploadDiaryPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          await jpeg(),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(storage.deletePhotoByUrl).toHaveBeenCalled();
+    });
+
+    it('повторный PUT с тем же id идемпотентен: файл не пишется', async () => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripDiaryEntry) return entry();
+        if (entity === TripDiaryPhoto) {
+          return {
+            id: PHOTO_ID,
+            entryId: ENTRY_ID,
+            url: '/already.webp',
+            position: 2,
+          };
+        }
+        return null;
+      });
+
+      const photo = await service.uploadDiaryPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        ENTRY_ID,
+        PHOTO_ID,
+        file(),
+      );
+
+      expect(photo).toMatchObject({ id: PHOTO_ID, position: 2 });
+      expect(storage.saveDiaryPhoto).not.toHaveBeenCalled();
+    });
+
+    it('HEIC сервер не принимает', async () => {
+      await expect(
+        service.uploadDiaryPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          file('image/heic'),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(storage.saveDiaryPhoto).not.toHaveBeenCalled();
+    });
+
+    it('удаление убирает строку и файл', async () => {
+      dataSource.query.mockResolvedValue([{ url: '/photo.webp' }]);
+
+      await service.removeDiaryPhoto(AUTHOR, Number(TRIP_ID), ENTRY_ID, PHOTO_ID);
+
+      expect(storage.deletePhotoByUrl).toHaveBeenCalledWith('/photo.webp');
+    });
+  });
+});

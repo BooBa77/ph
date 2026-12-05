@@ -3,6 +3,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { CalendarActivityType } from '../calendar/entities/activity-type.entity';
+import { StorageModule } from '../storage/storage.module';
 import { UsersModule } from '../users/users.module';
 import { UserGroup } from '../users/entities/user-group.entity';
 import { UserGroupMember } from '../users/entities/user-group-member.entity';
@@ -19,6 +20,7 @@ import { RoleTabPermission } from './entities/role-tab-permission.entity';
 import { TripDateVariant } from './entities/trip-date-variant.entity';
 import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
+import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import { TripMealAllocation } from './entities/trip-meal-allocation.entity';
 import { TripProduct } from './entities/trip-product.entity';
 import { TripMealCheck } from './entities/trip-meal-check.entity';
@@ -58,6 +60,8 @@ import { TripFinanceEventsController } from './trip-finance-events.controller';
 import { TripFinanceService } from './trip-finance.service';
 import { TripDiaryController } from './trip-diary.controller';
 import { TripDiaryEventsController } from './trip-diary-events.controller';
+import { TripPhotosController } from './trip-photos.controller';
+import { TripPhotosService } from './trip-photos.service';
 import { TripAlmanacService } from './trip-almanac.service';
 import { TripDiaryService } from './trip-diary.service';
 import { TripMyMealsController } from './trip-my-meals.controller';
@@ -108,6 +112,7 @@ import { ObjectsService } from './objects.service';
       Trip,
       TripDateVariant,
       TripDiaryEntry,
+      TripDiaryPhoto,
       TripAlmanacEntry,
       TripMeal,
       TripMealDish,
@@ -145,6 +150,9 @@ import { ObjectsService } from './objects.service';
       UserGroupMember,
     ]),
     UsersModule,
+    // Фото похода и дневника (06.12.2026): StorageService не знает про
+    // походы, поэтому модуль хранилища импортируется отдельно.
+    StorageModule,
   ],
   controllers: [
     TripsController,
@@ -156,6 +164,8 @@ import { ObjectsService } from './objects.service';
     TripFinanceEventsController,
     TripDiaryController,
     TripDiaryEventsController,
+    // Фото похода и дневника (06.12.2026).
+    TripPhotosController,
     TripMyMealsController,
     TripRouteController,
     TripTransferController,
@@ -181,6 +191,7 @@ import { ObjectsService } from './objects.service';
     TripFinanceService,
     TripDiaryService,
     TripAlmanacService,
+    TripPhotosService,
     TripMealsService,
     TripRouteService,
     TripTransferService,
@@ -207,6 +218,7 @@ import { ObjectsService } from './objects.service';
     TripFinanceService,
     TripDiaryService,
     TripAlmanacService,
+    TripPhotosService,
     TripMealsService,
     TripRouteService,
     TripTransferService,
