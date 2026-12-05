@@ -4,9 +4,11 @@ import { computed, onMounted, ref } from 'vue'
 import {
   assignCommunityGroup,
   getCommunity,
+  getCommunityHistory,
   revokeCommunityGroup,
   searchCommunityPeople,
   type CommunityGroup,
+  type CommunityHistoryItem,
   type CommunityMember,
 } from '@/api/community'
 import { ApiError } from '@/api/errors'
@@ -41,6 +43,36 @@ const searchError = ref<string | null>(null)
 
 /** Какая кнопка сейчас работает: `memberId:code`, чтобы не гасить все. */
 const pendingKey = ref<string | null>(null)
+
+/**
+ * История (05.12.2026).
+ *
+ * Грузится лениво: первый запрос — только когда секцию раскрыли. Экран
+ * открывают ради состава, а история — справочная лента, которая растёт.
+ * Курсор — id последней строки (не смещение): новое событие во время
+ * листания не сдвигает страницу. Состояние «ещё не грузили» отдельное:
+ * пустая история отличается от «запрос ещё не ушёл».
+ */
+const historyItems = ref<CommunityHistoryItem[]>([])
+const historyLoaded = ref(false)
+const historyLoading = ref(false)
+const historyError = ref<string | null>(null)
+const historyHasMore = ref(false)
+const historyDetails = ref<HTMLDetailsElement | null>(null)
+
+/** Названия групп в творительном падеже для строки «назначен …». */
+const ROLE_BY_TITLE: Record<string, string> = {
+  Картографы: 'картографом',
+  Исследователи: 'исследователем',
+}
+
+/** Что человек сделал с объектом — глагол строки истории. */
+const OBJECT_VERBS: Record<string, string> = {
+  object_created: 'добавил объект',
+  object_coordinates_refined: 'уточнил координаты',
+  object_updated: 'изменил объект',
+  object_deleted: 'удалил объект',
+}
 
 onMounted(() => {
   if (isAdmin.value) void load()
@@ -121,6 +153,7 @@ async function toggleGroup(member: CommunityMember, group: CommunityGroup): Prom
 
     await load()
     if (searchResults.value !== null) await runSearch()
+    resetHistoryAfterAction()
   } catch (problem) {
     const text = problemText(problem, 'Не удалось изменить группу')
 
@@ -129,6 +162,89 @@ async function toggleGroup(member: CommunityMember, group: CommunityGroup): Prom
   } finally {
     pendingKey.value = null
   }
+}
+
+/** Первая страница истории — при первом раскрытии секции. */
+async function loadHistory(): Promise<void> {
+  if (historyLoading.value) return
+
+  historyLoading.value = true
+  historyError.value = null
+
+  try {
+    const data = await getCommunityHistory()
+    historyItems.value = data.items
+    historyHasMore.value = data.hasMore
+    historyLoaded.value = true
+  } catch (problem) {
+    // Не отмечаем загруженной: закрыть и раскрыть снова — это повтор.
+    historyError.value = problemText(problem, 'Не удалось загрузить историю')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+/** Следующая страница: курсор — id последней строки на экране. */
+async function loadMoreHistory(): Promise<void> {
+  if (historyLoading.value || !historyHasMore.value) return
+
+  const last = historyItems.value.at(-1)
+  if (last === undefined) return
+
+  historyLoading.value = true
+  historyError.value = null
+
+  try {
+    const data = await getCommunityHistory(last.id)
+    historyItems.value = [...historyItems.value, ...data.items]
+    historyHasMore.value = data.hasMore
+  } catch (problem) {
+    historyError.value = problemText(problem, 'Не удалось загрузить историю')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function onHistoryToggle(event: Event): void {
+  const target = event.target as HTMLDetailsElement
+  if (target.open && !historyLoaded.value) void loadHistory()
+}
+
+/**
+ * После назначения или отзыва состав изменился — история устарела.
+ * Если секция открыта, перечитываем её сразу; если закрыта, следующий
+ * раскрытый показ загрузит свежую. Уже загруженная лента не остаётся
+ * с прежним составом.
+ */
+function resetHistoryAfterAction(): void {
+  if (!historyLoaded.value) return
+
+  historyLoaded.value = false
+  historyItems.value = []
+  historyHasMore.value = false
+
+  if (historyDetails.value?.open === true) void loadHistory()
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** «05.12.2026» — тот же числовой формат, что у дат «Следов». */
+function formatHistoryDate(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+
+  return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()}`
+}
+
+function roleAssigned(groupTitle: string | null): string {
+  if (groupTitle === null) return 'в группу'
+  return ROLE_BY_TITLE[groupTitle] ?? `в группу «${groupTitle}»`
+}
+
+function objectVerb(event: string): string {
+  return OBJECT_VERBS[event] ?? 'изменил справочник'
 }
 </script>
 
@@ -301,6 +417,108 @@ async function toggleGroup(member: CommunityMember, group: CommunityGroup): Prom
             </div>
           </li>
         </ul>
+      </section>
+
+      <!--
+        История (05.12.2026). Под участниками, свёрнута: экран открывают
+        ради состава, а лента — справка. Ленивая загрузка при первом
+        раскрытии; «Показать ещё» догружает по курсору.
+      -->
+      <section class="mt-8 max-w-2xl">
+        <details
+          ref="historyDetails"
+          class="rounded-xl border border-border bg-surface"
+          data-test="community-history"
+          @toggle="onHistoryToggle"
+        >
+          <summary
+            class="cursor-pointer select-none px-3 py-2 text-sm font-semibold text-text"
+            data-test="community-history-summary"
+          >
+            История действий и назначений
+          </summary>
+
+          <div class="border-t border-border px-3 py-2">
+            <p
+              v-if="historyError"
+              class="text-sm text-red-600"
+              data-test="community-history-error"
+            >
+              {{ historyError }}
+            </p>
+
+            <p
+              v-if="historyLoading && historyItems.length === 0"
+              class="text-sm text-muted"
+              data-test="community-history-loading"
+            >
+              Загружаем…
+            </p>
+
+            <p
+              v-else-if="historyLoaded && historyItems.length === 0"
+              class="text-sm text-muted"
+              data-test="community-history-empty"
+            >
+              Пока пусто: действий картографов и исследователей ещё не было.
+            </p>
+
+            <template v-else-if="historyItems.length > 0">
+              <ul class="flex flex-col" data-test="community-history-list">
+                <li
+                  v-for="item in historyItems"
+                  :key="item.id"
+                  class="flex flex-col gap-0.5 border-b border-border py-2 text-sm last:border-b-0"
+                  data-test="community-history-item"
+                >
+                  <span class="text-xs text-muted">
+                    {{ formatHistoryDate(item.createdAt) }}
+                  </span>
+
+                  <span class="text-text" data-test="community-history-text">
+                    <template v-if="item.event === 'group_assigned'">
+                      {{ item.targetName ?? 'Человек' }} назначен
+                      {{ roleAssigned(item.groupTitle) }}
+                      (админ: {{ item.actorName }})
+                    </template>
+
+                    <template v-else-if="item.event === 'group_revoked'">
+                      {{ item.targetName ?? 'Человек' }}: группа
+                      «{{ item.groupTitle ?? '…' }}» снята
+                      (админ: {{ item.actorName }})
+                    </template>
+
+                    <template v-else>
+                      {{ item.actorName }} {{ objectVerb(item.event) }}
+                      <template v-if="item.objectName === null">объект</template>
+                      <template v-else-if="item.objectId === null">
+                        «{{ item.objectName }}»
+                      </template>
+                      <template v-else>
+                        «<RouterLink
+                          :to="{ path: '/objects', query: { object: item.objectId } }"
+                          class="text-primary underline decoration-primary/40 underline-offset-2"
+                          data-test="community-history-object"
+                        >{{ item.objectName }}</RouterLink>»
+                      </template>
+                    </template>
+                  </span>
+                </li>
+              </ul>
+
+              <button
+                v-if="historyHasMore"
+                type="button"
+                class="mt-2 cursor-pointer rounded-lg border border-primary px-3 py-1.5 text-sm font-medium text-primary transition-colors hover:bg-primary/5 disabled:opacity-60"
+                :disabled="historyLoading"
+                data-test="community-history-more"
+                @click="loadMoreHistory"
+              >
+                {{ historyLoading ? 'Загружаем…' : 'Показать ещё' }}
+              </button>
+            </template>
+          </div>
+        </details>
       </section>
     </template>
 

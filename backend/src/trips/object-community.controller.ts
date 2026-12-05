@@ -20,6 +20,8 @@ import {
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import {
+  CommunityHistoryDto,
+  CommunityHistoryQueryDto,
   CommunityListDto,
   CommunityMemberDto,
   CommunitySearchDto,
@@ -63,6 +65,23 @@ export class ObjectCommunityController {
     @Query() query: CommunitySearchQueryDto,
   ): Promise<CommunitySearchDto> {
     return this.community.search(authUser.id, query.search);
+  }
+
+  /**
+   * История действий и назначений.
+   *
+   * Объявлена до параметрических маршрутов группы: литеральный сегмент
+   * не должен попасть в разбор `:code`. Курсор `before` — id строки,
+   * а не смещение: свежие сверху, листание вниз.
+   */
+  @Get('history')
+  @ApiOperation({ summary: 'История действий и назначений сообщества' })
+  @ApiOkResponse({ type: CommunityHistoryDto })
+  async history(
+    @CurrentUser() authUser: AuthUser,
+    @Query() query: CommunityHistoryQueryDto,
+  ): Promise<CommunityHistoryDto> {
+    return this.community.history(authUser.id, query);
   }
 
   /** Назначить группу. `PUT` — идемпотентно: повтор не плодит строк. */

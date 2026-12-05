@@ -25,9 +25,53 @@ export interface CommunityList {
   members: CommunityMember[]
 }
 
+/**
+ * Строка истории сообщества (05.12.2026).
+ *
+ * Одна форма на два вида событий: объектные (`object_created`,
+ * `object_coordinates_refined`, `object_updated`, `object_deleted`) и
+ * членство (`group_assigned`, `group_revoked`). У объектных есть
+ * `objectId`/`objectName`, у членства — `targetName`/`groupTitle`.
+ * `createdAt` — ISO: дату форматирует экран, как «Следы».
+ */
+export interface CommunityHistoryItem {
+  id: string
+  createdAt: string
+  event: string
+  actorName: string
+  targetName: string | null
+  groupTitle: string | null
+  objectId: string | null
+  objectName: string | null
+}
+
+export interface CommunityHistory {
+  items: CommunityHistoryItem[]
+  hasMore: boolean
+}
+
 /** GET /api/objects/admin/community — все группы и участники. */
 export async function getCommunity(): Promise<CommunityList> {
   return apiFetch<CommunityList>('/objects/admin/community')
+}
+
+/**
+ * GET /api/objects/admin/community/history — история, свежие сверху.
+ *
+ * `before` — id последней полученной строки: страница берётся строго
+ * глубже него. `limit` не больше 100 — так его ограничивает сервер.
+ */
+export async function getCommunityHistory(
+  before?: string,
+  limit = 50,
+): Promise<CommunityHistory> {
+  const params = new URLSearchParams()
+  if (before !== undefined) params.set('before', before)
+  params.set('limit', String(limit))
+
+  return apiFetch<CommunityHistory>(
+    `/objects/admin/community/history?${params.toString()}`,
+  )
 }
 
 /** GET /api/objects/admin/community/search?search= — поиск человека. */
