@@ -20,7 +20,7 @@ import { ProjectHistoryEntry } from './entities/project-history.entity';
 import { Trip } from './entities/trip.entity';
 import { TripRouteElement } from './entities/trip-route-element.entity';
 import { DISTRICT_OBJECT_TYPE } from './object-types';
-import { parseNakarteLink } from './nakarte-link';
+import { parseNakarteLink, type NakarteLink } from './nakarte-link';
 import {
   NakarteTrackService,
   stripTrackSuffix,
@@ -64,6 +64,9 @@ export class ObjectSubmissionsService {
    * точку, а не переписывает карточку. `exact` не понижается до `scheme`,
    * наоборот — любое уточнение поднимает источник до точного.
    *
+   * Точка берётся из трека (`nktl`), если он есть в ссылке: `m` — центр
+   * карты, а не место, куда человек поставил точку (см. `pointFromLink`).
+   *
    * **Только импортированные объекты.** Если у объекта есть автор, его
    * координаты меняет автор через `PATCH /objects/:id`: заказчик решил,
    * что чужой картограф в авторский объект не лезет.
@@ -88,6 +91,9 @@ export class ObjectSubmissionsService {
       );
     }
 
+    // Точка — из трека, а не из центра карты: см. `pointFromLink`.
+    const point = await this.pointFromLink(link);
+
     return this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
       const object = await objects.findOne({
@@ -105,8 +111,8 @@ export class ObjectSubmissionsService {
         );
       }
 
-      object.latitude = link.lat;
-      object.longitude = link.lng;
+      object.latitude = point.lat;
+      object.longitude = point.lng;
       object.coordSource = 'exact';
       if (link.zoom !== null) object.mapScale = link.zoom;
 
@@ -120,8 +126,8 @@ export class ObjectSubmissionsService {
         objectId: saved.id,
         objectName: saved.name,
         details: {
-          latitude: link.lat,
-          longitude: link.lng,
+          latitude: point.lat,
+          longitude: point.lng,
           mapScale: link.zoom,
           nakarteUrl: dto.nakarteUrl,
         },
@@ -186,12 +192,9 @@ export class ObjectSubmissionsService {
       );
     }
 
-    // Точка из трека точнее центра карты, но только если в ссылке нет
-    // своей путевой точки: `nktp` человек поставил осознанно.
-    const point =
-      link.pointCount === 0 && track?.lat != null && track.lng != null
-        ? { lat: track.lat, lng: track.lng }
-        : { lat: link.lat, lng: link.lng };
+    // Точка — из трека, а не из центра карты: см. `pointFromLink`.
+    // Трек для имени уже разрешён выше, второй запрос не нужен.
+    const point = await this.pointFromLink(link, track);
 
     return this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
@@ -301,6 +304,9 @@ export class ObjectSubmissionsService {
         ? this.parseRequiredLink(dto.nakarteUrl)
         : null;
 
+    // Точка — из трека, а не из центра карты: см. `pointFromLink`.
+    const point = link === null ? null : await this.pointFromLink(link);
+
     return this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
       const object = await objects.findOne({
@@ -357,14 +363,14 @@ export class ObjectSubmissionsService {
         object.parent = parent;
       }
 
-      if (link !== null) {
+      if (link !== null && point !== null) {
         changes.push({
           field: 'coordinates',
           from: { lat: object.latitude, lng: object.longitude },
-          to: { lat: link.lat, lng: link.lng },
+          to: { lat: point.lat, lng: point.lng },
         });
-        object.latitude = link.lat;
-        object.longitude = link.lng;
+        object.latitude = point.lat;
+        object.longitude = point.lng;
         object.coordSource = 'exact';
         if (link.zoom !== null) object.mapScale = link.zoom;
       }
@@ -500,6 +506,42 @@ export class ObjectSubmissionsService {
         throw error;
       }
     });
+  }
+
+  /**
+   * Точка из ссылки nakarte.me.
+   *
+   * `m=зум/широта/долгота` — это **центр карты**, а не точка. Когда человек
+   * двигает точку инструментом Move и жмёт «Copy link for tracks», nakarte
+   * отправляет трек на свой сервер и кладёт в ссылку `nktl`; сама точка
+   * остаётся в треке (первая путевая), а `m` — там, где была карта.
+   * 05.12.2026 на этом картограф получил объект примерно в 190 м от точки,
+   * которую поставил: сервер брал центр карты.
+   *
+   * Поэтому точка берётся из трека, если он есть и в ссылке нет своей
+   * путевой точки `nktp` (её человек поставил осознанно). Трек, который
+   * не прочитался, — не повод отказывать: остаётся центр карты, как было
+   * до этой правки.
+   *
+   * `track` передаётся, когда его уже разрешили ради имени: второй запрос
+   * к `tracks.nakarte.me` ни к чему.
+   */
+  private async pointFromLink(
+    link: NakarteLink,
+    track?: NakarteTrackInfo | null,
+  ): Promise<{ lat: number; lng: number }> {
+    if (link.pointCount === 0 && link.trackId !== null) {
+      const resolved =
+        track === undefined
+          ? await this.nakarteTracks.resolve(link.trackId)
+          : track;
+
+      if (resolved?.lat != null && resolved.lng != null) {
+        return { lat: resolved.lat, lng: resolved.lng };
+      }
+    }
+
+    return { lat: link.lat, lng: link.lng };
   }
 
   private parseRequiredLink(text: string) {

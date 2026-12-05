@@ -23,7 +23,9 @@ import { User } from '../users/entities/user.entity';
  *    а координаты картографу — можно;
  *  - удаление с ссылками (дети, походы, маршрут) — 409, а не 500;
  *  - создание пишет автора и дату, имя берёт из трека nakarte, но сеть
- *    не мешает, если имя введено руками.
+ *    не мешает, если имя введено руками;
+ *  - точка берётся из трека (`nktl`), а не из центра карты (`m`): на этом
+ *    картограф 05.12.2026 получал объект в стороне от поставленной точки.
  */
 const AUTHOR = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -177,6 +179,26 @@ describe('ObjectSubmissionsService: правка автором', () => {
     expect(details.changes).toHaveLength(3);
   });
 
+  it('автор ставит новую точку треком — координаты из трека', async () => {
+    h.objectRepo.findOne.mockResolvedValueOnce(makeObject());
+    h.tracks.resolve.mockResolvedValueOnce({
+      name: 'Новая точка',
+      trackName: 'Новая точка',
+      pointName: 'Новая точка',
+      lat: 51.70001,
+      lng: 103.70002,
+    });
+
+    const result = await h.service.updateObject(AUTHOR, '10', {
+      nakarteUrl:
+        'https://nakarte.me/#m=16/51.5/103.6&min=1/1/1/1&l=O&nktl=track123',
+    });
+
+    expect(h.tracks.resolve).toHaveBeenCalledWith('track123');
+    expect(result.latitude).toBeCloseTo(51.70001, 5);
+    expect(result.longitude).toBeCloseTo(103.70002, 5);
+  });
+
   it('чужой объект не правит даже картограф: 403', async () => {
     h.objectRepo.findOne.mockResolvedValueOnce(
       makeObject({ authorUserId: OTHER }),
@@ -306,6 +328,41 @@ describe('ObjectSubmissionsService: координаты картографом'
     expect(h.historyRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({ event: 'object_coordinates_refined' }),
     );
+  });
+
+  it('точка берётся из трека, а не из центра карты', async () => {
+    h.objectRepo.findOne.mockResolvedValueOnce(
+      makeObject({ authorUserId: null, author: null }),
+    );
+    h.tracks.resolve.mockResolvedValueOnce({
+      name: 'Пик Черского',
+      trackName: 'Пик Черского',
+      pointName: 'Пик Черского',
+      lat: 51.51566812489439,
+      lng: 103.62592837965062,
+    });
+
+    const result = await h.service.refineCoordinates(AUTHOR, '10', {
+      nakarteUrl:
+        'https://nakarte.me/#m=16/51.51590/103.62860&min=1/1/1/1&l=O&nktl=gVi2q9CBXZEQlOmPxehSmw',
+    });
+
+    expect(h.tracks.resolve).toHaveBeenCalledWith('gVi2q9CBXZEQlOmPxehSmw');
+    expect(result.latitude).toBeCloseTo(51.515668, 5);
+    expect(result.longitude).toBeCloseTo(103.625928, 5);
+  });
+
+  it('трек не прочитался — остаётся центр карты', async () => {
+    h.objectRepo.findOne.mockResolvedValueOnce(
+      makeObject({ authorUserId: null, author: null }),
+    );
+
+    const result = await h.service.refineCoordinates(AUTHOR, '10', {
+      nakarteUrl: 'https://nakarte.me/#m=16/51.5159/103.6286&nktl=broken',
+    });
+
+    expect(h.tracks.resolve).toHaveBeenCalledWith('broken');
+    expect(result.latitude).toBeCloseTo(51.5159, 5);
   });
 
   it('авторский объект картограф не уточняет: 403', async () => {
