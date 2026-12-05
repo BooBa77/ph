@@ -940,10 +940,22 @@ describe('ObjectsView', () => {
       wrapper.find('[data-test="object-add-type"]').findAll('option'),
     ).toHaveLength(5)
 
+    // Список районов свёрнут, пока поле не тронули (06.12.2026).
+    expect(
+      wrapper.find('[data-test="object-add-district-options"]').exists(),
+    ).toBe(false)
+
+    await wrapper.find('[data-test="object-add-district-search"]').trigger('focus')
+    await flushPromises()
+
     const districtOptions = wrapper.findAll('[data-test="object-add-district-option"]')
     expect(districtOptions[0]?.text()).toContain(DISTRICT.name)
     await districtOptions[0]?.trigger('click')
     await flushPromises()
+
+    expect(
+      wrapper.find('[data-test="object-add-district-options"]').exists(),
+    ).toBe(false)
 
     await wrapper.find('[data-test="object-add-url"]').setValue(
       'https://nakarte.me/#m=14/51.51881/103.63360&nktp=51.51881/103.63360/Пик%20Черского',
@@ -959,6 +971,32 @@ describe('ObjectsView', () => {
         'https://nakarte.me/#m=14/51.51881/103.63360&nktp=51.51881/103.63360/Пик%20Черского',
     })
     expect(wrapper.find('[data-test="object-notice"]').text()).toContain('Пик Черского')
+  })
+
+  it('в списке районов нет объектов других типов, а ввод фильтрует', async () => {
+    mocks.groups = ['researchers']
+    mocks.listDistricts.mockResolvedValue([
+      DISTRICT,
+      { ...CHILD_PEAK, name: 'Вершина рядом с районом' },
+    ])
+
+    const wrapper = mount(ObjectsView)
+    await flushPromises()
+
+    await wrapper.find('[data-test="object-add-start"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="object-add-district-search"]').trigger('focus')
+    await flushPromises()
+
+    const options = wrapper.findAll('[data-test="object-add-district-option"]')
+    expect(options).toHaveLength(1)
+    expect(options[0]?.text()).toContain(DISTRICT.name)
+
+    await wrapper.find('[data-test="object-add-district-search"]').setValue('вершина')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="object-add-district-option"]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('Район не найден')
   })
 
   it('без группы исследователей кнопки добавления нет', async () => {

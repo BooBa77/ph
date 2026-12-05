@@ -172,6 +172,41 @@ const districts = ref<GeoObject[] | null>(null)
 const districtQuery = ref('')
 const districtsError = ref<string | null>(null)
 
+/**
+ * Список районов раскрыт?
+ *
+ * Свёрнут, пока человек не коснулся поля (06.12.2026). Раньше он рисовался
+ * сразу при открытии формы: 28 строк занимали пол-экрана и выглядели как
+ * готовый выбор, хотя район ещё не выбран. Раскрывается по фокусу или вводу,
+ * закрывается после выбора, по Esc и при уходе из поля.
+ */
+const districtListOpen = ref(false)
+/** Отложенное закрытие: клик по варианту не должен теряться из-за blur. */
+let districtBlurTimer: ReturnType<typeof setTimeout> | undefined
+
+function openDistrictList(): void {
+  if (districtBlurTimer) {
+    clearTimeout(districtBlurTimer)
+    districtBlurTimer = undefined
+  }
+  districtListOpen.value = true
+}
+
+function closeDistrictList(): void {
+  if (districtBlurTimer) {
+    clearTimeout(districtBlurTimer)
+    districtBlurTimer = undefined
+  }
+  districtListOpen.value = false
+}
+
+function closeDistrictListLater(): void {
+  districtBlurTimer = setTimeout(() => {
+    districtListOpen.value = false
+    districtBlurTimer = undefined
+  }, 120)
+}
+
 /** Локальная фильтрация районов: без запроса на каждую букву. */
 const filteredDistricts = computed(() => {
   const query = districtQuery.value.trim().toLowerCase()
@@ -614,6 +649,7 @@ function toggleAddForm(): void {
   addDistrict.value = null
   addNakarteUrl.value = ''
   districtQuery.value = ''
+  closeDistrictList()
 }
 
 /** Загрузить районы один раз; повторное открытие формы не ходит в сеть. */
@@ -622,7 +658,11 @@ async function loadDistricts(): Promise<void> {
 
   districtsError.value = null
   try {
-    districts.value = await listDistricts()
+    // Только районы, даже если сервер когда-нибудь отдаст больше: в форме
+    // это родитель объекта, а не поиск по всему справочнику.
+    districts.value = (await listDistricts()).filter(
+      (district) => district.type === 'район',
+    )
   } catch {
     districts.value = []
     districtsError.value = 'Не удалось загрузить список районов'
@@ -641,6 +681,7 @@ function chooseDistrict(object: GeoObject): void {
 
   addDistrict.value = object
   districtQuery.value = ''
+  closeDistrictList()
   addError.value = null
 }
 
@@ -675,6 +716,7 @@ async function submitCreate(): Promise<void> {
     addDistrict.value = null
     addNakarteUrl.value = ''
     districtQuery.value = ''
+    closeDistrictList()
     choose(created)
     notice.value = `Объект «${created.name}» добавлен в справочник и в историю проекта`
   } catch (problem) {
@@ -1164,6 +1206,11 @@ function clearSelection(): void {
               placeholder="Начни вводить название района"
               class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
               data-test="object-add-district-search"
+              @focus="openDistrictList"
+              @click="openDistrictList"
+              @input="openDistrictList"
+              @keydown.esc="closeDistrictList"
+              @blur="closeDistrictListLater"
             />
 
             <p v-if="districts === null" class="mt-1 text-sm text-muted">
@@ -1173,7 +1220,7 @@ function clearSelection(): void {
               {{ districtsError }}
             </p>
             <ul
-              v-else
+              v-else-if="districtListOpen"
               class="mt-1 max-h-48 overflow-y-auto rounded-xl border border-border"
               data-test="object-add-district-options"
             >
@@ -1182,6 +1229,7 @@ function clearSelection(): void {
                   type="button"
                   class="w-full cursor-pointer px-3 py-2 text-left text-sm text-text transition-colors hover:bg-bg"
                   data-test="object-add-district-option"
+                  @mousedown.prevent
                   @click="chooseDistrict(district)"
                 >
                   {{ district.name }}
