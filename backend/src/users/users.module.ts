@@ -14,6 +14,7 @@ import { UserGroupsService } from './user-groups.service';
 import { FamilyUnionService } from './family-union.service';
 import { VirtualClaimService } from './virtual-claim.service';
 import { PublicSectionsService } from './public-sections.service';
+import { TracesService } from './traces.service';
 import { AvatarService } from './avatar.service';
 import { UsersController } from './users.controller';
 import { StorageModule } from '../storage/storage.module';
@@ -55,6 +56,10 @@ import { StorageModule } from '../storage/storage.module';
     // Публичные разделы чужого профиля (02.12.2026): походы, общие походы
     // и одногруппники. Считает по таблицам походов, своего хранения нет.
     PublicSectionsService,
+    // «Следы» (05.12.2026): объекты из завершённых походов и отметок
+    // «я здесь был». Отдельный сервис: свой запрос и своя группировка,
+    // публичные разделы только складывают ответ.
+    TracesService,
     UserGroupsService,
   ],
   exports: [UsersService, VirtualClaimService, UserGroupsService],

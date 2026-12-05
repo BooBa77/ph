@@ -9,7 +9,9 @@ import {
 } from './dto/user-public-sections.dto';
 import { SportExperienceResponseDto } from './dto/sport-experience-response.dto';
 import { SportExperience } from './entities/sport-experience.entity';
+import { TracesService } from './traces.service';
 import type { TripStatus } from '../trips/trip.types';
+import { tripVisibleToViewerSql } from '../trips/trip-visibility';
 
 /** Сколько походов человека показываем в публичном разделе. */
 const TRIPS_LIMIT = 50;
@@ -143,7 +145,10 @@ const TRIP_ORDER = `
  */
 @Injectable()
 export class PublicSectionsService {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly traces: TracesService,
+  ) {}
 
   /**
    * Публичные разделы человека.
@@ -159,14 +164,21 @@ export class PublicSectionsService {
   ): Promise<UserPublicSectionsDto> {
     const params = [viewerUserId, personUserId];
 
-    const [trips, sharedTrips, tripMates, sportExperience, activityTrips] =
-      await Promise.all([
-        this.tripsOf(params),
-        isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
-        this.tripMatesOf(params),
-        this.sportExperienceOf(personUserId),
-        this.activityTripsOf(params),
-      ]);
+    const [
+      trips,
+      sharedTrips,
+      tripMates,
+      sportExperience,
+      activityTrips,
+      traces,
+    ] = await Promise.all([
+      this.tripsOf(params),
+      isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
+      this.tripMatesOf(params),
+      this.sportExperienceOf(personUserId),
+      this.activityTripsOf(params),
+      this.traces.tracesOf(viewerUserId, personUserId),
+    ]);
 
     return {
       trips: trips.map((row) => this.toTripCard(row)),
@@ -174,6 +186,7 @@ export class PublicSectionsService {
       tripMates: tripMates.map((row) => this.toTripMate(row)),
       sportExperience: SportExperienceResponseDto.from(sportExperience),
       activityTrips: activityTrips.map((row) => this.toActivityTrip(row)),
+      traces,
     };
   }
 
@@ -344,15 +357,12 @@ export class PublicSectionsService {
    *
    * Тот же набор условий, что у ленты (`TripsService.list`): личный поход
    * постороннему не показывается ни при каком фильтре, и здесь он тоже
-   * не должен всплыть через чужой профиль.
+   * не должен всплыть через чужой профиль. Условие общее для профиля,
+   * объекта и «Следов» — `trips/trip-visibility.ts`: три копии разошлись
+   * бы на первой правке.
    */
   private visibleToViewer(): string {
-    return `(t.visibility = 'public'
-      OR t.organizer_user_id = $1
-      OR EXISTS (
-        SELECT 1 FROM trip_participants viewer
-         WHERE viewer.trip_id = t.id AND viewer.user_id = $1
-      ))`;
+    return tripVisibleToViewerSql();
   }
 
   private toTripCard(row: TripRow): PublicTripCardDto {

@@ -19,6 +19,7 @@ import {
 } from './dto/object-relations.dto';
 import { ObjectVisitDto } from './dto/object-visit.dto';
 import { GeoObject } from './entities/geo-object.entity';
+import { tripVisibleToViewerSql } from './trip-visibility';
 
 /** Сколько объектов отдавать, если клиент не попросил иначе. */
 const DEFAULT_LIMIT = 50;
@@ -623,12 +624,7 @@ export class ObjectsService {
    * id смотрящего в обоих запросах.
    */
   private visibleToViewer(): string {
-    return `(t.visibility = 'public'
-      OR t.organizer_user_id = $1
-      OR EXISTS (
-        SELECT 1 FROM trip_participants viewer
-         WHERE viewer.trip_id = t.id AND viewer.user_id = $1
-      ))`;
+    return tripVisibleToViewerSql();
   }
 
   /** `count(*) OVER()` приходит из pg строкой: `bigint` больше `number`. */

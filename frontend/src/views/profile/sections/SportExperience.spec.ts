@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
 import type { User } from '@/api/types'
-import type { PublicActivityTrip, PublicProfileSections } from '@/api/users'
+import type { PublicActivityTrip, PublicProfileSections, PublicTraces } from '@/api/users'
 import EditableField from '@/components/ui/EditableField.vue'
 import { useAuthStore } from '@/stores/auth'
 import SportExperience from '@/views/profile/sections/SportExperience.vue'
@@ -96,6 +96,7 @@ function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicPro
     tripMates: [],
     sportExperience: null,
     activityTrips: [],
+    traces: { total: 0, districts: [] },
     ...overrides,
   }
 }
@@ -126,6 +127,7 @@ async function mountSection(user: User = makeUser()) {
     routes: [
       { path: '/profile/sport', component: { template: '<div />' } },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
+      { path: '/objects', name: 'objects', component: { template: '<div />' } },
     ],
   })
   await router.push('/profile/sport')
@@ -571,4 +573,67 @@ describe('SportExperience', () => {
       'Завершённых походов пока нет',
     )
   })
+
+  /**
+   * «Следы» (05.12.2026). Заказчик: сворачиваемая секция ниже активности,
+   * группировка по районам и типам, строка — ссылка с датой в скобках.
+   */
+  it('показывает «Следы»: район, тип и ссылку на объект с датой', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ traces: makeTraces() }),
+    )
+
+    const wrapper = await mountSection()
+
+    const section = wrapper.get('[data-test="person-traces"]')
+    expect(section.text()).toContain('Следы')
+    expect(section.get('[data-test="person-traces-district-name"]').text()).toBe(
+      'Мунку-Сардык',
+    )
+    expect(section.get('[data-test="person-traces-type-name"]').text()).toBe('вершина')
+
+    const link = section.get('[data-test="person-traces-object"]')
+    expect(link.text()).toBe('Мунку-Сардык (12.06.2026 - 15.06.2026)')
+    expect(link.attributes('href')).toContain('/objects?object=1774')
+  })
+
+  it('без следов объясняет пустоту, а не прячет секцию', async () => {
+    const wrapper = await mountSection()
+
+    expect(wrapper.get('[data-test="person-traces"]').text()).toContain(
+      'Следов пока нет',
+    )
+  })
 })
+
+/** «Следы» с одним объектом: район → тип → ссылка. */
+function makeTraces(): PublicTraces {
+  return {
+    total: 1,
+    districts: [
+      {
+        id: '1760',
+        name: 'Мунку-Сардык',
+        total: 1,
+        types: [
+          {
+            type: 'вершина',
+            objects: [
+              {
+                id: '1774',
+                name: 'Мунку-Сардык',
+                type: 'вершина',
+                source: 'trip',
+                startsAt: new Date(2026, 5, 12, 12).toISOString(),
+                endsAt: new Date(2026, 5, 15, 12).toISOString(),
+                visitYear: null,
+                visitMonth: null,
+                visitDay: null,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}

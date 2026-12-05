@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { PublicActivityTrip } from '@/api/users'
+import type { PublicActivityTrip, PublicTraces } from '@/api/users'
 import AchievementTripCard from '@/components/people/AchievementTripCard.vue'
+import PersonTraces from '@/components/people/PersonTraces.vue'
 import { useSectionOpen } from '@/composables/useSectionOpen'
 import { TOURISM_DISCIPLINES, TOURISM_KINDS, type SportExperience } from '@/types/sportExperience'
 
@@ -28,12 +29,18 @@ import { TOURISM_DISCIPLINES, TOURISM_KINDS, type SportExperience } from '@/type
  * человек заполняет у себя (`SportExperience`), плюс его походную историю
  * из того же ответа публичных разделов. Пищевые ограничения, аллергии
  * и телефон в ответ не попадают.
+ *
+ * **05.12.2026.** «Активность» стала сворачиваемой, под ней — «Следы»
+ * (`PersonTraces`), но только когда они есть: пустую секцию гость
+ * не видит, как и пустые строки разрядов.
  */
 const props = defineProps<{
   /** Спортивный опыт человека. `null` — ничего не заполнял. */
   experience: SportExperience | null
   /** Завершённые походы человека, где он шёл. Свежие сверху. */
   activityTrips: PublicActivityTrip[]
+  /** «Следы»: места из походов и отметок, уже по районам и типам. */
+  traces: PublicTraces
 }>()
 
 /** Свёрнутость секций — тот же ключ, что у формы владельца. */
@@ -140,7 +147,12 @@ const hasAchievements = computed(
   () => alpinismRows.value.length > 0 || tourismRows.value.length > 0,
 )
 
-const isEmpty = computed(() => !hasAchievements.value && props.activityTrips.length === 0)
+const isEmpty = computed(
+  () =>
+    !hasAchievements.value &&
+    props.activityTrips.length === 0 &&
+    props.traces.total === 0,
+)
 </script>
 
 <template>
@@ -221,22 +233,34 @@ const isEmpty = computed(() => !hasAchievements.value && props.activityTrips.len
     <!--
       «Активность в PeakHunter» — завершённые походы человека. Отделена
       линией от разрядов, как просил заказчик; закрытый поход остаётся
-      здесь карточкой без цели и без ссылки.
+      здесь карточкой без цели и без ссылки. С 05.12.2026 секция
+      сворачивается, как и у владельца профиля.
     -->
-    <section
+    <details
       v-if="activityTrips.length > 0"
-      class="flex flex-col gap-2"
+      :open="isSectionOpen('activity')"
       :class="hasAchievements ? 'mt-8 border-t border-border pt-6' : ''"
       data-test="person-achievements-activity"
+      @toggle="onSectionToggle('activity', $event)"
     >
-      <h3 class="text-base font-medium text-text">Активность в PeakHunter</h3>
+      <summary
+        class="flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
+      >
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('activity') ? '▾' : '▸' }}
+        </span>
+        <span>Активность в PeakHunter</span>
+      </summary>
 
-      <ul class="flex flex-col gap-2">
+      <ul class="mt-2 flex flex-col gap-2">
         <li v-for="trip in activityTrips" :key="trip.id">
           <AchievementTripCard :trip="trip" />
         </li>
       </ul>
-    </section>
+    </details>
+
+    <!-- Гость видит «Следы» только когда они есть: пустая секция — не факт. -->
+    <PersonTraces v-if="traces.total > 0" :traces="traces" />
 
     <p v-if="isEmpty" class="text-sm text-muted" data-test="person-achievements-empty">
       Достижений пока нет.

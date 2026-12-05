@@ -434,6 +434,7 @@ onUnmounted(() => viewed.setPerson(null))
             v-else-if="section === 'achievements'"
             :experience="sections.sportExperience"
             :activity-trips="sections.activityTrips"
+            :traces="sections.traces"
           />
 
           <PersonTripMates

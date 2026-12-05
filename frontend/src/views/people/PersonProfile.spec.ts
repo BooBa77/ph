@@ -9,6 +9,7 @@ import type {
   PublicActivityTrip,
   PublicProfileSections,
   PublicProfileTrip,
+  PublicTraces,
   PublicUser,
 } from '@/api/users'
 import type { SportExperience } from '@/types/sportExperience'
@@ -125,6 +126,7 @@ function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicPro
     tripMates: [],
     sportExperience: null,
     activityTrips: [],
+    traces: { total: 0, districts: [] },
     ...overrides,
   }
 }
@@ -586,4 +588,60 @@ describe('PersonProfile', () => {
     expect(wrapper.find('[data-test="created-object"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="person-sections-error"]').exists()).toBe(false)
   })
+
+  /**
+   * «Следы» гостю (05.12.2026): видны, когда есть; пустую секцию гость
+   * не видит — это правило «гость видит только заполненное».
+   */
+  it('показывает «Следы» в «Достижениях» гостя', async () => {
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ traces: makeTraces() }),
+    )
+
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    const section = wrapper.get('[data-test="person-traces"]')
+    expect(section.get('[data-test="person-traces-district-name"]').text()).toBe('Хамар-Дабан')
+    expect(section.get('[data-test="person-traces-object"]').text()).toBe(
+      'Пик Черского (12.06.2012)',
+    )
+  })
+
+  it('без следов секции «Следы» у гостя нет', async () => {
+    const { wrapper } = await open('/people/u-1/achievements')
+
+    expect(wrapper.find('[data-test="person-traces"]').exists()).toBe(false)
+  })
 })
+
+/** «Следы» с одной ручной отметкой — самый короткий настоящий случай. */
+function makeTraces(): PublicTraces {
+  return {
+    total: 1,
+    districts: [
+      {
+        id: '1',
+        name: 'Хамар-Дабан',
+        total: 1,
+        types: [
+          {
+            type: 'вершина',
+            objects: [
+              {
+                id: '102',
+                name: 'Пик Черского',
+                type: 'вершина',
+                source: 'manual',
+                startsAt: null,
+                endsAt: null,
+                visitYear: 2012,
+                visitMonth: 6,
+                visitDay: 12,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}

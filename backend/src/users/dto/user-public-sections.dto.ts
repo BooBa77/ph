@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 import type { TripStatus } from '../../trips/trip.types';
+import { PublicTracesDto } from './public-traces.dto';
 import { SportExperienceResponseDto } from './sport-experience-response.dto';
 
 /**
@@ -230,4 +231,11 @@ export class UserPublicSectionsDto {
     type: [PublicActivityTripDto],
   })
   activityTrips: PublicActivityTripDto[];
+
+  @ApiProperty({
+    description:
+      '«Следы»: объекты из завершённых походов и отметок «я здесь был», по районам и типам',
+    type: () => PublicTracesDto,
+  })
+  traces: PublicTracesDto;
 }

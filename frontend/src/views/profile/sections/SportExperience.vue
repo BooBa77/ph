@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { getPublicProfileSections, type PublicActivityTrip } from '@/api/users'
+import { getPublicProfileSections, type PublicActivityTrip, type PublicTraces } from '@/api/users'
 import AchievementTripCard from '@/components/people/AchievementTripCard.vue'
+import PersonTraces from '@/components/people/PersonTraces.vue'
 import SelectField from '@/components/ui/SelectField.vue'
 import EditableField from '@/components/ui/EditableField.vue'
 import SportAchievementsField from '@/views/profile/sections/SportAchievementsField.vue'
@@ -52,6 +53,11 @@ import {
  * в PeakHunter»**: завершённые походы, где человек шёл, свежие сверху.
  * Данные для неё приходят тем же `public-sections`, что и гостю: одна
  * ручка — один порядок и один список, а не два расходящихся.
+ *
+ * **05.12.2026.** «Моя активность» тоже сворачивается, а под ней — «Следы»:
+ * объекты из завершённых походов и ручных отметок, по районам и типам
+ * (`PersonTraces`). Данные — тот же ответ, значит у себя и у гостя
+ * одинаковые правила видимости закрытых походов.
  */
 const auth = useAuthStore()
 const { error, saveProfile } = useProfilePatch()
@@ -199,6 +205,13 @@ async function saveTourismAchievements(achievements: string[]) {
 // тот же `GET /users/:id/public-sections`, что отдаёт гостевой раздел, —
 // так порядок, состав и правило «закрытая цель» у себя и у гостя совпадают.
 const activityTrips = ref<PublicActivityTrip[]>([])
+
+/**
+ * «Следы» — объекты из завершённых походов и ручных отметок (05.12.2026).
+ * Приходят тем же ответом, что активность: группировка по районам и типам
+ * считается на сервере, здесь только показ.
+ */
+const traces = ref<PublicTraces>({ total: 0, districts: [] })
 const activityLoading = ref(true)
 const activityError = ref<string | null>(null)
 
@@ -215,8 +228,9 @@ async function loadActivity(): Promise<void> {
   try {
     const sections = await getPublicProfileSections(id)
     activityTrips.value = sections.activityTrips
+    traces.value = sections.traces
   } catch {
-    activityError.value = 'Не удалось загрузить завершённые походы'
+    activityError.value = 'Не удалось загрузить активность и следы'
   } finally {
     activityLoading.value = false
   }
@@ -430,31 +444,43 @@ onMounted(loadActivity)
 
     <!--
       «Моя активность в PeakHunter» — завершённые походы. Заказчик просил
-      поставить секцию ниже разрядов и отделить линией. Закрытый поход
+      поставить секцию ниже разрядов и отделить линией; с 05.12.2026 она
+      сворачивается, как разряды, и под ней идут «Следы». Закрытый поход
       здесь тоже есть, но без цели и без ссылки: участие — факт, место —
       нет.
     -->
-    <section
-      class="mt-8 flex flex-col gap-2 border-t border-border pt-6"
+    <details
+      :open="isSectionOpen('activity')"
+      class="mt-8 border-t border-border pt-6"
       data-test="sport-activity"
+      @toggle="onSectionToggle('activity', $event)"
     >
-      <h3 class="text-base font-medium text-text">Моя активность в PeakHunter</h3>
+      <summary
+        class="flex cursor-pointer select-none items-center gap-2 text-base font-medium text-text"
+      >
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ isSectionOpen('activity') ? '▾' : '▸' }}
+        </span>
+        <span>Моя активность в PeakHunter</span>
+      </summary>
 
-      <p v-if="activityLoading" class="text-sm text-muted">Загружаем походы…</p>
+      <p v-if="activityLoading" class="mt-2 text-sm text-muted">Загружаем походы…</p>
 
-      <p v-else-if="activityError" class="text-sm text-red-600">
+      <p v-else-if="activityError" class="mt-2 text-sm text-red-600">
         {{ activityError }}
       </p>
 
-      <p v-else-if="activityTrips.length === 0" class="text-sm text-muted">
+      <p v-else-if="activityTrips.length === 0" class="mt-2 text-sm text-muted">
         Завершённых походов пока нет.
       </p>
 
-      <ul v-else class="flex flex-col gap-2">
+      <ul v-else class="mt-2 flex flex-col gap-2">
         <li v-for="trip in activityTrips" :key="trip.id">
           <AchievementTripCard :trip="trip" />
         </li>
       </ul>
-    </section>
+    </details>
+
+    <PersonTraces :traces="traces" />
   </section>
 </template>

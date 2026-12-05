@@ -131,6 +131,54 @@ export interface PublicActivityTrip {
 }
 
 /**
+ * Объект в «Следах» (05.12.2026) — где человек был.
+ *
+ * `source` говорит, откуда посещение: из завершённого похода (`trip`, тогда
+ * есть даты похода) или из ручной отметки «я здесь был» (`manual`, тогда
+ * есть только то, что человек помнит: год, месяц, день). Формат строки —
+ * забота интерфейса, см. `utils/traces.ts`.
+ */
+export interface PublicTraceObject {
+  id: string
+  name: string
+  type: string
+  source: 'trip' | 'manual'
+  /** Начало и конец похода — только у `source: 'trip'`. */
+  startsAt: string | null
+  endsAt: string | null
+  /** Дата ручной отметки — только у `source: 'manual'`, может быть частичной. */
+  visitYear: number | null
+  visitMonth: number | null
+  visitDay: number | null
+}
+
+/** Объекты одного типа внутри района. */
+export interface PublicTraceType {
+  type: string
+  objects: PublicTraceObject[]
+}
+
+/** Район — верхняя группа «Следов». */
+export interface PublicTraceDistrict {
+  id: string | null
+  name: string
+  total: number
+  types: PublicTraceType[]
+}
+
+/**
+ * «Следы» целиком, уже сгруппированные сервером.
+ *
+ * Группировка на бэкенде, а не здесь: правило «объект из закрытого похода
+ * не выдаёт место» живёт рядом с запросом, и второй экран не должен его
+ * повторять.
+ */
+export interface PublicTraces {
+  total: number
+  districts: PublicTraceDistrict[]
+}
+
+/**
  * Публичные разделы профиля — ответ `GET /users/:id/public-sections`.
  *
  * Один запрос на все разделы: страница профиля и её подразделы читают
@@ -144,6 +192,10 @@ export interface PublicActivityTrip {
  *
  * `activityTrips` — завершённые походы человека (03.12.2026): там же, ниже
  * разрядов. В том числе закрытые, но с скрытой целью.
+ *
+ * `traces` — «Следы» (05.12.2026): объекты из тех же походов и ручных
+ * отметок, по районам и типам. Из закрытых походов сюда попадают только
+ * открытые смотрящему: имя объекта и есть «где был».
  */
 export interface PublicProfileSections {
   trips: PublicProfileTrip[]
@@ -151,6 +203,7 @@ export interface PublicProfileSections {
   tripMates: PublicProfileTripMate[]
   sportExperience: SportExperience | null
   activityTrips: PublicActivityTrip[]
+  traces: PublicTraces
 }
 
 /**
