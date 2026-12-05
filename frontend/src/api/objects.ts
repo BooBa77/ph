@@ -32,6 +32,20 @@ export async function listObjectsByIds(ids: string[]): Promise<GeoObject[]> {
 }
 
 /**
+ * GET /api/objects?type=район — все районы справочника.
+ *
+ * Исследователю район выбирается списком, а не поиском: их 28, и искать
+ * по подстроке — лишний шаг. Сервер фильтрует по точному типу, поэтому
+ * одноимённая вершина в список не попадёт.
+ */
+export async function listDistricts(): Promise<GeoObject[]> {
+  const response = await apiFetch<{ objects: GeoObject[] }>(
+    `/objects?type=${encodeURIComponent('район')}&limit=200`,
+  )
+  return response.objects
+}
+
+/**
  * GET /api/objects/:id/children
  *
  * Дочерние объекты: что лежит внутри района, хребта или другого родителя.

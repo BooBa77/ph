@@ -168,6 +168,21 @@ export class GeoObjectQueryDto {
   @MaxLength(2000, { message: 'Список id слишком длинный' })
   ids?: string;
 
+  /**
+   * Тип объекта: «район» — чтобы исследователь выбрал район из полного
+   * списка, а не искал по подстроке и не натыкался на вершину с тем же
+   * именем. Фильтр точный, не подстрока: типы в справочнике короткие.
+   */
+  @ApiProperty({
+    description: 'Тип объекта',
+    example: 'район',
+    required: false,
+  })
+  @IsOptional()
+  @IsString({ message: 'Тип должен быть строкой' })
+  @MaxLength(50, { message: 'Тип не длиннее 50 символов' })
+  type?: string;
+
   @ApiProperty({
     description: 'Сколько объектов вернуть',
     example: 50,

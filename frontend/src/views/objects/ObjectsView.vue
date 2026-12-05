@@ -7,6 +7,7 @@ import {
   cancelObjectVisited,
   createObject,
   getObjectRelations,
+  listDistricts,
   listObjectChildren,
   listObjectsByIds,
   markObjectVisited,
@@ -122,26 +123,10 @@ const canAddObjects = computed(() => userGroups.value.includes('researchers'))
 
 /**
  * Типы, которые можно завести кнопкой исследователя. Совпадает с
- * `CREATABLE_OBJECT_TYPES` на бэкенде; «район» сюда не входит — район
- * выбирается родителем, а не создаётся.
+ * `CREATABLE_OBJECT_TYPES` на бэкенде: только точечные объекты, у которых
+ * одна координата и карта. Реку, хребет и район так не заводят.
  */
-const CREATABLE_OBJECT_TYPES = [
-  'вершина',
-  'перевал',
-  'водопад',
-  'скальник',
-  'пещера',
-  'озеро',
-  'река',
-  'мыс',
-  'залив',
-  'порог',
-  'хребет',
-  'остров',
-  'каньон',
-  'источник',
-  'шивера',
-]
+const CREATABLE_OBJECT_TYPES = ['вершина', 'перевал', 'водопад', 'скальник', 'пещера']
 
 /** Форма исследователя: открыта ли и что в ней введено. */
 const addOpen = ref(false)
@@ -153,6 +138,26 @@ const addSaving = ref(false)
 const addError = ref<string | null>(null)
 /** Сообщение после успешного добавления — над карточкой. */
 const notice = ref<string | null>(null)
+
+/**
+ * Районы для выпадающего списка (05.12.2026).
+ *
+ * Их 28 — список дешевле поиска по подстроке. Грузим при открытии формы;
+ * фильтр по вводу локальный, без запроса на каждую букву. `null` —
+ * ещё не загружены, `[]` — загружены и пусты (ошибка или нет районов).
+ */
+const districts = ref<GeoObject[] | null>(null)
+const districtQuery = ref('')
+const districtsError = ref<string | null>(null)
+
+/** Локальная фильтрация районов: без запроса на каждую букву. */
+const filteredDistricts = computed(() => {
+  const query = districtQuery.value.trim().toLowerCase()
+  const all = districts.value ?? []
+  if (query === '') return all
+
+  return all.filter((district) => district.name.toLowerCase().includes(query))
+})
 
 
 /** Группы по типу: порядок задан бэкендом (тип, потом имя). */
@@ -423,10 +428,27 @@ function toggleAddForm(): void {
   addOpen.value = !addOpen.value
   addError.value = null
 
-  if (!addOpen.value) {
-    addName.value = ''
-    addDistrict.value = null
-    addNakarteUrl.value = ''
+  if (addOpen.value) {
+    void loadDistricts()
+    return
+  }
+
+  addName.value = ''
+  addDistrict.value = null
+  addNakarteUrl.value = ''
+  districtQuery.value = ''
+}
+
+/** Загрузить районы один раз; повторное открытие формы не ходит в сеть. */
+async function loadDistricts(): Promise<void> {
+  if (districts.value !== null) return
+
+  districtsError.value = null
+  try {
+    districts.value = await listDistricts()
+  } catch {
+    districts.value = []
+    districtsError.value = 'Не удалось загрузить список районов'
   }
 }
 
@@ -441,6 +463,7 @@ function chooseDistrict(object: GeoObject): void {
   }
 
   addDistrict.value = object
+  districtQuery.value = ''
   addError.value = null
 }
 
@@ -474,6 +497,7 @@ async function submitCreate(): Promise<void> {
     addName.value = ''
     addDistrict.value = null
     addNakarteUrl.value = ''
+    districtQuery.value = ''
     choose(created)
     notice.value = `Объект «${created.name}» добавлен в справочник и в историю проекта`
   } catch (problem) {
@@ -881,13 +905,13 @@ function clearSelection(): void {
         не теряет место, где искал.
       -->
       <button
-        v-if="canAddObjects"
+        v-if="canAddObjects && !addOpen"
         type="button"
         class="mt-3 cursor-pointer rounded-lg border border-primary px-3 py-1.5 text-sm font-medium text-primary transition-colors hover:bg-primary/5"
         data-test="object-add-start"
         @click="toggleAddForm"
       >
-        {{ addOpen ? 'Отменить добавление' : 'Добавить объект' }}
+        Добавить объект
       </button>
     </div>
 
@@ -948,11 +972,75 @@ function clearSelection(): void {
           </div>
 
           <div v-else class="mt-1">
-            <GeoObjectPicker
+            <input
+              v-model="districtQuery"
+              type="search"
               placeholder="Начни вводить название района"
-              @select="chooseDistrict"
+              class="w-full rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+              data-test="object-add-district-search"
+            />
+
+            <p v-if="districts === null" class="mt-1 text-sm text-muted">
+              Загружаем районы…
+            </p>
+            <p v-else-if="districtsError" class="mt-1 text-sm text-red-600">
+              {{ districtsError }}
+            </p>
+            <ul
+              v-else
+              class="mt-1 max-h-48 overflow-y-auto rounded-xl border border-border"
+              data-test="object-add-district-options"
+            >
+              <li v-for="district in filteredDistricts" :key="district.id">
+                <button
+                  type="button"
+                  class="w-full cursor-pointer px-3 py-2 text-left text-sm text-text transition-colors hover:bg-bg"
+                  data-test="object-add-district-option"
+                  @click="chooseDistrict(district)"
+                >
+                  {{ district.name }}
+                </button>
+              </li>
+              <li
+                v-if="filteredDistricts.length === 0"
+                class="px-3 py-2 text-sm text-muted"
+              >
+                Район не найден
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div>
+          <p class="text-sm text-muted">Карта nakarte.me</p>
+          <div
+            class="mt-1 overflow-hidden rounded-xl border border-border bg-white"
+            data-test="object-add-map"
+          >
+            <iframe
+              src="https://nakarte.me/#m=7/53.47824/106.60034&l=O"
+              title="Карта nakarte.me для выбора точки"
+              class="block h-56 w-full border-0"
+              loading="lazy"
+              referrerpolicy="no-referrer"
+              data-test="object-add-map-frame"
             />
           </div>
+          <p class="mt-1">
+            <a
+              href="https://nakarte.me/#m=7/53.47824/106.60034&l=O"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-sm text-primary underline decoration-primary/40 underline-offset-2"
+              data-test="object-add-map-link"
+            >
+              Открыть карту на nakarte.me
+            </a>
+          </p>
+          <p class="mt-1 text-xs text-muted">
+            Поставьте точку, нажмите «Copy link for tracks» и вставьте ссылку
+            ниже.
+          </p>
         </div>
 
         <label class="block text-sm text-muted">
@@ -1176,6 +1264,11 @@ function clearSelection(): void {
                 data-test="object-refine-url"
               />
             </label>
+
+            <p class="mt-1 text-xs text-muted">
+              Передвиньте точку на карте nakarte.me (инструмент Move), затем
+              «Copy link for tracks» и вставьте ссылку сюда.
+            </p>
 
             <div class="mt-2 flex flex-wrap items-center gap-2">
               <button

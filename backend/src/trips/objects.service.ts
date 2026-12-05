@@ -129,6 +129,10 @@ export class ObjectsService {
       qb.andWhere('object.name ILIKE :search', { search: `%${escaped}%` });
     }
 
+    if (query.type) {
+      qb.andWhere('object.type = :type', { type: query.type });
+    }
+
     const found = await qb.getMany();
 
     return { objects: found.map((object) => GeoObjectDto.from(object)) };

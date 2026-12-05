@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
   listObjectsByIds: vi.fn(),
   listObjectChildren: vi.fn(),
+  listDistricts: vi.fn(),
   getObjectRelations: vi.fn(),
   markObjectVisited: vi.fn(),
   cancelObjectVisited: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('@/api/objects', () => ({
   listObjects: mocks.listObjects,
   listObjectsByIds: mocks.listObjectsByIds,
   listObjectChildren: mocks.listObjectChildren,
+  listDistricts: mocks.listDistricts,
   getObjectRelations: mocks.getObjectRelations,
   markObjectVisited: mocks.markObjectVisited,
   cancelObjectVisited: mocks.cancelObjectVisited,
@@ -182,6 +184,8 @@ describe('ObjectsView', () => {
     mocks.listObjectsByIds.mockReset()
     mocks.listObjectChildren.mockReset()
     mocks.listObjectChildren.mockResolvedValue([])
+    mocks.listDistricts.mockReset()
+    mocks.listDistricts.mockResolvedValue([DISTRICT])
     mocks.getObjectRelations.mockReset()
     mocks.getObjectRelations.mockResolvedValue(emptyRelations())
     mocks.markObjectVisited.mockReset()
@@ -904,10 +908,17 @@ describe('ObjectsView', () => {
     expect(wrapper.find('[data-test="object-add-start"]').exists()).toBe(true)
 
     await wrapper.find('[data-test="object-add-start"]').trigger('click')
-    expect(wrapper.find('[data-test="object-add-form"]').exists()).toBe(true)
+    await flushPromises()
 
-    const pickers = wrapper.findAllComponents(GeoObjectPicker)
-    pickers[1]?.vm.$emit('select', DISTRICT)
+    expect(wrapper.find('[data-test="object-add-form"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="object-add-map-frame"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-test="object-add-type"]').findAll('option'),
+    ).toHaveLength(5)
+
+    const districtOptions = wrapper.findAll('[data-test="object-add-district-option"]')
+    expect(districtOptions[0]?.text()).toContain(DISTRICT.name)
+    await districtOptions[0]?.trigger('click')
     await flushPromises()
 
     await wrapper.find('[data-test="object-add-url"]').setValue(
