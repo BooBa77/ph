@@ -1,6 +1,7 @@
 import { apiFetch } from '@/api/client'
 import type {
   AlmanacEntryPlace,
+  DiaryPhoto,
   DiarySyncEntry,
   TripAlmanac,
   TripDiary,
@@ -91,4 +92,44 @@ export function deleteAlmanacEntry(
   return apiFetch<TripAlmanac>(`/trips/${tripId}/almanac/entries/${entryId}`, {
     method: 'DELETE',
   })
+}
+
+/**
+ * Загрузить фото записи дневника (06.12.2026).
+ *
+ * `photoId` — клиентский UUID: без связи фото рождается на устройстве,
+ * и повторная отправка с тем же id идемпотентна. Content-Type не ставим
+ * руками — FormData сам выставит boundary.
+ *
+ * Файл уже квадрат 400×400 JPEG (`utils/photo.ts`): сервер повторит кроп
+ * и перекодирует в WebP q85.
+ */
+export function uploadDiaryPhoto(
+  tripId: string,
+  entryId: string,
+  photoId: string,
+  file: Blob,
+): Promise<DiaryPhoto> {
+  const form = new FormData()
+  form.append('file', file, 'photo.jpg')
+
+  return apiFetch<DiaryPhoto>(
+    `/trips/${tripId}/diary/${entryId}/photos/${photoId}`,
+    { method: 'PUT', body: form },
+  )
+}
+
+/**
+ * Убрать фото записи дневника. Сервер отвечает 204 и на повтор — очередь
+ * удалений может прислать уже удалённое с другого устройства.
+ */
+export function deleteDiaryPhoto(
+  tripId: string,
+  entryId: string,
+  photoId: string,
+): Promise<void> {
+  return apiFetch<void>(
+    `/trips/${tripId}/diary/${entryId}/photos/${photoId}`,
+    { method: 'DELETE' },
+  )
 }

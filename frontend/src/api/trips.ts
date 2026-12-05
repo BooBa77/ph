@@ -1041,3 +1041,28 @@ export async function releaseRouteLodger(
     method: 'DELETE',
   })
 }
+
+/**
+ * PUT /api/trips/:id/photo — поставить или заменить фото похода (06.12.2026).
+ *
+ * Файл — уже квадрат 400×400 JPEG (`utils/photo.ts`). Право — только автор
+ * похода; соорганизатор получит 403 от сервера. Возвращает поход целиком:
+ * карточка сразу берёт новый `photoUrl`.
+ */
+export async function uploadTripPhoto(
+  tripId: string,
+  file: Blob,
+): Promise<Trip> {
+  const form = new FormData()
+  form.append('file', file, 'photo.jpg')
+
+  return apiFetch<Trip>(`/trips/${tripId}/photo`, {
+    method: 'PUT',
+    body: form,
+  })
+}
+
+/** DELETE /api/trips/:id/photo — убрать фото похода. Только автор. */
+export async function deleteTripPhoto(tripId: string): Promise<void> {
+  return apiFetch<void>(`/trips/${tripId}/photo`, { method: 'DELETE' })
+}

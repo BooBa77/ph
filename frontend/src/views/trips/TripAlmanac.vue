@@ -8,6 +8,7 @@ import {
   getTripAlmanac,
   updateAlmanacEntry,
 } from '@/api/diary'
+import { deleteTripPhoto, uploadTripPhoto } from '@/api/trips'
 import { ApiError } from '@/api/errors'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import type {
@@ -16,6 +17,7 @@ import type {
   TripAlmanac,
 } from '@/types/diary'
 import { markdownToHtml, userToken } from '@/utils/markdown'
+import { toSquarePhoto } from '@/utils/photo'
 import { tripDayCount, tripDayDate, tripDayNumber } from '@/utils/tripDay'
 import TripAlmanacMemoryModal from '@/views/trips/TripAlmanacMemoryModal.vue'
 
@@ -62,6 +64,81 @@ const almanac = ref<TripAlmanac | null>(null)
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+
+/**
+ * Фото похода (06.12.2026): обложка альманаха.
+ *
+ * Кнопки видит только автор похода — `canManage` приходит с сервера
+ * (организатор). Соорганизатор и участники смотрят без кнопок: сервер
+ * всё равно ответит им 403, но показывать кнопку, которая не работает,
+ * нельзя.
+ */
+const photoError = ref<string | null>(null)
+const isPhotoSaving = ref(false)
+const isPhotoRemoving = ref(false)
+const photoInput = ref<HTMLInputElement | null>(null)
+
+function pickPhoto(): void {
+  photoError.value = null
+  photoInput.value?.click()
+}
+
+/** Автор выбрал файл: режем квадрат, отправляем, перечитываем альманах. */
+async function onPhotoPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // input чистим сразу: повторный выбор того же файла должен работать.
+  input.value = ''
+  if (!file) return
+
+  photoError.value = null
+  isPhotoSaving.value = true
+
+  try {
+    const square = await toSquarePhoto(file)
+    const trip = await uploadTripPhoto(props.trip.id, square)
+
+    if (almanac.value) {
+      almanac.value = { ...almanac.value, photoUrl: trip.photoUrl ?? null }
+    }
+    // Перечитываем альманах целиком: сервер мог обновить и другие поля
+    // (права, дату завершения), а не только обложку.
+    await load()
+  } catch (problem) {
+    photoError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : problem instanceof Error
+          ? problem.message
+          : 'Не удалось загрузить фото. Попробуй ещё раз.'
+  } finally {
+    isPhotoSaving.value = false
+  }
+}
+
+/** Убрать фото: только автор, после подтверждения второго нажатия. */
+async function removePhoto(): Promise<void> {
+  if (!almanac.value) return
+
+  if (!isPhotoRemoving.value) {
+    isPhotoRemoving.value = true
+    return
+  }
+
+  photoError.value = null
+
+  try {
+    await deleteTripPhoto(props.trip.id)
+    almanac.value = { ...almanac.value, photoUrl: null }
+  } catch (problem) {
+    photoError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось убрать фото. Попробуй ещё раз.'
+  } finally {
+    isPhotoRemoving.value = false
+  }
+}
 
 /** Инструменты скрыты по умолчанию? Нет: сначала их видно, «⋯» убирает. */
 const toolsHidden = ref(false)
@@ -482,6 +559,77 @@ function entryTime(iso: string): string {
 
       <template v-else-if="almanac">
         <!--
+          Обложка альманаха (06.12.2026): фото похода — квадрат 400×400.
+          Ставит, меняет и убирает только автор похода; остальные видят
+          только показ. Без фото — заглушка, а не пустое место.
+        -->
+        <div
+          class="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-4"
+          data-test="almanac-cover"
+        >
+          <div
+            class="h-32 w-32 shrink-0 overflow-hidden rounded-2xl border border-border bg-field sm:h-40 sm:w-40"
+          >
+            <img
+              v-if="almanac.photoUrl"
+              :src="almanac.photoUrl"
+              alt="Фото похода"
+              class="h-full w-full object-cover"
+              data-test="almanac-cover-image"
+            />
+
+            <div
+              v-else
+              class="flex h-full w-full flex-col items-center justify-center gap-1 text-xs text-muted"
+              data-test="almanac-cover-empty"
+            >
+              <span class="text-2xl leading-none" aria-hidden="true">⌁</span>
+              <span>Без фото</span>
+            </div>
+          </div>
+
+          <div v-if="canManage" class="flex flex-col items-start gap-2">
+            <input
+              ref="photoInput"
+              type="file"
+              accept="image/*"
+              class="hidden"
+              data-test="almanac-photo-input"
+              @change="onPhotoPicked"
+            />
+
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isPhotoSaving"
+              data-test="almanac-photo-upload"
+              @click="pickPhoto"
+            >
+              {{ isPhotoSaving ? 'Загружаем…' : almanac.photoUrl ? 'Заменить' : 'Загрузить фото' }}
+            </button>
+
+            <button
+              v-if="almanac.photoUrl"
+              type="button"
+              class="cursor-pointer text-xs text-muted underline transition-colors hover:text-red-600"
+              :disabled="isPhotoSaving"
+              data-test="almanac-photo-remove"
+              @click="removePhoto"
+            >
+              {{ isPhotoRemoving ? 'Точно убрать?' : 'Убрать' }}
+            </button>
+
+            <p class="max-w-[16rem] text-[11px] text-muted">
+              Квадрат 400×400, по центру. Это же фото видно в карточках походов.
+            </p>
+          </div>
+        </div>
+
+        <p v-if="photoError" class="text-sm text-red-600" data-test="almanac-photo-error">
+          {{ photoError }}
+        </p>
+
+        <!--
           Инструменты: выбор места и кнопка «Написать». Скрываются «⋯» —
           читать альманах приятнее без кнопок.
         -->
@@ -597,6 +745,26 @@ function entryTime(iso: string): string {
                 data-test="almanac-entry-body"
                 v-html="bodyHtml(entry)"
               />
+
+              <!--
+                Фото записи (06.12.2026): приходят только у строк дневника
+                с пометкой «можно в альманах». У воспоминаний и непомеченных
+                записей их нет — сервер не отдаёт.
+              -->
+              <div
+                v-if="entry.photos && entry.photos.length > 0"
+                class="mt-1 grid max-w-md grid-cols-3 gap-1"
+                data-test="almanac-entry-photos"
+              >
+                <img
+                  v-for="photo in entry.photos"
+                  :key="photo.id"
+                  :src="photo.url"
+                  alt="Фото записи"
+                  class="aspect-square w-full rounded-lg border border-border object-cover"
+                  data-test="almanac-entry-photo"
+                />
+              </div>
             </article>
           </section>
         </div>

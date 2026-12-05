@@ -5,11 +5,13 @@ import {
   acceptRouteLodger,
   addRouteSleeping,
   buildTripListQuery,
+  deleteTripPhoto,
   fetchTripRoute,
   lodgeRoute,
   releaseRouteLodger,
   removeRouteSleeping,
   saveRouteNights,
+  uploadTripPhoto,
 } from '@/api/trips'
 import type { RouteNightInput, TripRoute } from '@/types/trips'
 
@@ -197,6 +199,57 @@ describe('api/trips — ночёвки похода', () => {
     await expect(releaseRouteLodger('1', 'u-1')).resolves.toEqual(ROUTE)
 
     expect(calls[0]!.url).toBe('/api/trips/1/route/lodgers/u-1')
+    expect(calls[0]!.init.method).toBe('DELETE')
+  })
+})
+
+/**
+ * Фото похода (06.12.2026). Адрес — `/trips/:id/photo`, а не
+ * `/trips/:id/route/photo`: `routePath` в этом файле ведёт на «Ночёвки»,
+ * и именно на этом живая проверка однажды получила 404.
+ */
+describe('api/trips — фото похода', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('загрузка — multipart PUT на /trips/:id/photo', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        calls.push({ url: String(input), init })
+        return new Response(JSON.stringify({ id: '3765', photoUrl: '/x.webp' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    const file = new Blob(['jpeg'], { type: 'image/jpeg' })
+    await expect(uploadTripPhoto('3765', file)).resolves.toMatchObject({
+      photoUrl: '/x.webp',
+    })
+
+    expect(calls[0]!.url).toBe('/api/trips/3765/photo')
+    expect(calls[0]!.init.method).toBe('PUT')
+    expect(calls[0]!.init.body).toBeInstanceOf(FormData)
+    expect((calls[0]!.init.body as FormData).get('file')).toBeInstanceOf(File)
+  })
+
+  it('удаление — DELETE /trips/:id/photo', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        calls.push({ url: String(input), init })
+        return new Response(null, { status: 204 })
+      }),
+    )
+
+    await expect(deleteTripPhoto('3765')).resolves.toBeUndefined()
+
+    expect(calls[0]!.url).toBe('/api/trips/3765/photo')
     expect(calls[0]!.init.method).toBe('DELETE')
   })
 })

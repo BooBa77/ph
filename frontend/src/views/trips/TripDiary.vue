@@ -2,8 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { getTripDiary } from '@/api/diary'
-import { ApiError } from '@/api/errors'
+import { getTripDiary, deleteDiaryPhoto, uploadDiaryPhoto } from '@/api/diary'
+import { ApiError, isNetworkProblem } from '@/api/errors'
 import { subscribeTripEvents, type TripEvent } from '@/api/events'
 import { listParticipants } from '@/api/trips'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
@@ -15,11 +15,24 @@ import {
   readDiaryOutbox,
   type DiaryOutboxEntry,
 } from '@/offline/diaryOutbox'
+import {
+  newDiaryPhotoId,
+  pushDiaryPhotoOutbox,
+  queueDiaryPhoto,
+  queueDiaryPhotoDelete,
+  readDiaryPhotoDeletes,
+  readDiaryPhotoQueue,
+  removeEntryPhotoQueue,
+  removeQueuedDiaryPhoto,
+  type PendingDiaryPhoto,
+  type PendingPhotoDelete,
+} from '@/offline/diaryPhotoOutbox'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
-import type { TripDiaryEntry } from '@/types/diary'
+import type { DiaryPhoto, TripDiaryEntry } from '@/types/diary'
 import type { Trip, TripParticipant } from '@/types/trips'
 import { markdownToHtml, userToken } from '@/utils/markdown'
+import { toSquarePhoto } from '@/utils/photo'
 import { tripDayNumber, tripDayText } from '@/utils/tripDay'
 
 /**
@@ -60,6 +73,21 @@ const offline = useOfflineStore()
 const entries = ref<TripDiaryEntry[]>([])
 const pending = ref<DiaryOutboxEntry[]>([])
 const participants = ref<TripParticipant[]>([])
+
+/**
+ * Фото, которых ещё нет на сервере (06.12.2026).
+ *
+ * `pendingPhotos` — blob'ы в IndexedDB, `localPhotoUrls` — ObjectURL для
+ * превью. ObjectURL создаём и отзываем здесь, в компоненте: модуль очереди
+ * не должен знать про DOM. `pendingPhotoDeletes` — фото, которые убрали
+ * без связи: серверные строки прячем до отправки, иначе после перезагрузки
+ * они «воскресли» бы.
+ */
+const pendingPhotos = ref<PendingDiaryPhoto[]>([])
+const pendingPhotoDeletes = ref<PendingPhotoDelete[]>([])
+const localPhotoUrls = ref<Map<string, string>>(new Map())
+const photoError = ref<string | null>(null)
+const isPhotoBusy = ref(false)
 
 const isLoading = ref(true)
 const isSending = ref(false)
@@ -119,6 +147,54 @@ const mentionOptions = computed(() =>
 
 const pendingCount = computed(() => pending.value.length)
 
+/** Фото, ждущие отправки: и загрузки, и отложенные удаления. */
+const pendingPhotoCount = computed(
+  () => pendingPhotos.value.length + pendingPhotoDeletes.value.length,
+)
+
+/** Что ещё не на сервере — записи и фото вместе. */
+const pendingTotal = computed(() => pendingCount.value + pendingPhotoCount.value)
+
+/**
+ * Фото записи для сетки: серверные плюс ожидающие отправки.
+ *
+ * Отложенно удалённые серверные фото скрываем сразу, даже если запрос
+ * удаления ещё не ушёл: человек уже нажал «убрать».
+ */
+interface DisplayPhoto {
+  id: string
+  url: string
+  pending: boolean
+}
+
+function displayPhotos(entry: TripDiaryEntry): DisplayPhoto[] {
+  const hidden = new Set(pendingPhotoDeletes.value.map((item) => item.photoId))
+
+  const server = (entry.photos ?? [])
+    .filter((photo) => !hidden.has(photo.id))
+    .map((photo: DiaryPhoto) => ({
+      id: photo.id,
+      url: photo.url,
+      pending: false,
+    }))
+
+  const local = pendingPhotos.value
+    .filter((photo) => photo.entryId === entry.id)
+    .map((photo) => ({
+      id: photo.photoId,
+      url: localPhotoUrls.value.get(photo.photoId) ?? '',
+      pending: true,
+    }))
+    .filter((photo) => photo.url !== '')
+
+  return [...server, ...local].slice(0, 9)
+}
+
+/** Есть ли ещё слот под фото: сервер выдаёт максимум девять. */
+function canAddPhotos(entry: TripDiaryEntry): boolean {
+  return displayPhotos(entry).length < 9
+}
+
 /** Поход завершён: новые записи — это уже воспоминания для альманаха. */
 const isCompleted = computed(() => props.trip.completedAt != null)
 
@@ -145,11 +221,11 @@ function entriesWord(count: number): string {
 }
 
 const syncStatus = computed(() => {
-  if (isSending.value) return 'Отправляем…'
-  if (pendingCount.value > 0) {
+  if (isSending.value || isPhotoBusy.value) return 'Отправляем…'
+  if (pendingTotal.value > 0) {
     return offline.isOnline
-      ? `Не отправлено: ${pendingCount.value}.`
-      : `Не отправлено: ${pendingCount.value}. Отправим, когда появится связь.`
+      ? `Не отправлено: ${pendingTotal.value}.`
+      : `Не отправлено: ${pendingTotal.value}. Отправим, когда появится связь.`
   }
 
   return entries.value.length > 0 ? 'Все записи сохранены.' : ''
@@ -202,8 +278,15 @@ async function load(): Promise<void> {
   isLoading.value = true
   error.value = null
 
-  const outbox = await readDiaryOutbox(props.trip.id)
+  const [outbox, photos, deletes] = await Promise.all([
+    readDiaryOutbox(props.trip.id),
+    readDiaryPhotoQueue(props.trip.id),
+    readDiaryPhotoDeletes(props.trip.id),
+  ])
   pending.value = outbox
+  pendingPhotos.value = photos
+  pendingPhotoDeletes.value = deletes
+  syncLocalPhotoUrls()
 
   try {
     const remote = await getTripDiary(props.trip.id)
@@ -228,16 +311,51 @@ async function load(): Promise<void> {
 /** Тихо перечитать с сервера: событие SSE или возврат на вкладку. */
 async function reload(): Promise<void> {
   try {
-    const [remote, outbox] = await Promise.all([
+    const [remote, outbox, photos, deletes] = await Promise.all([
       getTripDiary(props.trip.id),
       readDiaryOutbox(props.trip.id),
+      readDiaryPhotoQueue(props.trip.id),
+      readDiaryPhotoDeletes(props.trip.id),
     ])
 
     pending.value = outbox
+    pendingPhotos.value = photos
+    pendingPhotoDeletes.value = deletes
+    syncLocalPhotoUrls()
     entries.value = mergeDiaryEntries(remote.entries, outbox)
   } catch {
     // Тихо: перечитать не вышло — на экране остаётся то, что уже есть.
   }
+}
+
+/**
+ * Создать ObjectURL для новых blob'ов и отозвать для исчезнувших.
+ *
+ * ObjectURL живёт до отзыва; если не чистить, каждое добавленное фото
+ * оставляло бы в памяти копию картинки до перезагрузки вкладки.
+ */
+function syncLocalPhotoUrls(): void {
+  const next = new Map(localPhotoUrls.value)
+  const alive = new Set(pendingPhotos.value.map((photo) => photo.photoId))
+
+  for (const [photoId, url] of next) {
+    if (alive.has(photoId)) continue
+    URL.revokeObjectURL(url)
+    next.delete(photoId)
+  }
+
+  for (const photo of pendingPhotos.value) {
+    if (next.has(photo.photoId)) continue
+    next.set(photo.photoId, URL.createObjectURL(photo.blob))
+  }
+
+  localPhotoUrls.value = next
+}
+
+/** Отозвать все превью: при уходе с вкладки и смене похода. */
+function revokeLocalPhotoUrls(): void {
+  for (const url of localPhotoUrls.value.values()) URL.revokeObjectURL(url)
+  localPhotoUrls.value = new Map()
 }
 
 async function loadParticipants(): Promise<void> {
@@ -258,19 +376,42 @@ async function loadParticipants(): Promise<void> {
  * поэтому новые записи остаются и уйдут следующим заходом.
  */
 async function flush(): Promise<void> {
-  if (!offline.isOnline || pending.value.length === 0 || isSending.value) return
+  const hasEntries = pending.value.length > 0
+  const hasPhotos = pendingPhotoCount.value > 0
+
+  if (!offline.isOnline || (!hasEntries && !hasPhotos) || isSending.value) return
 
   isSending.value = true
   syncError.value = null
   let sent = false
 
   try {
-    const result = await pushDiaryOutbox(props.trip.id)
-    if (result) {
-      pending.value = result.pending
-      entries.value = mergeDiaryEntries(result.entries, result.pending)
+    if (hasEntries) {
+      const result = await pushDiaryOutbox(props.trip.id)
+      if (result) {
+        pending.value = result.pending
+        entries.value = mergeDiaryEntries(result.entries, result.pending)
+      }
+      sent = true
     }
-    sent = true
+
+    /**
+     * Фото — после записей (06.12.2026): новая запись должна сначала
+     * появиться на сервере, иначе фото некуда прикрепить. Внутри очереди
+     * фото сначала уходят загрузки, потом отложенные удаления.
+     */
+    if (hasPhotos) {
+      isPhotoBusy.value = true
+      try {
+        const photoResult = await pushDiaryPhotoOutbox(props.trip.id)
+        if (photoResult) {
+          sent = true
+          await reload()
+        }
+      } finally {
+        isPhotoBusy.value = false
+      }
+    }
   } catch (problem) {
     syncError.value =
       problem instanceof ApiError
@@ -286,7 +427,9 @@ async function flush(): Promise<void> {
   // отправляет снимок, поэтому новые правки ждут своей очереди. Догоняем
   // сразу, но только если предыдущая отправка была успешной — иначе
   // на отказе сервера вышло бы бесконечное «пробуем ещё раз».
-  if (sent && pending.value.length > 0) void flush()
+  if (sent && (pending.value.length > 0 || pendingPhotoCount.value > 0)) {
+    void flush()
+  }
 }
 
 /** Поставить изменение в очередь и сразу показать его на экране. */
@@ -371,6 +514,155 @@ async function toggleShared(entry: TripDiaryEntry): Promise<void> {
   void flush()
 }
 
+// ───────────────────────────── фото записи ─────────────────────────────
+
+/**
+ * Человек выбрал фото (06.12.2026).
+ *
+ * Онлайн — сразу `PUT` и фото появляется в сетке. Без связи (или если
+ * сеть пропала во время запроса) — blob в IndexedDB и подпись «ждёт
+ * отправки». Исходник режется до квадрата 400×400 здесь же, поэтому
+ * по сети полноразмер не уезжает.
+ */
+async function onPhotosPicked(
+  entry: TripDiaryEntry,
+  event: Event,
+): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+
+  // input чистим сразу: иначе повторный выбор того же файла не вызовет
+  // change и кнопка «Добавить фото» перестанет работать.
+  input.value = ''
+  if (files.length === 0) return
+
+  photoError.value = null
+  const room = 9 - displayPhotos(entry).length
+  if (room <= 0) {
+    photoError.value = 'К записи уже 9 фото — больше добавить нельзя.'
+    return
+  }
+  if (files.length > room) {
+    photoError.value = `К записи влезает ещё ${room} — лишние фото не добавлены.`
+  }
+
+  isPhotoBusy.value = true
+  try {
+    for (const file of files.slice(0, room)) {
+      let blob: Blob
+      try {
+        blob = await toSquarePhoto(file)
+      } catch (problem) {
+        photoError.value =
+          problem instanceof Error
+            ? problem.message
+            : 'Не удалось подготовить фото. Попробуй другое.'
+        continue
+      }
+
+      const photoId = newDiaryPhotoId()
+
+      if (offline.isOnline) {
+        try {
+          const photo = await uploadDiaryPhoto(
+            props.trip.id,
+            entry.id,
+            photoId,
+            blob,
+          )
+          addServerPhoto(entry, photo)
+          continue
+        } catch (problem) {
+          // Ответ сервера (400/403/404) — не очередь: фото действительно
+          // не подошло, показываем причину. Обрыв — кладём в очередь.
+          if (!isNetworkProblem(problem)) {
+            photoError.value =
+              problem instanceof ApiError
+                ? problem.message
+                : 'Не удалось загрузить фото. Попробуй ещё раз.'
+            continue
+          }
+        }
+      }
+
+      const queued = await queueDiaryPhoto(
+        props.trip.id,
+        entry.id,
+        blob,
+        photoId,
+      )
+      pendingPhotos.value = [...pendingPhotos.value, queued]
+      syncLocalPhotoUrls()
+    }
+  } finally {
+    isPhotoBusy.value = false
+  }
+
+  if (pendingPhotoCount.value > 0) void flush()
+}
+
+/** Добавить ответ сервера в сетку, не дожидаясь перечитывания дневника. */
+function addServerPhoto(entry: TripDiaryEntry, photo: DiaryPhoto): void {
+  const current = entry.photos ?? []
+  if (current.some((item) => item.id === photo.id)) return
+
+  entry.photos = [...current, photo].sort(
+    (a, b) => a.position - b.position,
+  )
+}
+
+/**
+ * Убрать фото. Ожидающее отправки снимается с очереди; серверное без
+ * связи скрывается и ставится в очередь удалений; онлайн — `DELETE` сразу.
+ */
+async function removePhoto(
+  entry: TripDiaryEntry,
+  photo: DisplayPhoto,
+): Promise<void> {
+  photoError.value = null
+
+  if (photo.pending) {
+    await removeQueuedDiaryPhoto(photo.id)
+    pendingPhotos.value = pendingPhotos.value.filter(
+      (item) => item.photoId !== photo.id,
+    )
+    syncLocalPhotoUrls()
+    return
+  }
+
+  if (!offline.isOnline) {
+    await rememberPhotoDelete(entry.id, photo.id)
+    return
+  }
+
+  try {
+    await deleteDiaryPhoto(props.trip.id, entry.id, photo.id)
+    entry.photos = (entry.photos ?? []).filter((item) => item.id !== photo.id)
+  } catch (problem) {
+    if (isNetworkProblem(problem)) {
+      await rememberPhotoDelete(entry.id, photo.id)
+      return
+    }
+
+    photoError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось убрать фото. Попробуй ещё раз.'
+  }
+}
+
+/** Поставить удаление фото в очередь и спрятать его из сетки. */
+async function rememberPhotoDelete(
+  entryId: string,
+  photoId: string,
+): Promise<void> {
+  pendingPhotoDeletes.value = await queueDiaryPhotoDelete(
+    props.trip.id,
+    entryId,
+    photoId,
+  )
+}
+
 /**
  * Удаление в два нажатия: первое спрашивает, второе удаляет.
  *
@@ -395,6 +687,17 @@ async function removeEntry(entry: TripDiaryEntry): Promise<void> {
     deletedAt: now,
     sharedWithTrip: entry.sharedWithTrip !== false,
   })
+
+  // Фото удалённой записи больше не нужны: blob'ы на устройстве только
+  // занимают место, а сервер снимет строки вместе с записью.
+  await removeEntryPhotoQueue(props.trip.id, entry.id)
+  pendingPhotos.value = pendingPhotos.value.filter(
+    (item) => item.entryId !== entry.id,
+  )
+  pendingPhotoDeletes.value = pendingPhotoDeletes.value.filter(
+    (item) => item.entryId !== entry.id,
+  )
+  syncLocalPhotoUrls()
 
   if (editingId.value === entry.id) cancelEdit()
   void flush()
@@ -478,7 +781,7 @@ function onVisibility(): void {
   if (document.visibilityState !== 'visible') return
   if (!offline.isOnline) return
 
-  if (pending.value.length > 0) void flush()
+  if (pendingTotal.value > 0) void flush()
   else void reload()
 }
 
@@ -509,6 +812,7 @@ onUnmounted(() => {
   unsubscribe()
   document.removeEventListener('visibilitychange', onVisibility)
   if (dayClock) clearInterval(dayClock)
+  revokeLocalPhotoUrls()
 })
 
 watch(
@@ -517,6 +821,9 @@ watch(
     cancelEdit()
     confirmDeleteId.value = null
     draft.value = ''
+    pendingPhotos.value = []
+    pendingPhotoDeletes.value = []
+    revokeLocalPhotoUrls()
     void load()
     void loadParticipants()
   },
@@ -636,6 +943,69 @@ watch(
               data-test="diary-entry-body"
               v-html="bodyHtml(entry)"
             />
+
+            <!--
+              Сетка фото записи (06.12.2026): до 9, квадраты 400×400.
+              Ожидающее отправки фото показывается сразу — по ObjectURL
+              из IndexedDB, с подписью «ждёт отправки».
+            -->
+            <div
+              v-if="displayPhotos(entry).length > 0"
+              class="mt-2 grid grid-cols-3 gap-1"
+              data-test="diary-photo-grid"
+            >
+              <div
+                v-for="photo in displayPhotos(entry)"
+                :key="photo.id"
+                class="relative aspect-square overflow-hidden rounded-lg border border-border bg-field"
+              >
+                <img
+                  :src="photo.url"
+                  alt="Фото записи"
+                  class="h-full w-full object-cover"
+                  data-test="diary-photo"
+                />
+
+                <span
+                  v-if="photo.pending"
+                  class="absolute inset-x-0 bottom-0 bg-black/55 px-1 py-0.5 text-center text-[10px] text-white"
+                  data-test="diary-photo-pending"
+                >
+                  ждёт отправки
+                </span>
+
+                <button
+                  type="button"
+                  class="absolute right-1 top-1 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/55 text-xs leading-none text-white transition-colors hover:bg-black/75"
+                  aria-label="Убрать фото"
+                  data-test="diary-photo-remove"
+                  @click="removePhoto(entry, photo)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <!--
+              «Добавить фото»: input multiple, accept="image/*". На телефоне
+              браузер сам предложит камеру или галерею — отдельной кнопки
+              камеры не заводим.
+            -->
+            <label
+              v-if="canAddPhotos(entry)"
+              class="mt-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted underline transition-colors hover:text-primary"
+              :class="{ 'pointer-events-none opacity-50': isPhotoBusy }"
+            >
+              <input
+                type="file"
+                multiple
+                accept="image/*"
+                class="hidden"
+                data-test="diary-photo-input"
+                @change="onPhotosPicked(entry, $event)"
+              />
+              {{ displayPhotos(entry).length === 0 ? 'Добавить фото' : 'Ещё фото' }}
+            </label>
           </div>
 
           <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
@@ -676,9 +1046,26 @@ watch(
 
             <span data-test="diary-entry-time">{{ entryTime(entry.createdAt) }}</span>
           </div>
+
+          <!--
+            Подсказка у пометки «можно в альманах» (06.12.2026): в альманах
+            попадают не только текст, но и фото этой записи. Без подписи
+            человек не догадается, что фото уйдут в общий текст вместе с ней.
+          -->
+          <p
+            v-if="entry.sharedWithTrip !== false"
+            class="text-[10px] text-muted"
+            data-test="diary-shared-photo-hint"
+          >
+            Фото этой записи тоже попадут в альманах.
+          </p>
         </article>
       </template>
     </div>
+
+    <p v-if="photoError" class="px-4 pb-2 text-xs text-red-600" data-test="diary-photo-error">
+      {{ photoError }}
+    </p>
 
     <p v-if="syncError" class="px-4 pb-2 text-xs text-red-600" data-test="diary-sync-error">
       {{ syncError }}

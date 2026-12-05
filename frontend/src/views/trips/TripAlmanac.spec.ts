@@ -353,4 +353,33 @@ describe('секция «Альманах»', () => {
     await toggle(wrapper)
     expect(wrapper.get('[data-test="almanac-error"]').text()).toContain('после завершения')
   })
+
+  /**
+   * Обложка альманаха (06.12.2026). Кнопки — только автору похода
+   * (`canManage` с сервера), остальные видят фото или заглушку.
+   */
+  it('обложка: автору кнопки, остальным только показ', async () => {
+    const author = await mountAlmanac(
+      makeAlmanac({
+        canManage: true,
+        photoUrl: '/api/uploads/photos/trips/679/cover.webp',
+      }),
+    )
+
+    expect(author.get('[data-test="almanac-cover-image"]').attributes('src')).toBe(
+      '/api/uploads/photos/trips/679/cover.webp',
+    )
+    expect(author.get('[data-test="almanac-photo-upload"]').text()).toContain(
+      'Заменить',
+    )
+    expect(author.find('[data-test="almanac-photo-remove"]').exists()).toBe(true)
+
+    const guest = await mountAlmanac(
+      makeAlmanac({ canManage: false, photoUrl: null }),
+    )
+
+    expect(guest.find('[data-test="almanac-cover-empty"]').exists()).toBe(true)
+    expect(guest.find('[data-test="almanac-photo-upload"]').exists()).toBe(false)
+    expect(guest.find('[data-test="almanac-photo-remove"]').exists()).toBe(false)
+  })
 })

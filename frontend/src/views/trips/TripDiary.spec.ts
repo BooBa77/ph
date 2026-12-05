@@ -516,4 +516,47 @@ describe('вкладка «Дневник»', () => {
     // Старые полевые записи по-прежнему правятся.
     expect(wrapper.find('[data-test="diary-entry"]').exists()).toBe(true)
   })
+
+  /**
+   * Фото записи (06.12.2026). Серверное фото приходит вместе с записью,
+   * офлайн-фото лежит blob'ом в IndexedDB и показывается по ObjectURL
+   * с подписью «ждёт отправки».
+   */
+  it('показывает фото записи и «ждёт отправки» у офлайн-фото', async () => {
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:pending'),
+      configurable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      configurable: true,
+    })
+
+    const photoEntry = entry({
+      photos: [{ id: 'photo-1', url: '/api/uploads/p1.webp', position: 0 }],
+    })
+    mocks.getTripDiary.mockResolvedValue({ entries: [photoEntry] })
+
+    const pendingId = '4c1f3a84-3333-4333-8333-333333333333'
+    mocks.state.set(`state:diaryPhoto:${pendingId}`, {
+      key: `diaryPhoto:${pendingId}`,
+      value: {
+        photoId: pendingId,
+        tripId: '679',
+        entryId: photoEntry.id,
+        blob: new Blob(['x'], { type: 'image/jpeg' }),
+        createdAt: local(11, 16, 13),
+      },
+    })
+
+    const wrapper = await mountDiary()
+
+    expect(wrapper.findAll('[data-test="diary-photo"]')).toHaveLength(2)
+    expect(wrapper.get('[data-test="diary-photo-pending"]').text()).toContain(
+      'ждёт отправки',
+    )
+    expect(
+      wrapper.get('[data-test="diary-shared-photo-hint"]').text(),
+    ).toContain('альманах')
+  })
 })

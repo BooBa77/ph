@@ -14,6 +14,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
 import { flushDiaryOutboxes } from '@/offline/diaryOutbox'
+import { flushDiaryPhotoOutboxes } from '@/offline/diaryPhotoOutbox'
 import { flushExpenseOutboxes } from '@/offline/expenseOutbox'
 import { flushPresenceOutboxes } from '@/offline/presenceOutbox'
 import { useSwUpdate } from '@/composables/useSwUpdate'
@@ -47,6 +48,9 @@ onMounted(async () => {
   }
 
   void flushDiaryOutboxes()
+  // Фото дневника — отдельная очередь (06.12.2026): blob'ы в IndexedDB
+  // уходят после записей, чтобы новая запись уже была на сервере.
+  void flushDiaryPhotoOutboxes()
   void flushPresenceOutboxes()
   void flushExpenseOutboxes()
 })
@@ -64,6 +68,9 @@ let retryTimer: number | null = null
 
 function onOnline(): void {
   void flushDiaryOutboxes()
+  // Сначала записи, потом фото: `flushDiaryPhotoOutboxes` дождётся
+  // загрузки записи, если фото привязано к новой.
+  void flushDiaryPhotoOutboxes()
   void flushPresenceOutboxes()
   void flushExpenseOutboxes()
 
@@ -75,6 +82,7 @@ function onOnline(): void {
   retryTimer = window.setTimeout(() => {
     retryTimer = null
     void flushDiaryOutboxes()
+    void flushDiaryPhotoOutboxes()
     void flushPresenceOutboxes()
     void flushExpenseOutboxes()
   }, 5000)

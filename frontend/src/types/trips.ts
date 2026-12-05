@@ -404,6 +404,12 @@ export interface Trip {
     url: string | null
   } | null
   announcement: string | null
+  /**
+   * Фото похода — квадрат 400×400 (06.12.2026): обложка Альманаха
+   * и карточка в списках. `null` — заглушка. Необязательное: в офлайн-копии
+   * лежат ответы, записанные до обновления.
+   */
+  photoUrl?: string | null
   routeText: string
   requirementsText: string | null
   /** Будет ли гитара. */
