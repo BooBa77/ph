@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import DatePickerModal from '@/components/ui/DatePickerModal.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
+import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import {
   escapeHtml,
@@ -658,7 +659,9 @@ const EMOJI = [
       <button
         v-if="objects"
         type="button"
-        class="cursor-pointer rounded-lg border px-2 py-1 text-sm transition-colors"
+        title="Объект"
+        aria-label="Объект"
+        class="cursor-pointer rounded-lg border p-1.5 transition-colors"
         :class="
           panel === 'object'
             ? 'border-primary text-primary'
@@ -667,13 +670,17 @@ const EMOJI = [
         data-test="md-object"
         @click="togglePanel('object')"
       >
-        Объект
+        <span class="block h-5 w-5">
+          <SidebarIcon name="peak" />
+        </span>
       </button>
 
       <button
         v-if="participants.length > 0 || participantSearch"
         type="button"
-        class="cursor-pointer rounded-lg border px-2 py-1 text-sm transition-colors"
+        title="Участник"
+        aria-label="Участник"
+        class="cursor-pointer rounded-lg border p-1.5 transition-colors"
         :class="
           panel === 'participant'
             ? 'border-primary text-primary'
@@ -682,7 +689,9 @@ const EMOJI = [
         data-test="md-participant"
         @click="togglePanel('participant')"
       >
-        Участник
+        <span class="block h-5 w-5">
+          <SidebarIcon name="people" />
+        </span>
       </button>
 
       <button

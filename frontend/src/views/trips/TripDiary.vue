@@ -7,6 +7,8 @@ import { ApiError, isNetworkProblem } from '@/api/errors'
 import { subscribeTripEvents, type TripEvent } from '@/api/events'
 import { listParticipants } from '@/api/trips'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
+import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import {
   mergeDiaryEntries,
   newDiaryEntryId,
@@ -88,6 +90,35 @@ const pendingPhotoDeletes = ref<PendingPhotoDelete[]>([])
 const localPhotoUrls = ref<Map<string, string>>(new Map())
 const photoError = ref<string | null>(null)
 const isPhotoBusy = ref(false)
+
+/**
+ * Фото новой записи до её создания (06.12.2026).
+ *
+ * Заказчик: «кнопка-иконка „Изображение“ в панели редактора; при новой
+ * записи фото ждут создания записи (id известен заранее) и уходят после
+ * sync». Поэтому выбранные до отправки фото держим здесь, в памяти:
+ * blob и ObjectURL для превью. `draftEntryId` рождается при первом фото
+ * (uuid записи выдаётся устройством и известен заранее) и становится id
+ * записи при отправке. В `diaryPhotoOutbox` фото попадают в момент
+ * отправки — вместе с записью, поэтому одиноких blob'ов, привязанных
+ * к несуществующей записи, в очереди не бывает.
+ */
+interface DraftPhoto {
+  photoId: string
+  blob: Blob
+  url: string
+}
+
+const draftPhotos = ref<DraftPhoto[]>([])
+const composePhotoInput = ref<HTMLInputElement | null>(null)
+let draftEntryId: string | null = null
+
+/** Открытое в полный размер фото записи (06.12.2026). */
+const lightboxSrc = ref<string | null>(null)
+
+/** Прицел для скрытого input «Изображение» в правке существующей записи. */
+const editPhotoInput = ref<HTMLInputElement | null>(null)
+let editPhotoEntry: TripDiaryEntry | null = null
 
 const isLoading = ref(true)
 const isSending = ref(false)
@@ -187,12 +218,12 @@ function displayPhotos(entry: TripDiaryEntry): DisplayPhoto[] {
     }))
     .filter((photo) => photo.url !== '')
 
-  return [...server, ...local].slice(0, 9)
+  return [...server, ...local].slice(0, 10)
 }
 
-/** Есть ли ещё слот под фото: сервер выдаёт максимум девять. */
+/** Есть ли ещё слот под фото: сервер принимает максимум десять. */
 function canAddPhotos(entry: TripDiaryEntry): boolean {
-  return displayPhotos(entry).length < 9
+  return displayPhotos(entry).length < 10
 }
 
 /** Поход завершён: новые записи — это уже воспоминания для альманаха. */
@@ -446,9 +477,41 @@ async function addEntry(): Promise<void> {
   const body = draft.value.trim()
   if (body.length === 0) return
 
+  /**
+   * Фото новой записи (06.12.2026). Id записи известен заранее: если фото
+   * уже выбирали, `draftEntryId` выдан при первом из них. В очередь фото
+   * кладём здесь же — перед записью, — а `flush` отправит сначала записи:
+   * к моменту загрузки фото запись уже существует на сервере.
+   */
+  const entryId = draftEntryId ?? newDiaryEntryId()
+  const staged = draftPhotos.value
+  draftPhotos.value = []
+  draftEntryId = null
+  // Предупреждение «лишние фото не добавлены» относилось к выбору —
+  // после отправки оно уже не актуально и не должно висеть над лентой.
+  photoError.value = null
+
+  const queuedPhotos: PendingDiaryPhoto[] = []
+  for (const photo of staged) {
+    URL.revokeObjectURL(photo.url)
+    try {
+      queuedPhotos.push(
+        await queueDiaryPhoto(props.trip.id, entryId, photo.blob, photo.photoId),
+      )
+    } catch {
+      photoError.value =
+        'Не удалось сохранить фото на устройстве — запись уйдёт без него.'
+    }
+  }
+
+  if (queuedPhotos.length > 0) {
+    pendingPhotos.value = [...pendingPhotos.value, ...queuedPhotos]
+    syncLocalPhotoUrls()
+  }
+
   const now = new Date().toISOString()
   await remember({
-    id: newDiaryEntryId(),
+    id: entryId,
     body,
     createdAt: now,
     updatedAt: now,
@@ -537,9 +600,9 @@ async function onPhotosPicked(
   if (files.length === 0) return
 
   photoError.value = null
-  const room = 9 - displayPhotos(entry).length
+  const room = 10 - displayPhotos(entry).length
   if (room <= 0) {
-    photoError.value = 'К записи уже 9 фото — больше добавить нельзя.'
+    photoError.value = 'К записи уже 10 фото — больше добавить нельзя.'
     return
   }
   if (files.length > room) {
@@ -703,6 +766,102 @@ async function removeEntry(entry: TripDiaryEntry): Promise<void> {
   void flush()
 }
 
+// ───────────────────── фото новой записи и полный размер ─────────────────────
+
+/**
+ * Кнопка-иконка «Изображение» в панели редактора (06.12.2026).
+ *
+ * Пока запись не создана, фото копятся в памяти (`draftPhotos`), а не в
+ * `diaryPhotoOutbox`: очередь отправила бы их раньше записи и получила 404.
+ * Id записи выдаётся устройством заранее — `draftEntryId` рождается при
+ * первом фото, — поэтому при отправке фото встают в очередь уже с готовым
+ * `entryId` и уходят после sync записи.
+ */
+function pickComposePhotos(): void {
+  photoError.value = null
+  composePhotoInput.value?.click()
+}
+
+async function onComposePhotosPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (files.length === 0) return
+
+  photoError.value = null
+  const room = 10 - draftPhotos.value.length
+  if (room <= 0) {
+    photoError.value = 'К записи уже 10 фото — больше добавить нельзя.'
+    return
+  }
+  if (files.length > room) {
+    photoError.value = `К записи влезает ещё ${room} — лишние фото не добавлены.`
+  }
+
+  for (const file of files.slice(0, room)) {
+    let blob: Blob
+    try {
+      blob = await toSquarePhoto(file)
+    } catch (problem) {
+      photoError.value =
+        problem instanceof Error
+          ? problem.message
+          : 'Не удалось подготовить фото. Попробуй другое.'
+      continue
+    }
+
+    if (draftEntryId === null) draftEntryId = newDiaryEntryId()
+
+    draftPhotos.value = [
+      ...draftPhotos.value,
+      {
+        photoId: newDiaryPhotoId(),
+        blob,
+        url: URL.createObjectURL(blob),
+      },
+    ]
+  }
+}
+
+/** Убрать фото из ещё не отправленной записи. */
+function removeDraftPhoto(photo: DraftPhoto): void {
+  URL.revokeObjectURL(photo.url)
+  draftPhotos.value = draftPhotos.value.filter(
+    (item) => item.photoId !== photo.photoId,
+  )
+}
+
+/** Почистить фото неотправленной записи: уход со вкладки или смена похода. */
+function clearDraftPhotos(): void {
+  for (const photo of draftPhotos.value) URL.revokeObjectURL(photo.url)
+  draftPhotos.value = []
+  draftEntryId = null
+}
+
+/**
+ * Фото при правке существующей записи уходят сразу к ней.
+ *
+ * Один скрытый input на компонент: правка открыта ровно для одной записи,
+ * поэтому запоминаем, к какой именно, и после выбора отдаём её обычному
+ * `onPhotosPicked` — онлайн это сразу `PUT`, офлайн та же очередь.
+ */
+function pickEditPhotos(entry: TripDiaryEntry): void {
+  photoError.value = null
+  editPhotoEntry = entry
+  editPhotoInput.value?.click()
+}
+
+async function onEditPhotosPicked(event: Event): Promise<void> {
+  const entry = editPhotoEntry
+  editPhotoEntry = null
+  if (entry) await onPhotosPicked(entry, event)
+}
+
+/** Открыть фото записи в полный размер. */
+function openPhoto(url: string): void {
+  lightboxSrc.value = url
+}
+
 // ───────────────────────────── вставки ─────────────────────────────
 
 /** Время в том виде, как его пишут в дневнике: «14:35». */
@@ -813,6 +972,8 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   if (dayClock) clearInterval(dayClock)
   revokeLocalPhotoUrls()
+  clearDraftPhotos()
+  lightboxSrc.value = null
 })
 
 watch(
@@ -824,6 +985,8 @@ watch(
     pendingPhotos.value = []
     pendingPhotoDeletes.value = []
     revokeLocalPhotoUrls()
+    clearDraftPhotos()
+    lightboxSrc.value = null
     void load()
     void loadParticipants()
   },
@@ -916,6 +1079,28 @@ watch(
                 placeholder="Текст записи"
               />
 
+              <!--
+                «Изображение» при правке (06.12.2026): фото уходят сразу
+                к этой записи — она уже есть на сервере.
+              -->
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  title="Изображение"
+                  aria-label="Изображение"
+                  class="cursor-pointer rounded-lg border border-border bg-field p-1.5 text-text transition-colors hover:border-primary hover:text-primary"
+                  data-test="diary-edit-photo"
+                  @click="pickEditPhotos(entry)"
+                >
+                  <span class="block h-4 w-4">
+                    <SidebarIcon name="image" />
+                  </span>
+                </button>
+                <span class="text-[11px] text-muted">
+                  Фото добавятся сразу к записи.
+                </span>
+              </div>
+
               <div class="flex flex-wrap justify-end gap-2">
                 <button
                   type="button"
@@ -945,7 +1130,7 @@ watch(
             />
 
             <!--
-              Сетка фото записи (06.12.2026): до 9, квадраты 400×400.
+              Сетка фото записи (06.12.2026): до 10, квадраты 400×400.
               Ожидающее отправки фото показывается сразу — по ObjectURL
               из IndexedDB, с подписью «ждёт отправки».
             -->
@@ -959,12 +1144,22 @@ watch(
                 :key="photo.id"
                 class="relative aspect-square overflow-hidden rounded-lg border border-border bg-field"
               >
-                <img
-                  :src="photo.url"
-                  alt="Фото записи"
-                  class="h-full w-full object-cover"
-                  data-test="diary-photo"
-                />
+                <!-- Клик по фото — модалка в полный размер (06.12.2026). -->
+                <button
+                  type="button"
+                  class="block h-full w-full cursor-zoom-in"
+                  aria-label="Открыть фото в полный размер"
+                  title="Открыть в полный размер"
+                  data-test="diary-photo-open"
+                  @click="openPhoto(photo.url)"
+                >
+                  <img
+                    :src="photo.url"
+                    alt="Фото записи"
+                    class="h-full w-full object-cover"
+                    data-test="diary-photo"
+                  />
+                </button>
 
                 <span
                   v-if="photo.pending"
@@ -1046,19 +1241,6 @@ watch(
 
             <span data-test="diary-entry-time">{{ entryTime(entry.createdAt) }}</span>
           </div>
-
-          <!--
-            Подсказка у пометки «можно в альманах» (06.12.2026): в альманах
-            попадают не только текст, но и фото этой записи. Без подписи
-            человек не догадается, что фото уйдут в общий текст вместе с ней.
-          -->
-          <p
-            v-if="entry.sharedWithTrip !== false"
-            class="text-[10px] text-muted"
-            data-test="diary-shared-photo-hint"
-          >
-            Фото этой записи тоже попадут в альманах.
-          </p>
         </article>
       </template>
     </div>
@@ -1122,6 +1304,72 @@ watch(
         >
           {{ dayText ?? 'День похода' }}
         </button>
+
+        <!--
+          «Изображение» (06.12.2026): иконка, а не текст — рядом с «Время»,
+          «Дата», «День». До 10 фото, multiple: на телефоне браузер сам
+          предложит камеру или галерею.
+        -->
+        <button
+          type="button"
+          title="Изображение"
+          aria-label="Изображение"
+          class="cursor-pointer rounded-lg border border-border bg-field p-1 text-text transition-colors hover:border-primary hover:text-primary"
+          data-test="diary-insert-image"
+          @click="pickComposePhotos"
+        >
+          <span class="block h-4 w-4">
+            <SidebarIcon name="image" />
+          </span>
+        </button>
+
+        <input
+          ref="composePhotoInput"
+          type="file"
+          multiple
+          accept="image/*"
+          class="hidden"
+          data-test="diary-compose-photo-input"
+          @change="onComposePhotosPicked"
+        />
+      </div>
+
+      <!--
+        Выбранные, но ещё не отправленные фото новой записи. Уйдут вместе
+        с ней после sync; отправить их раньше нельзя — записи на сервере
+        ещё нет.
+      -->
+      <div
+        v-if="draftPhotos.length > 0"
+        class="flex flex-wrap items-center gap-2"
+        data-test="diary-draft-photos"
+      >
+        <div
+          v-for="photo in draftPhotos"
+          :key="photo.photoId"
+          class="relative h-14 w-14 overflow-hidden rounded-lg border border-border bg-field"
+        >
+          <img
+            :src="photo.url"
+            alt="Фото к записи"
+            class="h-full w-full object-cover"
+            data-test="diary-draft-photo"
+          />
+
+          <button
+            type="button"
+            class="absolute right-0.5 top-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/55 text-xs leading-none text-white transition-colors hover:bg-black/75"
+            aria-label="Убрать фото"
+            data-test="diary-draft-photo-remove"
+            @click="removeDraftPhoto(photo)"
+          >
+            ×
+          </button>
+        </div>
+
+        <span class="text-[11px] text-muted">
+          {{ draftPhotos.length }} из 10 — уйдут с записью.
+        </span>
       </div>
 
       <MarkdownEditor
@@ -1144,5 +1392,23 @@ watch(
         Записать
       </button>
     </form>
+
+    <!-- Скрытый input для «Изображения» при правке: одна запись за раз. -->
+    <input
+      ref="editPhotoInput"
+      type="file"
+      multiple
+      accept="image/*"
+      class="hidden"
+      data-test="diary-edit-photo-input"
+      @change="onEditPhotosPicked"
+    />
+
+    <PhotoLightbox
+      v-if="lightboxSrc"
+      :src="lightboxSrc"
+      alt="Фото записи"
+      @close="lightboxSrc = null"
+    />
   </section>
 </template>

@@ -10,6 +10,7 @@ import {
 } from '@/api/diary'
 import { deleteTripPhoto, uploadTripPhoto } from '@/api/trips'
 import { ApiError } from '@/api/errors'
+import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import type {
   AlmanacEntry,
@@ -77,6 +78,12 @@ const photoError = ref<string | null>(null)
 const isPhotoSaving = ref(false)
 const isPhotoRemoving = ref(false)
 const photoInput = ref<HTMLInputElement | null>(null)
+
+/**
+ * Обложка открыта в полный размер (06.12.2026). Клик по фото — модалка
+ * `PhotoLightbox`; в Альманахе это единственное итоговое фото похода.
+ */
+const isCoverOpen = ref(false)
 
 function pickPhoto(): void {
   photoError.value = null
@@ -559,9 +566,12 @@ function entryTime(iso: string): string {
 
       <template v-else-if="almanac">
         <!--
-          Обложка альманаха (06.12.2026): фото похода — квадрат 400×400.
-          Ставит, меняет и убирает только автор похода; остальные видят
-          только показ. Без фото — заглушка, а не пустое место.
+          Обложка альманаха (06.12.2026): единственное итоговое фото похода —
+          квадрат 400×400 из `trips.photo_url`. Сетки фото записей здесь
+          больше нет: заказчик уточнил, что в Альманахе остаётся только
+          обложка (фото живут в Дневнике). Ставит, меняет и убирает обложку
+          только автор похода; остальные видят показ и открывают полный
+          размер кликом. Без фото — заглушка, а не пустое место.
         -->
         <div
           class="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-4"
@@ -570,13 +580,22 @@ function entryTime(iso: string): string {
           <div
             class="h-32 w-32 shrink-0 overflow-hidden rounded-2xl border border-border bg-field sm:h-40 sm:w-40"
           >
-            <img
+            <button
               v-if="almanac.photoUrl"
-              :src="almanac.photoUrl"
-              alt="Фото похода"
-              class="h-full w-full object-cover"
-              data-test="almanac-cover-image"
-            />
+              type="button"
+              class="h-full w-full cursor-zoom-in"
+              aria-label="Открыть фото похода в полный размер"
+              title="Открыть в полный размер"
+              data-test="almanac-cover-open"
+              @click="isCoverOpen = true"
+            >
+              <img
+                :src="almanac.photoUrl"
+                alt="Фото похода"
+                class="h-full w-full object-cover"
+                data-test="almanac-cover-image"
+              />
+            </button>
 
             <div
               v-else
@@ -745,26 +764,6 @@ function entryTime(iso: string): string {
                 data-test="almanac-entry-body"
                 v-html="bodyHtml(entry)"
               />
-
-              <!--
-                Фото записи (06.12.2026): приходят только у строк дневника
-                с пометкой «можно в альманах». У воспоминаний и непомеченных
-                записей их нет — сервер не отдаёт.
-              -->
-              <div
-                v-if="entry.photos && entry.photos.length > 0"
-                class="mt-1 grid max-w-md grid-cols-3 gap-1"
-                data-test="almanac-entry-photos"
-              >
-                <img
-                  v-for="photo in entry.photos"
-                  :key="photo.id"
-                  :src="photo.url"
-                  alt="Фото записи"
-                  class="aspect-square w-full rounded-lg border border-border object-cover"
-                  data-test="almanac-entry-photo"
-                />
-              </div>
             </article>
           </section>
         </div>
@@ -778,6 +777,13 @@ function entryTime(iso: string): string {
       :error="modalError"
       @save="saveMemory"
       @close="closeModal"
+    />
+
+    <PhotoLightbox
+      v-if="isCoverOpen && almanac?.photoUrl"
+      :src="almanac.photoUrl"
+      alt="Фото похода"
+      @close="isCoverOpen = false"
     />
   </details>
 </template>

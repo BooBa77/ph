@@ -555,8 +555,65 @@ describe('вкладка «Дневник»', () => {
     expect(wrapper.get('[data-test="diary-photo-pending"]').text()).toContain(
       'ждёт отправки',
     )
-    expect(
-      wrapper.get('[data-test="diary-shared-photo-hint"]').text(),
-    ).toContain('альманах')
+  })
+
+  /**
+   * Лимит десять фото и «Изображение» в панели редактора (06.12.2026).
+   * Заказчик после живой проверки поднял лимит с девяти до десяти и попросил
+   * кнопку выбора фото рядом с «Время», «Дата», «День».
+   */
+  it('десять фото — предел: одиннадцатое не предлагается', async () => {
+    const ten = Array.from({ length: 10 }, (_, index) => ({
+      id: `photo-${index}`,
+      url: `/api/uploads/p${index}.webp`,
+      position: index,
+    }))
+    mocks.getTripDiary.mockResolvedValue({ entries: [entry({ photos: ten })] })
+
+    const wrapper = await mountDiary()
+
+    expect(wrapper.findAll('[data-test="diary-photo"]')).toHaveLength(10)
+    expect(wrapper.find('[data-test="diary-photo-input"]').exists()).toBe(false)
+
+    const nine = ten.slice(0, 9)
+    mocks.getTripDiary.mockResolvedValue({ entries: [entry({ photos: nine })] })
+    const withRoom = await mountDiary()
+
+    expect(withRoom.find('[data-test="diary-photo-input"]').exists()).toBe(true)
+  })
+
+  it('«Изображение» — иконка в панели редактора', async () => {
+    const wrapper = await mountDiary()
+
+    const button = wrapper.get('[data-test="diary-insert-image"]')
+
+    expect(button.attributes('aria-label')).toBe('Изображение')
+    expect(button.text()).toBe('')
+    expect(button.find('svg').exists()).toBe(true)
+  })
+
+  it('клик по фото открывает модалку, Escape закрывает', async () => {
+    mocks.getTripDiary.mockResolvedValue({
+      entries: [
+        entry({
+          photos: [{ id: 'photo-1', url: '/api/uploads/p1.webp', position: 0 }],
+        }),
+      ],
+    })
+
+    const wrapper = await mountDiary()
+
+    await wrapper.get('[data-test="diary-photo-open"]').trigger('click')
+
+    const lightbox = wrapper.get('[data-test="photo-lightbox"]')
+    expect(lightbox.attributes('role')).toBe('dialog')
+    expect(wrapper.get('[data-test="photo-lightbox-image"]').attributes('src')).toBe(
+      '/api/uploads/p1.webp',
+    )
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="photo-lightbox"]').exists()).toBe(false)
   })
 })

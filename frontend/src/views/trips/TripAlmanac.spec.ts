@@ -382,4 +382,49 @@ describe('секция «Альманах»', () => {
     expect(guest.find('[data-test="almanac-photo-upload"]').exists()).toBe(false)
     expect(guest.find('[data-test="almanac-photo-remove"]').exists()).toBe(false)
   })
+
+  /**
+   * Уточнение 06.12.2026: в Альманахе остаётся одно итоговое фото — обложка.
+   * Сетка фото записей убрана совсем: даже если старая копия ответа принесла
+   * `photos` у строки, экран их не рисует.
+   */
+  it('фото записей под строками не рисуются', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        entries: [
+          diaryEntry({
+            photos: [
+              { id: 'p-1', url: '/api/uploads/diary/p1.webp', position: 0 },
+            ],
+          }),
+        ],
+      }),
+    )
+
+    await toggle(wrapper)
+
+    expect(wrapper.find('[data-test="almanac-entry-photos"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-entry-photo"]').exists()).toBe(false)
+  })
+
+  it('клик по обложке открывает фото в полный размер', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canManage: true,
+        photoUrl: '/api/uploads/photos/trips/679/cover.webp',
+      }),
+    )
+
+    await wrapper.get('[data-test="almanac-cover-open"]').trigger('click')
+
+    const lightbox = wrapper.get('[data-test="photo-lightbox"]')
+    expect(lightbox.attributes('aria-modal')).toBe('true')
+    expect(
+      wrapper.get('[data-test="photo-lightbox-image"]').attributes('src'),
+    ).toBe('/api/uploads/photos/trips/679/cover.webp')
+
+    await wrapper.get('[data-test="photo-lightbox-close"]').trigger('click')
+
+    expect(wrapper.find('[data-test="photo-lightbox"]').exists()).toBe(false)
+  })
 })
