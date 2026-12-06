@@ -482,6 +482,14 @@ describe('Дневник похода (e2e)', () => {
           row.author.displayName.length > 0,
       ),
     ).toBe(true);
+
+    // Уточнение 06.12.2026: в Альманахе одно итоговое фото — обложка.
+    // Фото записей в выдачу не попадают, поля `photos` у строк больше нет.
+    expect(
+      response.body.entries.every(
+        (row: Record<string, unknown>) => !('photos' in row),
+      ),
+    ).toBe(true);
   });
 
   it('снятая пометка убирает запись из альманаха', async () => {

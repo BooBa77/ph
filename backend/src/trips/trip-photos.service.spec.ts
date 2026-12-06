@@ -226,11 +226,44 @@ describe('TripPhotosService', () => {
       expect(storage.saveDiaryPhoto).not.toHaveBeenCalled();
     });
 
-    it('десятое фото — 400 с понятным текстом', async () => {
+    it('десятое фото занимает слот 9', async () => {
       manager.query.mockImplementation(async (sql: string) => {
         if (sql.includes('FOR UPDATE')) return [];
         if (sql.includes('SELECT position')) {
           return Array.from({ length: 9 }, (_, position) => ({ position }));
+        }
+        if (sql.includes('INSERT INTO trip_diary_photos')) {
+          return [
+            {
+              id: PHOTO_ID,
+              url: `/api/uploads/photos/diary/1674/${ENTRY_ID}/${PHOTO_ID}.webp`,
+              position: 9,
+            },
+          ];
+        }
+        return [];
+      });
+
+      const photo = await service.uploadDiaryPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        ENTRY_ID,
+        PHOTO_ID,
+        await jpeg(),
+      );
+
+      expect(photo).toMatchObject({ id: PHOTO_ID, position: 9 });
+      expect(manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO trip_diary_photos'),
+        [PHOTO_ID, TRIP_ID, ENTRY_ID, expect.any(String), 9],
+      );
+    });
+
+    it('одиннадцатое фото — 400 с понятным текстом', async () => {
+      manager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FOR UPDATE')) return [];
+        if (sql.includes('SELECT position')) {
+          return Array.from({ length: 10 }, (_, position) => ({ position }));
         }
         return [];
       });
@@ -245,6 +278,26 @@ describe('TripPhotosService', () => {
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(storage.deletePhotoByUrl).toHaveBeenCalled();
+    });
+
+    it('текст ошибки лимита говорит «10 фото»', async () => {
+      manager.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FOR UPDATE')) return [];
+        if (sql.includes('SELECT position')) {
+          return Array.from({ length: 10 }, (_, position) => ({ position }));
+        }
+        return [];
+      });
+
+      await expect(
+        service.uploadDiaryPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          await jpeg(),
+        ),
+      ).rejects.toThrow('10 фото');
     });
 
     it('повторный PUT с тем же id идемпотентен: файл не пишется', async () => {

@@ -12,7 +12,6 @@ import {
 import { MAX_DIARY_BODY_LENGTH } from '../trip-diary.types';
 import type { AlmanacPlacement } from '../entities/trip-almanac-entry.entity';
 import type { Trip } from '../entities/trip.entity';
-import { DiaryPhotoDto } from './diary-photo.dto';
 
 /**
  * Альманах похода — общий текст из помеченных записей дневников
@@ -34,6 +33,11 @@ import { DiaryPhotoDto } from './diary-photo.dto';
  * `canWrite` — «участник похода»; флаги `canEdit`/`canDelete` у каждой
  * строки считает сервер. Экран не повторяет правила и не может разойтись
  * с API.
+ *
+ * **Фото у строк нет** (уточнение заказчика 06.12.2026): в Альманахе
+ * остаётся одно итоговое фото — обложка `TripAlmanacDto.photoUrl`. Фото
+ * записи живут только в личном Дневнике (`trip_diary_photos`) и в этот
+ * ответ не попадают.
  */
 export class AlmanacAuthorDto {
   @ApiProperty({ description: 'Id автора записи' })
@@ -88,18 +92,6 @@ export class AlmanacEntryDto {
 
   @ApiProperty({ description: 'Можно ли удалить строку этому смотрящему' })
   canDelete: boolean;
-
-  /**
-   * Фото записи (06.12.2026). Приходят **только** у строк `kind: 'diary'`,
-   * и только если автор оставил пометку «можно в альманах»: фото личной
-   * записи без согласия в общий текст не попадают. У воспоминания фото
-   * пока нет — массив пуст.
-   */
-  @ApiProperty({
-    description: 'Фото записи; у воспоминаний и непомеченных записей — пусто',
-    type: () => [DiaryPhotoDto],
-  })
-  photos: DiaryPhotoDto[];
 }
 
 /** Альманах целиком: строки вперемешку, порядок расставляет экран. */
