@@ -24,6 +24,144 @@
 export type MentionNames = Record<string, string>
 
 /**
+ * Превью фотографии: что показать вместо серверного файла.
+ *
+ * Фото — часть текста записи (07.12.2026), и вставляется оно в текст ещё
+ * до публикации. Пока файла на сервере нет, показываем локальный blob
+ * (`src`) с подписью «ждёт отправки» (`pending`). Когда фото уедет,
+ * карта опустеет и в блоке останется обычный адрес файла — текст при этом
+ * не меняется: в нём с самого начала записан итоговый URL.
+ */
+export interface PhotoPreview {
+  src: string
+  pending: boolean
+}
+
+/** Превью по id фото: id из адреса файла → что рисовать. */
+export type PhotoPreviews = Record<string, PhotoPreview>
+
+/**
+ * Как рисовать: превью фото и режим редактора.
+ *
+ * `editable` добавляет в блок фото кнопку «убрать»: в режиме чтения она
+ * не нужна и только мешает. Всё остальное — общее, чтобы редактор
+ * выглядел ровно как дневник и Альманах.
+ */
+export interface RenderOptions {
+  previews?: PhotoPreviews
+  editable?: boolean
+}
+
+/**
+ * Путь своего файла в хранилище — и точка.
+ *
+ * Фото в тексте — это `<img src>`, а `src` с чужого сайта приносит чужие
+ * трекеры и чужие картинки в наш дневник. Поэтому пропускаем только
+ * `/api/uploads/...` (в том числе с нашим доменом впереди — так адрес
+ * выглядит, если его скопировали из адресной строки). Всё остальное
+ * остаётся текстом: `![alt](https://чужое)` не станет картинкой.
+ */
+const OWN_FILE_PATH_RE = /^\/api\/uploads\/[A-Za-z0-9._\-/]+$/
+
+/** Путь `/api/uploads/...` без домена или `null`, если файл не наш. */
+export function ownFilePath(url: string): string | null {
+  const withoutOrigin = url.replace(/^https?:\/\/[^/]+/i, '')
+  return OWN_FILE_PATH_RE.test(withoutOrigin) ? withoutOrigin : null
+}
+
+/** Разложить адрес фото дневника на части: поездка, запись, фото. */
+export function parseDiaryPhotoUrl(
+  url: string,
+): { tripId: string; entryId: string; photoId: string } | null {
+  const path = ownFilePath(url)
+  if (!path) return null
+
+  const match =
+    /^\/api\/uploads\/photos\/diary\/(\d+)\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.webp$/.exec(
+      path,
+    )
+  if (!match) return null
+
+  return {
+    tripId: match[1] as string,
+    entryId: match[2] as string,
+    photoId: match[3] as string,
+  }
+}
+
+/**
+ * Адрес фото дневника — тот же, что построит сервер.
+ *
+ * Нужен офлайну: там файл ещё не уехал, а в тексте уже должен стоять
+ * итоговый адрес, чтобы после отправки ничего не переписывать. Совпадает
+ * с `StorageService.saveDiaryPhoto` на бэкенде; id записи и фото браузер
+ * выдаёт заранее, поэтому адрес известен до загрузки.
+ */
+export function diaryPhotoUrl(
+  tripId: string,
+  entryId: string,
+  photoId: string,
+): string {
+  return `/api/uploads/photos/diary/${tripId}/${entryId}/${photoId}.webp`
+}
+
+/** id фото из адреса — ключ карты превью. */
+export function diaryPhotoId(url: string): string | null {
+  return parseDiaryPhotoUrl(url)?.photoId ?? null
+}
+
+/** Атрибут HTML: кавычки тоже опасны, поэтому экранируем и их. */
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+/**
+ * Блок фотографии в тексте.
+ *
+ * Один и тот же HTML у редактора, дневника и Альманаха — это и есть
+ * требование заказчика: «видно сразу, до публикации, ровно то, что уйдёт
+ * в дневник». Полная ширина, скругление, `loading="lazy"` (в ленте
+ * дневника фото бывает много), без выезда за 390: `w-full` у картинки
+ * и `max-w-full` у блока.
+ *
+ * `data-photo-url` — итоговый адрес файла. Он не меняется, когда blob
+ * заменяется серверной картинкой: меняется только `src` при перерисовке.
+ */
+export function photoBlockHtml(
+  url: string,
+  alt: string,
+  options: RenderOptions = {},
+): string {
+  const photoId = diaryPhotoId(url)
+  const preview = photoId === null ? undefined : options.previews?.[photoId]
+  const src = preview?.src ?? url
+
+  const badge =
+    preview?.pending === true
+      ? '<span data-photo-pending class="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-center text-[11px] text-white">ждёт отправки</span>'
+      : ''
+
+  const remove =
+    options.editable === true
+      ? '<button type="button" data-photo-remove aria-label="Убрать изображение" class="absolute right-2 top-2 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/55 text-sm leading-none text-white transition-colors hover:bg-black/75">×</button>'
+      : ''
+
+  return (
+    `<div data-photo-url="${escapeAttr(url)}" contenteditable="false"` +
+    ` class="relative my-2 w-full max-w-full overflow-hidden rounded-xl border border-border bg-field">` +
+    // `width`/`height` — не украшение, а размер блока до загрузки файла:
+    // без них ленивая картинка имеет нулевую высоту, и браузер может
+    // вообще не начать её грузить (видно было на Альманахе: рамка без
+    // фото). Фото у нас всегда квадрат 400×400, поэтому размеры честные.
+    `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" width="400" height="400" loading="lazy"` +
+    ` class="block aspect-square h-auto w-full max-w-full object-cover" data-photo-img>` +
+    badge +
+    remove +
+    '</div>'
+  )
+}
+
+/**
  * Куда ведёт ссылка на сущность: токен → адрес внешней страницы.
  *
  * Отдельная карта, а не поле в `MentionNames`: имя нужно **всегда** (иначе
@@ -116,6 +254,7 @@ export function inlineMarkdownToHtml(
   text: string,
   names: MentionNames = {},
   links: MentionLinks = {},
+  options: RenderOptions = {},
 ): string {
   let html = escapeHtml(text)
 
@@ -167,17 +306,45 @@ export function inlineMarkdownToHtml(
   })
 
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, text: string, url: string) => {
-    // Только безопасные схемы. `javascript:` в href — это исполняемый код
-    // на нашей странице, а адрес приходит от пользователя.
-    if (!/^(https?:|mailto:)/i.test(url)) {
-      return escapeHtml(`[${text}](${url})`)
-    }
 
-    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
-  })
+  /**
+   * Картинки и ссылки — одним проходом.
+   *
+   * Порядок «сначала картинка» здесь принципиален: `![alt](url)` — это
+   * `[alt](url)` с восклицательным знаком, и отдельная обработка ссылок
+   * оставила бы от картинки одинокий «!» и ссылку вместо неё.
+   *
+   * Картинка рисуется только для **своих** файлов (`/api/uploads/...`).
+   * Чужой адрес остаётся текстом как есть: иначе кто угодно вставил бы
+   * в дневник картинку со своего сервера, а с ней — запрос к чужому
+   * домену из нашего приложения.
+   */
+  html = html.replace(
+    /(!?)\[([^\]]*)\]\(([^)\s]+)\)/g,
+    (_match, bang: string, text: string, url: string) => {
+      if (bang) {
+        if (!ownFilePath(url)) return `${bang}[${text}](${url})`
+
+        return photoBlockHtml(url, text, options)
+      }
+
+      // Только безопасные схемы. `javascript:` в href — это исполняемый код
+      // на нашей странице, а адрес приходит от пользователя.
+      if (!/^(https?:|mailto:)/i.test(url)) {
+        return escapeHtml(`[${text}](${url})`)
+      }
+
+      return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+    },
+  )
 
   return html
+}
+
+/** Строка — ровно одна картинка, и файл свой. Такую рисуем блоком. */
+function isPhotoLine(line: string): boolean {
+  const match = /^!\[[^\]]*\]\(([^)\s]+)\)$/.exec(line)
+  return match !== null && ownFilePath(match[1] as string) !== null
 }
 
 /**
@@ -194,6 +361,7 @@ export function markdownToHtml(
   markdown: string,
   names: MentionNames = {},
   links: MentionLinks = {},
+  options: RenderOptions = {},
 ): string {
   // Пустой текст — пустое поле. Иначе в нём сразу лежал бы `<div><br></div>`,
   // то есть «одна пустая строка», и подсказка о пустом поле спорила бы
@@ -216,11 +384,17 @@ export function markdownToHtml(
     }
 
     if (isItem) {
-      html.push(`<li>${inlineMarkdownToHtml(line.slice(2), names, links)}</li>`)
+      html.push(
+        `<li>${inlineMarkdownToHtml(line.slice(2), names, links, options)}</li>`,
+      )
     } else if (line.trim() === '') {
       html.push('<div><br></div>')
+    } else if (isPhotoLine(line)) {
+      // Фото на своей строке — блок, а не строка с картинкой внутри:
+      // иначе у него не было бы отступов и он прилипал бы к абзацу.
+      html.push(inlineMarkdownToHtml(line, names, links, options))
     } else {
-      html.push(`<div>${inlineMarkdownToHtml(line, names, links)}</div>`)
+      html.push(`<div>${inlineMarkdownToHtml(line, names, links, options)}</div>`)
     }
   }
 
@@ -243,6 +417,21 @@ function serializeNode(node: Node): string {
   if (node.nodeType !== Node.ELEMENT_NODE) return ''
 
   const element = node as HTMLElement
+
+  /**
+   * Фото узнаётся по итоговому адресу, а не по `src`.
+   *
+   * `src` может быть локальным blob'ом (фото ещё не уехало) или уже
+   * серверной картинкой — в тексте же должен стоять один и тот же
+   * `![alt](url)`. Поэтому адрес берём из `data-photo-url`, а `alt` —
+   * из картинки.
+   */
+  const photoUrl = element.getAttribute('data-photo-url')
+  if (photoUrl !== null) {
+    const alt = element.querySelector('img')?.getAttribute('alt') ?? ''
+    return `![${alt}](${photoUrl})\n`
+  }
+
   const tag = element.tagName.toLowerCase()
 
   // Ссылка на сущность узнаётся по токену, а не по виду: подпись могла

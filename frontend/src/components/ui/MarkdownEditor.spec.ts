@@ -456,4 +456,98 @@ describe('MarkdownEditor', () => {
 
     expect(wrapper.text()).not.toContain('Как идём')
   })
+
+  /**
+   * Фото в тексте (07.12.2026).
+   *
+   * Заказчик: «Изображение» вставляет фото в место курсора, отдельным
+   * блоком на всю ширину, и в редакторе видно, как запись будет выглядеть
+   * до публикации. Поэтому проверяем не «появилась ли картинка», а что
+   * блок встал **между текстом до и после**, с превью и с итоговым адресом
+   * в тексте записи.
+   */
+  const PHOTO_URL =
+    '/api/uploads/photos/diary/1674/4c1f3a84-1111-4111-8111-111111111111/4c1f3a84-2222-4222-8222-222222222222.webp'
+
+  it('«Изображение» вставляет блок в место курсора, текст до и после цел', async () => {
+    const wrapper = mount(MarkdownEditor, {
+      props: { modelValue: 'Дошли до озера. Сели у воды.' },
+    })
+
+    // Курсор — после точки, перед «Сели».
+    placeCaret(wrapper, 'Дошли до озера.'.length)
+    wrapper.vm.insertImage(PHOTO_URL, 'blob:preview', false)
+    await wrapper.vm.$nextTick()
+
+    // Блок стоит внутри текста, а не отдельной полосой под полем.
+    expect(html(wrapper)).toContain(`data-photo-url="${PHOTO_URL}"`)
+    expect(html(wrapper)).toContain('src="blob:preview"')
+    expect(html(wrapper)).toContain('data-photo-remove')
+
+    // До и после фото текст остался, и в markdown вошёл итоговый адрес.
+    expect(emitted(wrapper)).toContain('Дошли до озера.')
+    expect(emitted(wrapper)).toContain(`![](${PHOTO_URL})`)
+    expect(emitted(wrapper)).toContain('Сели у воды.')
+    expect(emitted(wrapper)).toContain('Дошли до озера.\n\n![]')
+  })
+
+  it('фото, ждущее отправки, показывает подпись', async () => {
+    const wrapper = mount(MarkdownEditor, {
+      props: { modelValue: '' },
+    })
+
+    wrapper.vm.insertImage(PHOTO_URL, 'blob:preview', true)
+    await wrapper.vm.$nextTick()
+
+    expect(editor(wrapper).textContent).toContain('ждёт отправки')
+  })
+
+  it('после загрузки подпись «ждёт отправки» снимается, текст не меняется', async () => {
+    const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
+
+    wrapper.vm.insertImage(PHOTO_URL, 'blob:preview', true)
+    await wrapper.vm.$nextTick()
+    const before = emitted(wrapper)
+
+    wrapper.vm.markPhotoUploaded(
+      '4c1f3a84-2222-4222-8222-222222222222',
+    )
+    await wrapper.vm.$nextTick()
+
+    expect(editor(wrapper).textContent).not.toContain('ждёт отправки')
+    expect(emitted(wrapper)).toBe(before)
+  })
+
+  it('крестик убирает блок фото и оставляет текст', async () => {
+    const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
+
+    wrapper.vm.insertImage(PHOTO_URL, 'blob:preview', false)
+    await wrapper.vm.$nextTick()
+
+    const remove = editor(wrapper).querySelector('[data-photo-remove]')
+    expect(remove).not.toBeNull()
+
+    remove?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+
+    expect(html(wrapper)).not.toContain('data-photo-url')
+    expect(emitted(wrapper)).toBe('')
+  })
+
+  it('превью из IndexedDB показывается и при чтении текста', () => {
+    const wrapper = mount(MarkdownEditor, {
+      props: {
+        modelValue: `![](${PHOTO_URL})`,
+        photoPreviews: {
+          '4c1f3a84-2222-4222-8222-222222222222': {
+            src: 'blob:pending',
+            pending: true,
+          },
+        },
+      },
+    })
+
+    expect(html(wrapper)).toContain('src="blob:pending"')
+    expect(editor(wrapper).textContent).toContain('ждёт отправки')
+  })
 })

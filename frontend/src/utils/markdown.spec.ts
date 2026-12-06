@@ -194,3 +194,69 @@ describe('обратимость', () => {
     expect(twice).toBe(once)
   })
 })
+
+/**
+ * Фото в тексте записи (07.12.2026).
+ *
+ * Заказчик: фото — часть текста, «как иллюстрация в книге». Значит,
+ * `![alt](url)` в тексте — это картинка, но только своя: чужой адрес
+ * остаётся текстом. Обратный путь (`img` → `![alt](url)`) обязателен:
+ * иначе каждое сохранение теряло бы фото.
+ */
+describe('фото в тексте', () => {
+  const TRIP = '1674'
+  const ENTRY = '4c1f3a84-1111-4111-8111-111111111111'
+  const PHOTO = '4c1f3a84-2222-4222-8222-222222222222'
+  const URL = `/api/uploads/photos/diary/${TRIP}/${ENTRY}/${PHOTO}.webp`
+
+  it('своё фото рисуется блоком на всю ширину и лениво', () => {
+    const html = markdownToHtml(`![](${URL})`, NAMES)
+
+    expect(html).toContain(`data-photo-url="${URL}"`)
+    expect(html).toContain('src="' + URL + '"')
+    expect(html).toContain('loading="lazy"')
+    expect(html).toContain('w-full')
+    expect(html).toContain('rounded-xl')
+  })
+
+  it('адрес с нашим доменом — тоже своё фото', () => {
+    const html = markdownToHtml(
+      `![](https://ph.booba.fvds.ru${URL})`,
+      NAMES,
+    )
+
+    expect(html).toContain('data-photo-url=')
+    expect(html).toContain(`src="https://ph.booba.fvds.ru${URL}"`)
+  })
+
+  it('чужой адрес остаётся текстом, а не картинкой', () => {
+    const html = markdownToHtml('![](https://example.com/чужое.jpg)', NAMES)
+
+    expect(html).not.toContain('<img')
+    expect(html).toContain('https://example.com/чужое.jpg')
+  })
+
+  it('превью из IndexedDB заменяет файл и добавляет «ждёт отправки»', () => {
+    const html = markdownToHtml(`![](${URL})`, NAMES, {}, {
+      previews: { [PHOTO]: { src: 'blob:pending', pending: true } },
+      editable: true,
+    })
+
+    expect(html).toContain('src="blob:pending"')
+    expect(html).toContain('ждёт отправки')
+    // Кнопка «убрать» бывает только в редакторе.
+    expect(html).toContain('data-photo-remove')
+  })
+
+  it('в режиме чтения кнопки «убрать» нет', () => {
+    const html = markdownToHtml(`![](${URL})`, NAMES)
+
+    expect(html).not.toContain('data-photo-remove')
+  })
+
+  it('img возвращается в ![alt](url), текст до и после цел', () => {
+    const markdown = `Дошли до озера.\n\n![Утро](${URL})\n\nСели у воды.`
+
+    expect(htmlToMarkdown(markdownToHtml(markdown, NAMES))).toBe(markdown)
+  })
+})

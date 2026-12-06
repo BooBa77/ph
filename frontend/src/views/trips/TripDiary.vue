@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { getTripDiary, deleteDiaryPhoto, uploadDiaryPhoto } from '@/api/diary'
+import { getTripDiary, uploadDiaryPhoto } from '@/api/diary'
 import { ApiError, isNetworkProblem } from '@/api/errors'
 import { subscribeTripEvents, type TripEvent } from '@/api/events'
 import { listParticipants } from '@/api/trips'
@@ -22,18 +22,22 @@ import {
   pushDiaryPhotoOutbox,
   queueDiaryPhoto,
   queueDiaryPhotoDelete,
-  readDiaryPhotoDeletes,
   readDiaryPhotoQueue,
   removeEntryPhotoQueue,
   removeQueuedDiaryPhoto,
   type PendingDiaryPhoto,
-  type PendingPhotoDelete,
 } from '@/offline/diaryPhotoOutbox'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
-import type { DiaryPhoto, TripDiaryEntry } from '@/types/diary'
+import type { TripDiaryEntry } from '@/types/diary'
 import type { Trip, TripParticipant } from '@/types/trips'
-import { markdownToHtml, userToken } from '@/utils/markdown'
+import {
+  diaryPhotoUrl,
+  markdownToHtml,
+  parseDiaryPhotoUrl,
+  userToken,
+  type PhotoPreviews,
+} from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
 import { tripDayNumber, tripDayText } from '@/utils/tripDay'
 
@@ -81,44 +85,45 @@ const participants = ref<TripParticipant[]>([])
  *
  * `pendingPhotos` — blob'ы в IndexedDB, `localPhotoUrls` — ObjectURL для
  * превью. ObjectURL создаём и отзываем здесь, в компоненте: модуль очереди
- * не должен знать про DOM. `pendingPhotoDeletes` — фото, которые убрали
- * без связи: серверные строки прячем до отправки, иначе после перезагрузки
- * они «воскресли» бы.
+ * не должен знать про DOM.
+ *
+ * С 07.12.2026 фото — часть текста записи: в тексте стоит итоговый адрес
+ * файла, а пока файла нет, на его месте рисуется превью из этой карты
+ * (`photoPreviews` ниже) и подпись «ждёт отправки».
  */
 const pendingPhotos = ref<PendingDiaryPhoto[]>([])
-const pendingPhotoDeletes = ref<PendingPhotoDelete[]>([])
 const localPhotoUrls = ref<Map<string, string>>(new Map())
 const photoError = ref<string | null>(null)
 const isPhotoBusy = ref(false)
 
 /**
- * Фото новой записи до её создания (06.12.2026).
+ * Превью фото, вставленных в ещё не сохранённый текст (07.12.2026).
  *
- * Заказчик: «кнопка-иконка „Изображение“ в панели редактора; при новой
- * записи фото ждут создания записи (id известен заранее) и уходят после
- * sync». Поэтому выбранные до отправки фото держим здесь, в памяти:
- * blob и ObjectURL для превью. `draftEntryId` рождается при первом фото
- * (uuid записи выдаётся устройством и известен заранее) и становится id
- * записи при отправке. В `diaryPhotoOutbox` фото попадают в момент
- * отправки — вместе с записью, поэтому одиноких blob'ов, привязанных
- * к несуществующей записи, в очереди не бывает.
+ * Фото встаёт в редактор сразу, до публикации: в тексте при этом уже
+ * лежит итоговый URL файла, а видно пока локальный blob. Карта живёт до
+ * сохранения записи — после него блок рисуется по серверному адресу.
  */
-interface DraftPhoto {
-  photoId: string
-  blob: Blob
-  url: string
-}
+const draftPreviews = ref<PhotoPreviews>({})
 
-const draftPhotos = ref<DraftPhoto[]>([])
+/**
+ * Фото, вставленные в текущий черновик: по ним понимаем, какие так и
+ * не попали в текст и должны быть убраны с сервера при сохранении.
+ */
+const composePhotoIds = ref<string[]>([])
+
 const composePhotoInput = ref<HTMLInputElement | null>(null)
+
+/** Запись, к которой добавляется фото при правке. */
+let editPhotoEntryId: string | null = null
+
+/** Id записи для фото новой записи: устройство выдаёт его заранее. */
 let draftEntryId: string | null = null
 
 /** Открытое в полный размер фото записи (06.12.2026). */
 const lightboxSrc = ref<string | null>(null)
 
-/** Прицел для скрытого input «Изображение» в правке существующей записи. */
+/** Скрытый input «Изображение» при правке существующей записи. */
 const editPhotoInput = ref<HTMLInputElement | null>(null)
-let editPhotoEntry: TripDiaryEntry | null = null
 
 const isLoading = ref(true)
 const isSending = ref(false)
@@ -132,6 +137,7 @@ const confirmDeleteId = ref<string | null>(null)
 
 const listEl = ref<HTMLElement | null>(null)
 const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
+const editEditor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
 
 /**
  * Подпись кнопки дня на сейчас: «День 3» в походе, «До старта 3 дня» до него.
@@ -178,53 +184,60 @@ const mentionOptions = computed(() =>
 
 const pendingCount = computed(() => pending.value.length)
 
-/** Фото, ждущие отправки: и загрузки, и отложенные удаления. */
-const pendingPhotoCount = computed(
-  () => pendingPhotos.value.length + pendingPhotoDeletes.value.length,
-)
+/** Фото, ждущие отправки: их blob'ы лежат в IndexedDB. */
+const pendingPhotoCount = computed(() => pendingPhotos.value.length)
 
 /** Что ещё не на сервере — записи и фото вместе. */
 const pendingTotal = computed(() => pendingCount.value + pendingPhotoCount.value)
 
 /**
- * Фото записи для сетки: серверные плюс ожидающие отправки.
+ * Превью фото для текста: id → локальный blob и «ждёт отправки».
  *
- * Отложенно удалённые серверные фото скрываем сразу, даже если запрос
- * удаления ещё не ушёл: человек уже нажал «убрать».
+ * Черновик главнее очереди: только что вставленное фото уже нарисовано
+ * в редакторе, и перерисовка не должна отобрать у него превью.
  */
-interface DisplayPhoto {
-  id: string
-  url: string
-  pending: boolean
+const photoPreviews = computed<PhotoPreviews>(() => {
+  const previews: PhotoPreviews = {}
+
+  for (const photo of pendingPhotos.value) {
+    const src = localPhotoUrls.value.get(photo.photoId)
+    if (src) previews[photo.photoId] = { src, pending: true }
+  }
+
+  return { ...previews, ...draftPreviews.value }
+})
+
+/** Id фото в тексте: только свои файлы. */
+function photoIdsIn(text: string): string[] {
+  const ids: string[] = []
+
+  for (const match of text.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    const parsed = parseDiaryPhotoUrl(match[1] as string)
+    if (parsed) ids.push(parsed.photoId)
+  }
+
+  return ids
 }
 
-function displayPhotos(entry: TripDiaryEntry): DisplayPhoto[] {
-  const hidden = new Set(pendingPhotoDeletes.value.map((item) => item.photoId))
+/**
+ * Сколько фото у меня в этом походе по всем записям.
+ *
+ * Лимит заказчика — **10 на участника похода**, а не на запись. Считаем
+ * уже сохранённые записи, правку, текущий черновик и очередь: иначе
+ * одиннадцатое фото ушло бы на сервер и вернулось отказом.
+ */
+const usedPhotoCount = computed(() => {
+  const ids = new Set<string>()
 
-  const server = (entry.photos ?? [])
-    .filter((photo) => !hidden.has(photo.id))
-    .map((photo: DiaryPhoto) => ({
-      id: photo.id,
-      url: photo.url,
-      pending: false,
-    }))
+  for (const entry of entries.value) {
+    for (const id of photoIdsIn(entry.body)) ids.add(id)
+  }
+  for (const id of photoIdsIn(draft.value)) ids.add(id)
+  for (const id of photoIdsIn(editDraft.value)) ids.add(id)
+  for (const photo of pendingPhotos.value) ids.add(photo.photoId)
 
-  const local = pendingPhotos.value
-    .filter((photo) => photo.entryId === entry.id)
-    .map((photo) => ({
-      id: photo.photoId,
-      url: localPhotoUrls.value.get(photo.photoId) ?? '',
-      pending: true,
-    }))
-    .filter((photo) => photo.url !== '')
-
-  return [...server, ...local].slice(0, 10)
-}
-
-/** Есть ли ещё слот под фото: сервер принимает максимум десять. */
-function canAddPhotos(entry: TripDiaryEntry): boolean {
-  return displayPhotos(entry).length < 10
-}
+  return ids.size
+})
 
 /** Поход завершён: новые записи — это уже воспоминания для альманаха. */
 const isCompleted = computed(() => props.trip.completedAt != null)
@@ -309,14 +322,12 @@ async function load(): Promise<void> {
   isLoading.value = true
   error.value = null
 
-  const [outbox, photos, deletes] = await Promise.all([
+  const [outbox, photos] = await Promise.all([
     readDiaryOutbox(props.trip.id),
     readDiaryPhotoQueue(props.trip.id),
-    readDiaryPhotoDeletes(props.trip.id),
   ])
   pending.value = outbox
   pendingPhotos.value = photos
-  pendingPhotoDeletes.value = deletes
   syncLocalPhotoUrls()
 
   try {
@@ -342,16 +353,14 @@ async function load(): Promise<void> {
 /** Тихо перечитать с сервера: событие SSE или возврат на вкладку. */
 async function reload(): Promise<void> {
   try {
-    const [remote, outbox, photos, deletes] = await Promise.all([
+    const [remote, outbox, photos] = await Promise.all([
       getTripDiary(props.trip.id),
       readDiaryOutbox(props.trip.id),
       readDiaryPhotoQueue(props.trip.id),
-      readDiaryPhotoDeletes(props.trip.id),
     ])
 
     pending.value = outbox
     pendingPhotos.value = photos
-    pendingPhotoDeletes.value = deletes
     syncLocalPhotoUrls()
     entries.value = mergeDiaryEntries(remote.entries, outbox)
   } catch {
@@ -405,6 +414,12 @@ async function loadParticipants(): Promise<void> {
  * Очередь может пополниться, пока запрос в пути (человек пишет без остановки):
  * `pushDiaryOutbox` отправляет снимок и убирает только отправленные версии,
  * поэтому новые записи остаются и уйдут следующим заходом.
+ *
+ * **Сначала фото, потом записи** (07.12.2026). Фото больше не требует
+ * существующей записи: оно загружается на уровне похода и привязывается
+ * при сохранении текста. Поэтому запись можно отправлять уже с адресами
+ * файлов, которые точно есть на сервере, — иначе в дневнике и Альманахе
+ * на секунду, а при обрыве навсегда осталась бы битая картинка.
  */
 async function flush(): Promise<void> {
   const hasEntries = pending.value.length > 0
@@ -417,6 +432,26 @@ async function flush(): Promise<void> {
   let sent = false
 
   try {
+    if (hasPhotos) {
+      isPhotoBusy.value = true
+      const queuedIds = pendingPhotos.value.map((photo) => photo.photoId)
+      try {
+        const photoResult = await pushDiaryPhotoOutbox(props.trip.id)
+        if (photoResult) {
+          sent = true
+          // Фото уехало: в черновике и правке снимаем подпись «ждёт
+          // отправки» — сам текст не меняется, адрес в нём уже итоговый.
+          for (const photoId of queuedIds) {
+            editor.value?.markPhotoUploaded(photoId)
+            editEditor.value?.markPhotoUploaded(photoId)
+          }
+          await reload()
+        }
+      } finally {
+        isPhotoBusy.value = false
+      }
+    }
+
     if (hasEntries) {
       const result = await pushDiaryOutbox(props.trip.id)
       if (result) {
@@ -424,24 +459,6 @@ async function flush(): Promise<void> {
         entries.value = mergeDiaryEntries(result.entries, result.pending)
       }
       sent = true
-    }
-
-    /**
-     * Фото — после записей (06.12.2026): новая запись должна сначала
-     * появиться на сервере, иначе фото некуда прикрепить. Внутри очереди
-     * фото сначала уходят загрузки, потом отложенные удаления.
-     */
-    if (hasPhotos) {
-      isPhotoBusy.value = true
-      try {
-        const photoResult = await pushDiaryPhotoOutbox(props.trip.id)
-        if (photoResult) {
-          sent = true
-          await reload()
-        }
-      } finally {
-        isPhotoBusy.value = false
-      }
     }
   } catch (problem) {
     syncError.value =
@@ -478,36 +495,26 @@ async function addEntry(): Promise<void> {
   if (body.length === 0) return
 
   /**
-   * Фото новой записи (06.12.2026). Id записи известен заранее: если фото
-   * уже выбирали, `draftEntryId` выдан при первом из них. В очередь фото
-   * кладём здесь же — перед записью, — а `flush` отправит сначала записи:
-   * к моменту загрузки фото запись уже существует на сервере.
+   * Фото новой записи (07.12.2026). Вставляя фото, мы уже загрузили его
+   * на уровне похода (или положили blob в очередь), а id записи выдали
+   * заранее — поэтому в тексте лежат итоговые адреса, и запись уходит
+   * как обычный текст. Здесь остаётся только убрать фото, которые
+   * человек вставил и стёр: в тексте их нет, значит и на сервере не надо.
    */
   const entryId = draftEntryId ?? newDiaryEntryId()
-  const staged = draftPhotos.value
-  draftPhotos.value = []
+  const kept = new Set(photoIdsIn(body))
+
+  for (const photoId of composePhotoIds.value) {
+    if (kept.has(photoId)) continue
+    await queueDiaryPhotoDelete(props.trip.id, photoId)
+    await removeQueuedDiaryPhoto(photoId)
+  }
+
+  composePhotoIds.value = []
   draftEntryId = null
   // Предупреждение «лишние фото не добавлены» относилось к выбору —
   // после отправки оно уже не актуально и не должно висеть над лентой.
   photoError.value = null
-
-  const queuedPhotos: PendingDiaryPhoto[] = []
-  for (const photo of staged) {
-    URL.revokeObjectURL(photo.url)
-    try {
-      queuedPhotos.push(
-        await queueDiaryPhoto(props.trip.id, entryId, photo.blob, photo.photoId),
-      )
-    } catch {
-      photoError.value =
-        'Не удалось сохранить фото на устройстве — запись уйдёт без него.'
-    }
-  }
-
-  if (queuedPhotos.length > 0) {
-    pendingPhotos.value = [...pendingPhotos.value, ...queuedPhotos]
-    syncLocalPhotoUrls()
-  }
 
   const now = new Date().toISOString()
   await remember({
@@ -521,6 +528,7 @@ async function addEntry(): Promise<void> {
     sharedWithTrip: true,
   })
 
+  clearDraftPreviews()
   draft.value = ''
   await scrollToBottom()
   void flush()
@@ -540,6 +548,19 @@ function cancelEdit(): void {
 async function saveEdit(entry: TripDiaryEntry): Promise<void> {
   const body = editDraft.value.trim()
   if (body.length === 0) return
+
+  /**
+   * Фото, убранные из текста при правке (07.12.2026).
+   *
+   * Сервер тоже сверяет текст и удаляет выпавшие фото при сохранении,
+   * но делаем это и здесь: удаление идёт сразу, не дожидаясь sync, и
+   * офлайн-очередь не тащит за собой брошенный файл.
+   */
+  const kept = new Set(photoIdsIn(body))
+  for (const photoId of photoIdsIn(entry.body)) {
+    if (kept.has(photoId)) continue
+    await queueDiaryPhotoDelete(props.trip.id, photoId)
+  }
 
   await remember({
     id: entry.id,
@@ -577,36 +598,42 @@ async function toggleShared(entry: TripDiaryEntry): Promise<void> {
   void flush()
 }
 
-// ───────────────────────────── фото записи ─────────────────────────────
+// ───────────────────────────── фото в тексте ─────────────────────────────
 
 /**
- * Человек выбрал фото (06.12.2026).
+ * Загрузить выбранные фото и вставить их в текст (07.12.2026).
  *
- * Онлайн — сразу `PUT` и фото появляется в сетке. Без связи (или если
- * сеть пропала во время запроса) — blob в IndexedDB и подпись «ждёт
- * отправки». Исходник режется до квадрата 400×400 здесь же, поэтому
- * по сети полноразмер не уезжает.
+ * Заказчик: фото — **часть текста записи**, кнопка «Изображение» вставляет
+ * его в место курсора, «как дата», отдельным блоком на всю ширину, и видно
+ * это **сразу, до публикации**. Поэтому порядок такой:
+ *
+ * 1. файл режется до квадрата 400×400 здесь же, чтобы по сети не ехал
+ *    полноразмер (`utils/photo.ts`);
+ * 2. фото уходит на сервер **без требования существующей записи** —
+ *    запись может быть ещё черновиком, id её известен заранее;
+ * 3. в текст вставляется блок с итоговым адресом файла и локальным
+ *    превью: вид блока тот же, что при чтении, а адрес не придётся
+ *    переписывать после загрузки.
+ *
+ * Без связи blob ложится в IndexedDB и в блоке появляется «ждёт отправки»;
+ * после связи фото уедет, а подпись снимет `flush`. Повторная отправка
+ * безопасна: сервер знает клиентский `photoId`.
  */
-async function onPhotosPicked(
-  entry: TripDiaryEntry,
-  event: Event,
+async function addPhotosToText(
+  entryId: string,
+  editorRef: typeof editor,
+  files: File[],
+  isCompose = false,
 ): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-
-  // input чистим сразу: иначе повторный выбор того же файла не вызовет
-  // change и кнопка «Добавить фото» перестанет работать.
-  input.value = ''
-  if (files.length === 0) return
-
   photoError.value = null
-  const room = 10 - displayPhotos(entry).length
+
+  const room = 10 - usedPhotoCount.value
   if (room <= 0) {
-    photoError.value = 'К записи уже 10 фото — больше добавить нельзя.'
+    photoError.value = 'У вас уже 10 фото в этом походе — больше добавить нельзя.'
     return
   }
   if (files.length > room) {
-    photoError.value = `К записи влезает ещё ${room} — лишние фото не добавлены.`
+    photoError.value = `Влезает ещё ${room} — лишние фото не добавлены.`
   }
 
   isPhotoBusy.value = true
@@ -624,19 +651,16 @@ async function onPhotosPicked(
       }
 
       const photoId = newDiaryPhotoId()
+      let url = diaryPhotoUrl(props.trip.id, entryId, photoId)
+      let pending = true
 
       if (offline.isOnline) {
         try {
-          const photo = await uploadDiaryPhoto(
-            props.trip.id,
-            entry.id,
-            photoId,
-            blob,
-          )
-          addServerPhoto(entry, photo)
-          continue
+          const photo = await uploadDiaryPhoto(props.trip.id, entryId, photoId, blob)
+          url = photo.url
+          pending = false
         } catch (problem) {
-          // Ответ сервера (400/403/404) — не очередь: фото действительно
+          // Ответ сервера (400/403) — не очередь: фото действительно
           // не подошло, показываем причину. Обрыв — кладём в очередь.
           if (!isNetworkProblem(problem)) {
             photoError.value =
@@ -648,82 +672,33 @@ async function onPhotosPicked(
         }
       }
 
-      const queued = await queueDiaryPhoto(
-        props.trip.id,
-        entry.id,
-        blob,
-        photoId,
-      )
-      pendingPhotos.value = [...pendingPhotos.value, queued]
-      syncLocalPhotoUrls()
+      try {
+        if (pending) {
+          const queued = await queueDiaryPhoto(props.trip.id, entryId, blob, photoId)
+          pendingPhotos.value = [...pendingPhotos.value, queued]
+          syncLocalPhotoUrls()
+        }
+      } catch {
+        photoError.value =
+          'Не удалось сохранить фото на устройстве — в текст оно не попало.'
+        continue
+      }
+
+      const previewSrc = URL.createObjectURL(blob)
+      draftPreviews.value = {
+        ...draftPreviews.value,
+        [photoId]: { src: previewSrc, pending },
+      }
+
+      if (isCompose) composePhotoIds.value.push(photoId)
+
+      editorRef.value?.insertImage(url, previewSrc, pending)
     }
   } finally {
     isPhotoBusy.value = false
   }
 
   if (pendingPhotoCount.value > 0) void flush()
-}
-
-/** Добавить ответ сервера в сетку, не дожидаясь перечитывания дневника. */
-function addServerPhoto(entry: TripDiaryEntry, photo: DiaryPhoto): void {
-  const current = entry.photos ?? []
-  if (current.some((item) => item.id === photo.id)) return
-
-  entry.photos = [...current, photo].sort(
-    (a, b) => a.position - b.position,
-  )
-}
-
-/**
- * Убрать фото. Ожидающее отправки снимается с очереди; серверное без
- * связи скрывается и ставится в очередь удалений; онлайн — `DELETE` сразу.
- */
-async function removePhoto(
-  entry: TripDiaryEntry,
-  photo: DisplayPhoto,
-): Promise<void> {
-  photoError.value = null
-
-  if (photo.pending) {
-    await removeQueuedDiaryPhoto(photo.id)
-    pendingPhotos.value = pendingPhotos.value.filter(
-      (item) => item.photoId !== photo.id,
-    )
-    syncLocalPhotoUrls()
-    return
-  }
-
-  if (!offline.isOnline) {
-    await rememberPhotoDelete(entry.id, photo.id)
-    return
-  }
-
-  try {
-    await deleteDiaryPhoto(props.trip.id, entry.id, photo.id)
-    entry.photos = (entry.photos ?? []).filter((item) => item.id !== photo.id)
-  } catch (problem) {
-    if (isNetworkProblem(problem)) {
-      await rememberPhotoDelete(entry.id, photo.id)
-      return
-    }
-
-    photoError.value =
-      problem instanceof ApiError
-        ? problem.message
-        : 'Не удалось убрать фото. Попробуй ещё раз.'
-  }
-}
-
-/** Поставить удаление фото в очередь и спрятать его из сетки. */
-async function rememberPhotoDelete(
-  entryId: string,
-  photoId: string,
-): Promise<void> {
-  pendingPhotoDeletes.value = await queueDiaryPhotoDelete(
-    props.trip.id,
-    entryId,
-    photoId,
-  )
 }
 
 /**
@@ -752,12 +727,9 @@ async function removeEntry(entry: TripDiaryEntry): Promise<void> {
   })
 
   // Фото удалённой записи больше не нужны: blob'ы на устройстве только
-  // занимают место, а сервер снимет строки вместе с записью.
+  // занимают место, а сервер снимет строки фото вместе с записью.
   await removeEntryPhotoQueue(props.trip.id, entry.id)
   pendingPhotos.value = pendingPhotos.value.filter(
-    (item) => item.entryId !== entry.id,
-  )
-  pendingPhotoDeletes.value = pendingPhotoDeletes.value.filter(
     (item) => item.entryId !== entry.id,
   )
   syncLocalPhotoUrls()
@@ -766,17 +738,9 @@ async function removeEntry(entry: TripDiaryEntry): Promise<void> {
   void flush()
 }
 
-// ───────────────────── фото новой записи и полный размер ─────────────────────
+// ───────────────────── выбор фото и полный размер ─────────────────────
 
-/**
- * Кнопка-иконка «Изображение» в панели редактора (06.12.2026).
- *
- * Пока запись не создана, фото копятся в памяти (`draftPhotos`), а не в
- * `diaryPhotoOutbox`: очередь отправила бы их раньше записи и получила 404.
- * Id записи выдаётся устройством заранее — `draftEntryId` рождается при
- * первом фото, — поэтому при отправке фото встают в очередь уже с готовым
- * `entryId` и уходят после sync записи.
- */
+/** Кнопка-иконка «Изображение» у новой записи (07.12.2026). */
 function pickComposePhotos(): void {
   photoError.value = null
   composePhotoInput.value?.click()
@@ -785,76 +749,50 @@ function pickComposePhotos(): void {
 async function onComposePhotosPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
+
+  // input чистим сразу: иначе повторный выбор того же файла не вызовет
+  // change и кнопка «Изображение» перестанет работать.
   input.value = ''
   if (files.length === 0) return
 
-  photoError.value = null
-  const room = 10 - draftPhotos.value.length
-  if (room <= 0) {
-    photoError.value = 'К записи уже 10 фото — больше добавить нельзя.'
-    return
-  }
-  if (files.length > room) {
-    photoError.value = `К записи влезает ещё ${room} — лишние фото не добавлены.`
-  }
+  // Id записи известен заранее: устройство выдаёт его до публикации,
+  // поэтому адрес файла и привязка при сохранении сойдутся.
+  if (draftEntryId === null) draftEntryId = newDiaryEntryId()
 
-  for (const file of files.slice(0, room)) {
-    let blob: Blob
-    try {
-      blob = await toSquarePhoto(file)
-    } catch (problem) {
-      photoError.value =
-        problem instanceof Error
-          ? problem.message
-          : 'Не удалось подготовить фото. Попробуй другое.'
-      continue
-    }
-
-    if (draftEntryId === null) draftEntryId = newDiaryEntryId()
-
-    draftPhotos.value = [
-      ...draftPhotos.value,
-      {
-        photoId: newDiaryPhotoId(),
-        blob,
-        url: URL.createObjectURL(blob),
-      },
-    ]
-  }
+  await addPhotosToText(draftEntryId, editor, files, true)
 }
 
-/** Убрать фото из ещё не отправленной записи. */
-function removeDraftPhoto(photo: DraftPhoto): void {
-  URL.revokeObjectURL(photo.url)
-  draftPhotos.value = draftPhotos.value.filter(
-    (item) => item.photoId !== photo.photoId,
-  )
-}
-
-/** Почистить фото неотправленной записи: уход со вкладки или смена похода. */
-function clearDraftPhotos(): void {
-  for (const photo of draftPhotos.value) URL.revokeObjectURL(photo.url)
-  draftPhotos.value = []
-  draftEntryId = null
+/** Почистить превью неотправленной записи: уход со вкладки или смена похода. */
+function clearDraftPreviews(): void {
+  for (const preview of Object.values(draftPreviews.value)) {
+    URL.revokeObjectURL(preview.src)
+  }
+  draftPreviews.value = {}
 }
 
 /**
- * Фото при правке существующей записи уходят сразу к ней.
+ * Фото при правке существующей записи (07.12.2026).
  *
  * Один скрытый input на компонент: правка открыта ровно для одной записи,
- * поэтому запоминаем, к какой именно, и после выбора отдаём её обычному
- * `onPhotosPicked` — онлайн это сразу `PUT`, офлайн та же очередь.
+ * поэтому запоминаем её id, а после выбора вставляем блок в редактор
+ * правки — тем же путём, что и в новой записи.
  */
 function pickEditPhotos(entry: TripDiaryEntry): void {
   photoError.value = null
-  editPhotoEntry = entry
+  editPhotoEntryId = entry.id
   editPhotoInput.value?.click()
 }
 
 async function onEditPhotosPicked(event: Event): Promise<void> {
-  const entry = editPhotoEntry
-  editPhotoEntry = null
-  if (entry) await onPhotosPicked(entry, event)
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+
+  const entryId = editPhotoEntryId
+  editPhotoEntryId = null
+  if (files.length === 0 || entryId === null) return
+
+  await addPhotosToText(entryId, editEditor, files)
 }
 
 /** Открыть фото записи в полный размер. */
@@ -896,7 +834,11 @@ function insertDay(): void {
 // ─────────────────────────── разное ───────────────────────────
 
 function bodyHtml(entry: TripDiaryEntry): string {
-  return markdownToHtml(entry.body, mentionNames.value, mentionLinks.value)
+  return markdownToHtml(entry.body, mentionNames.value, mentionLinks.value, {
+    // Фото, которое ещё ждёт отправки, показываем превью из IndexedDB:
+    // серверного файла в этот момент нет.
+    previews: photoPreviews.value,
+  })
 }
 
 function entryTime(iso: string): string {
@@ -914,6 +856,15 @@ function localDayKey(date: Date): string {
 function onEntryClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
+
+  // Фото в тексте записи (07.12.2026): клик открывает его в полный размер,
+  // как раньше сетку. Ссылка на человека остаётся ссылкой.
+  const photo = target.closest('img[data-photo-img]')
+  if (photo) {
+    const src = photo.getAttribute('src')
+    if (src) openPhoto(src)
+    return
+  }
 
   const link = target.closest('a[data-user-id]')
   if (!link) return
@@ -972,7 +923,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   if (dayClock) clearInterval(dayClock)
   revokeLocalPhotoUrls()
-  clearDraftPhotos()
+  clearDraftPreviews()
   lightboxSrc.value = null
 })
 
@@ -983,9 +934,10 @@ watch(
     confirmDeleteId.value = null
     draft.value = ''
     pendingPhotos.value = []
-    pendingPhotoDeletes.value = []
     revokeLocalPhotoUrls()
-    clearDraftPhotos()
+    clearDraftPreviews()
+    composePhotoIds.value = []
+    draftEntryId = null
     lightboxSrc.value = null
     void load()
     void loadParticipants()
@@ -1070,18 +1022,20 @@ watch(
           <div class="w-full rounded-2xl rounded-br-md border border-border bg-field px-3 py-2">
             <div v-if="editingId === entry.id" class="flex flex-col gap-2" data-test="diary-editor">
               <MarkdownEditor
+                ref="editEditor"
                 v-model="editDraft"
                 :objects="false"
                 :emoji="true"
                 :participants="mentionOptions"
                 :mentions="mentionNames"
+                :photo-previews="photoPreviews"
                 min-height="5rem"
                 placeholder="Текст записи"
               />
 
               <!--
-                «Изображение» при правке (06.12.2026): фото уходят сразу
-                к этой записи — она уже есть на сервере.
+                «Изображение» при правке (07.12.2026): фото встаёт в текст
+                на место курсора, а к записи привяжется при сохранении.
               -->
               <div class="flex items-center gap-2">
                 <button
@@ -1097,7 +1051,7 @@ watch(
                   </span>
                 </button>
                 <span class="text-[11px] text-muted">
-                  Фото добавятся сразу к записи.
+                  Фото встанет в текст на место курсора.
                 </span>
               </div>
 
@@ -1128,79 +1082,6 @@ watch(
               data-test="diary-entry-body"
               v-html="bodyHtml(entry)"
             />
-
-            <!--
-              Сетка фото записи (06.12.2026): до 10, квадраты 400×400.
-              Ожидающее отправки фото показывается сразу — по ObjectURL
-              из IndexedDB, с подписью «ждёт отправки».
-            -->
-            <div
-              v-if="displayPhotos(entry).length > 0"
-              class="mt-2 grid grid-cols-3 gap-1"
-              data-test="diary-photo-grid"
-            >
-              <div
-                v-for="photo in displayPhotos(entry)"
-                :key="photo.id"
-                class="relative aspect-square overflow-hidden rounded-lg border border-border bg-field"
-              >
-                <!-- Клик по фото — модалка в полный размер (06.12.2026). -->
-                <button
-                  type="button"
-                  class="block h-full w-full cursor-zoom-in"
-                  aria-label="Открыть фото в полный размер"
-                  title="Открыть в полный размер"
-                  data-test="diary-photo-open"
-                  @click="openPhoto(photo.url)"
-                >
-                  <img
-                    :src="photo.url"
-                    alt="Фото записи"
-                    class="h-full w-full object-cover"
-                    data-test="diary-photo"
-                  />
-                </button>
-
-                <span
-                  v-if="photo.pending"
-                  class="absolute inset-x-0 bottom-0 bg-black/55 px-1 py-0.5 text-center text-[10px] text-white"
-                  data-test="diary-photo-pending"
-                >
-                  ждёт отправки
-                </span>
-
-                <button
-                  type="button"
-                  class="absolute right-1 top-1 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/55 text-xs leading-none text-white transition-colors hover:bg-black/75"
-                  aria-label="Убрать фото"
-                  data-test="diary-photo-remove"
-                  @click="removePhoto(entry, photo)"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            <!--
-              «Добавить фото»: input multiple, accept="image/*". На телефоне
-              браузер сам предложит камеру или галерею — отдельной кнопки
-              камеры не заводим.
-            -->
-            <label
-              v-if="canAddPhotos(entry)"
-              class="mt-2 inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted underline transition-colors hover:text-primary"
-              :class="{ 'pointer-events-none opacity-50': isPhotoBusy }"
-            >
-              <input
-                type="file"
-                multiple
-                accept="image/*"
-                class="hidden"
-                data-test="diary-photo-input"
-                @change="onPhotosPicked(entry, $event)"
-              />
-              {{ displayPhotos(entry).length === 0 ? 'Добавить фото' : 'Ещё фото' }}
-            </label>
           </div>
 
           <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
@@ -1306,9 +1187,11 @@ watch(
         </button>
 
         <!--
-          «Изображение» (06.12.2026): иконка, а не текст — рядом с «Время»,
-          «Дата», «День». До 10 фото, multiple: на телефоне браузер сам
-          предложит камеру или галерею.
+          «Изображение» (07.12.2026): иконка, а не текст — рядом с «Время»,
+          «Дата», «День». Фото встаёт в текст на место курсора блоком
+          на всю ширину, как иллюстрация в книге. До 10 фото на участника
+          похода; multiple: на телефоне браузер сам предложит камеру
+          или галерею.
         -->
         <button
           type="button"
@@ -1334,44 +1217,6 @@ watch(
         />
       </div>
 
-      <!--
-        Выбранные, но ещё не отправленные фото новой записи. Уйдут вместе
-        с ней после sync; отправить их раньше нельзя — записи на сервере
-        ещё нет.
-      -->
-      <div
-        v-if="draftPhotos.length > 0"
-        class="flex flex-wrap items-center gap-2"
-        data-test="diary-draft-photos"
-      >
-        <div
-          v-for="photo in draftPhotos"
-          :key="photo.photoId"
-          class="relative h-14 w-14 overflow-hidden rounded-lg border border-border bg-field"
-        >
-          <img
-            :src="photo.url"
-            alt="Фото к записи"
-            class="h-full w-full object-cover"
-            data-test="diary-draft-photo"
-          />
-
-          <button
-            type="button"
-            class="absolute right-0.5 top-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/55 text-xs leading-none text-white transition-colors hover:bg-black/75"
-            aria-label="Убрать фото"
-            data-test="diary-draft-photo-remove"
-            @click="removeDraftPhoto(photo)"
-          >
-            ×
-          </button>
-        </div>
-
-        <span class="text-[11px] text-muted">
-          {{ draftPhotos.length }} из 10 — уйдут с записью.
-        </span>
-      </div>
-
       <MarkdownEditor
         ref="editor"
         v-model="draft"
@@ -1379,6 +1224,7 @@ watch(
         :emoji="true"
         :participants="mentionOptions"
         :mentions="mentionNames"
+        :photo-previews="photoPreviews"
         min-height="6rem"
         placeholder="Что запомнилось? Время, дата, день похода и участник вставляются кнопками."
       />

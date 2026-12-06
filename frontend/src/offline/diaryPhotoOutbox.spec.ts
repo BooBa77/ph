@@ -91,12 +91,10 @@ describe('очередь фото дневника', () => {
 
   it('удаление снимает ещё не отправленное фото с очереди', async () => {
     await queueDiaryPhoto(TRIP, ENTRY, blob(), 'photo-1')
-    await queueDiaryPhotoDelete(TRIP, ENTRY, 'photo-1')
+    await queueDiaryPhotoDelete(TRIP, 'photo-1')
 
     expect(await readDiaryPhotoQueue(TRIP)).toEqual([])
-    expect(await readDiaryPhotoDeletes(TRIP)).toEqual([
-      { entryId: ENTRY, photoId: 'photo-1' },
-    ])
+    expect(await readDiaryPhotoDeletes(TRIP)).toEqual([{ photoId: 'photo-1' }])
     // Ключ отправки и ключ удалений ведут себя по-разному.
     expect(mocks.state.has(diaryPhotoKey('photo-1'))).toBe(false)
     expect(mocks.state.has(diaryPhotoDeletesKey(TRIP))).toBe(true)
@@ -105,13 +103,13 @@ describe('очередь фото дневника', () => {
   it('отправляет сначала фото, потом удаления, и чистит очередь', async () => {
     await queueDiaryPhoto(TRIP, ENTRY, blob(), 'photo-1')
     await queueDiaryPhoto(TRIP, ENTRY, blob(), 'photo-2')
-    await queueDiaryPhotoDelete(TRIP, ENTRY, 'photo-3')
+    await queueDiaryPhotoDelete(TRIP, 'photo-3')
 
     const result = await pushDiaryPhotoOutbox(TRIP)
 
     expect(result).toEqual({ uploaded: 2, deleted: 1, pending: 0 })
     expect(mocks.uploadDiaryPhoto).toHaveBeenCalledTimes(2)
-    expect(mocks.deleteDiaryPhoto).toHaveBeenCalledWith(TRIP, ENTRY, 'photo-3')
+    expect(mocks.deleteDiaryPhoto).toHaveBeenCalledWith(TRIP, 'photo-3')
     expect(await readDiaryPhotoQueue(TRIP)).toEqual([])
     expect(await readDiaryPhotoDeletes(TRIP)).toEqual([])
   })
@@ -129,17 +127,19 @@ describe('очередь фото дневника', () => {
     expect(await readDiaryPhotoQueue(TRIP)).toHaveLength(1)
   })
 
-  it('удаление записи убирает её фото и отложенные удаления', async () => {
+  it('удаление записи убирает её фото', async () => {
     await queueDiaryPhoto(TRIP, ENTRY, blob(), 'photo-1')
     await queueDiaryPhoto(TRIP, 'other-entry', blob(), 'photo-2')
-    await queueDiaryPhotoDelete(TRIP, ENTRY, 'photo-3')
+    await queueDiaryPhotoDelete(TRIP, 'photo-3')
 
     await removeEntryPhotoQueue(TRIP, ENTRY)
 
     expect((await readDiaryPhotoQueue(TRIP)).map((item) => item.photoId)).toEqual([
       'photo-2',
     ])
-    expect(await readDiaryPhotoDeletes(TRIP)).toEqual([])
+    // Отложенные удаления не трогаем: они адресуются фото, а не записи,
+    // и повтор безопасен.
+    expect(await readDiaryPhotoDeletes(TRIP)).toEqual([{ photoId: 'photo-3' }])
   })
 
   it('отправляет очереди всех походов', async () => {

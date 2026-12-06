@@ -39,10 +39,15 @@ export interface PendingDiaryPhoto {
   createdAt: string
 }
 
-/** Удаление фото, которое нужно повторить на сервере. */
+/**
+ * Удаление фото, которое нужно повторить на сервере.
+ *
+ * `entryId` здесь больше нет (07.12.2026): фото — часть текста записи,
+ * и привязка снимается при сохранении текста. Удаление адресуется парой
+ * «поход + фото», а повтор безопасен — сервер отвечает 204.
+ */
 export interface PendingPhotoDelete {
   photoId: string
-  entryId: string
 }
 
 /** Ключ очереди фото. */
@@ -134,7 +139,6 @@ export async function readDiaryPhotoDeletes(
 /** Поставить удаление в очередь; уже стоящее заменить нельзя — оно одно. */
 export async function queueDiaryPhotoDelete(
   tripId: string,
-  entryId: string,
   photoId: string,
 ): Promise<PendingPhotoDelete[]> {
   // Если фото ещё не уехало, достаточно снять его с отправки. Удаление
@@ -144,7 +148,7 @@ export async function queueDiaryPhotoDelete(
 
   const current = await readDiaryPhotoDeletes(tripId)
   const next = current.filter((item) => item.photoId !== photoId)
-  next.push({ entryId, photoId })
+  next.push({ photoId })
   await writeOfflineState(diaryPhotoDeletesKey(tripId), next)
 
   return next
@@ -170,8 +174,9 @@ export async function removeQueuedDiaryPhotoDelete(
  * Убрать всё, что относится к удалённой записи.
  *
  * Человек удалил запись — её фото и отложенные удаления больше не нужны:
- * сервер снимет строки вместе с записью, а blob на устройстве только
- * занимает место.
+ * сервер снимет строки фото вместе с записью, а blob на устройстве только
+ * занимает место. Удаления не трогаем: они адресуются фото и повтор
+ * безвреден (204), зато чужих удалений не потеряем.
  */
 export async function removeEntryPhotoQueue(
   tripId: string,
@@ -191,16 +196,6 @@ export async function removeEntryPhotoQueue(
 
     await deleteOfflineState(record.key)
   }
-
-  const deletes = await readDiaryPhotoDeletes(tripId)
-  const next = deletes.filter((item) => item.entryId !== entryId)
-
-  if (next.length === 0) {
-    await deleteOfflineState(diaryPhotoDeletesKey(tripId))
-    return
-  }
-
-  await writeOfflineState(diaryPhotoDeletesKey(tripId), next)
 }
 
 /**
@@ -231,7 +226,7 @@ export async function pushDiaryPhotoOutbox(tripId: string): Promise<{
 
   let deleted = 0
   for (const item of deletes) {
-    await deleteDiaryPhoto(tripId, item.entryId, item.photoId)
+    await deleteDiaryPhoto(tripId, item.photoId)
     await removeQueuedDiaryPhotoDelete(tripId, item.photoId)
     deleted += 1
   }
@@ -295,5 +290,5 @@ function isPendingDelete(value: unknown): value is PendingPhotoDelete {
   if (typeof value !== 'object' || value === null) return false
 
   const item = value as Partial<PendingPhotoDelete>
-  return typeof item.photoId === 'string' && typeof item.entryId === 'string'
+  return typeof item.photoId === 'string'
 }

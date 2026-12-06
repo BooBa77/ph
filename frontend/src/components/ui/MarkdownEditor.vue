@@ -17,12 +17,15 @@ import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import {
   escapeHtml,
+  diaryPhotoId,
   htmlToMarkdown,
   inlineMarkdownToHtml,
   markdownToHtml,
   objectToken,
+  photoBlockHtml,
   userToken,
   type MentionNames,
+  type PhotoPreviews,
 } from '@/utils/markdown'
 import type { GeoObject } from '@/types/trips'
 
@@ -104,6 +107,15 @@ const props = withDefaults(
      * перевод строки, иначе нельзя было бы набрать многострочный текст.
      */
     submitOnEnter?: boolean
+    /**
+     * Превью фото: id → что рисовать вместо серверного файла (07.12.2026).
+     *
+     * В редакторе фото вставляется сразу, до публикации, и до загрузки
+     * показывает локальный blob — вид блока при этом тот же, что при
+     * чтении. Карта нужна и для правки записи, у которой фото ещё ждёт
+     * отправки.
+     */
+    photoPreviews?: PhotoPreviews
   }>(),
   {
     placeholder: 'Текст',
@@ -114,6 +126,7 @@ const props = withDefaults(
     emoji: false,
     mentions: () => ({}),
     submitOnEnter: false,
+    photoPreviews: () => ({}),
   },
 )
 
@@ -195,7 +208,11 @@ const MONTHS_GENITIVE = [
 /** Показать текст в редактируемом виде. */
 function render() {
   if (!editor.value) return
-  const html = markdownToHtml(text.value ?? '', names.value)
+  const html = markdownToHtml(text.value ?? '', names.value, {}, {
+    previews: props.photoPreviews,
+    // В редакторе у фото есть кнопка «убрать»: в режиме чтения она лишняя.
+    editable: true,
+  })
   if (editor.value.innerHTML !== html) {
     editor.value.innerHTML = html
   }
@@ -226,6 +243,23 @@ watch(
   (next) => {
     names.value = { ...names.value, ...next }
     render()
+  },
+  { deep: true },
+)
+
+/**
+ * Новое превью фото — перерисовать блок.
+ *
+ * Только когда курсора в редакторе нет: перерисовка во время набора
+ * сбивает каретку, а превью меняется после загрузки фото — то есть
+ * ровно тогда, когда человек может печатать продолжение. Живой `src`
+ * у блока в этот момент уже правильный (blob), поэтому ждать перерисовки
+ * нечего.
+ */
+watch(
+  () => props.photoPreviews,
+  () => {
+    if (document.activeElement !== editor.value) render()
   },
   { deep: true },
 )
@@ -505,7 +539,161 @@ function insertText(value: string) {
   insertHtml(`${escapeHtml(value)} `, true)
 }
 
-defineExpose({ insertText })
+/** Блок, внутри которого стоит курсор: прямой ребёнок поля. */
+function blockOf(node: Node | undefined): HTMLElement | null {
+  if (!node) return null
+
+  let element: Element | null =
+    node.nodeType === Node.ELEMENT_NODE
+      ? (node as Element)
+      : node.parentElement
+
+  while (element && element !== editor.value) {
+    if (element.parentElement === editor.value) return element as HTMLElement
+    element = element.parentElement
+  }
+
+  return null
+}
+
+/** Пустая строка-разделитель: так же её рисует `markdownToHtml`. */
+function blankLine(): HTMLElement {
+  const line = document.createElement('div')
+  line.appendChild(document.createElement('br'))
+  return line
+}
+
+/** Готовый узел из HTML-строки. */
+function elementOf(html: string): HTMLElement | null {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  return (template.content.firstElementChild as HTMLElement | null) ?? null
+}
+
+/**
+ * Вставить фотографию блоком на место курсора (07.12.2026).
+ *
+ * Заказчик: фото — часть текста записи, «как иллюстрация в книге»:
+ * отдельный блок на всю ширину, текст до и после. Поэтому абзац под
+ * курсором разрывается на «до» и «после», а между ними встают пустые
+ * строки и блок фото — ровно те же узлы, которые потом соберёт
+ * `markdownToHtml` из сохранённого текста. Иначе первая же перерисовка
+ * сдвинула бы блок с места.
+ *
+ * `previewSrc` — локальный blob для превью до загрузки; `pending` —
+ * фото ещё ждёт отправки (офлайн), в блоке будет подпись.
+ */
+function insertImage(
+  url: string,
+  previewSrc?: string,
+  pending = false,
+): void {
+  const field = editor.value
+  if (!field) return
+
+  const photoId = diaryPhotoId(url)
+  const previews: PhotoPreviews =
+    previewSrc !== undefined && photoId !== null
+      ? { [photoId]: { src: previewSrc, pending } }
+      : {}
+
+  const photo = elementOf(
+    photoBlockHtml(url, '', { previews, editable: true }),
+  )
+  if (!photo) return
+
+  const range = restoreCaret()
+  const holder = blockOf(range?.startContainer)
+  // Список рвать не будем: вставка между `li` сделала бы из блока фото
+  // элемент списка. Такое в дневнике не встречается, а чинить разметку
+  // списка ради редкого случая — лишний риск.
+  const splittable = holder !== null && holder.tagName !== 'LI'
+
+  if (!range || !splittable || holder === null) {
+    field.appendChild(blankLine())
+    field.appendChild(photo)
+    field.appendChild(blankLine())
+    placeCaretAfter(photo)
+    sync()
+    return
+  }
+
+  // «После курсора» из текущего абзаца — отдельным блоком под фото.
+  const tail = document.createRange()
+  tail.setStart(range.startContainer, range.startOffset)
+  tail.setEnd(holder, holder.childNodes.length)
+  const rest = tail.extractContents()
+
+  let anchor: Element = holder
+  anchor = insertAfter(anchor, blankLine())
+  anchor = insertAfter(anchor, photo)
+  anchor = insertAfter(anchor, blankLine())
+
+  const hasTail =
+    (rest.textContent ?? '').trim() !== '' ||
+    rest.querySelector?.('img,[data-token]') !== null
+
+  if (hasTail) {
+    const after = document.createElement('div')
+    after.appendChild(rest)
+    anchor = insertAfter(anchor, after)
+  }
+
+  const caret = document.createRange()
+  caret.setStart(anchor, 0)
+  caret.collapse(true)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(caret)
+  savedRange = caret.cloneRange()
+
+  sync()
+}
+
+/** Поставить узел сразу после `anchor` и вернуть его же. */
+function insertAfter(anchor: Node, node: Node): Element {
+  anchor.parentNode?.insertBefore(node, anchor.nextSibling)
+  return node as Element
+}
+
+/**
+ * Вернуть курсор в конец блока — когда разорвать абзац нельзя.
+ *
+ * После блока фото курсор ставится в пустую строку за ним: человек
+ * продолжает запись ниже картинки, а не возвращается в её середину.
+ */
+function placeCaretAfter(block: Element): void {
+  const line = block.nextElementSibling
+  const target = line ?? block.parentElement
+
+  if (!target) return
+
+  const range = document.createRange()
+  range.setStart(target, 0)
+  range.collapse(true)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  savedRange = range.cloneRange()
+}
+
+/**
+ * Снять подпись «ждёт отправки» с блока фото — фото уехало.
+ *
+ * Текст при этом не меняется: в нём с самого начала записан итоговый
+ * адрес файла, поэтому после загрузки достаточно убрать подпись.
+ */
+function markPhotoUploaded(photoId: string): void {
+  const field = editor.value
+  if (!field) return
+
+  field.querySelectorAll<HTMLElement>('[data-photo-url]').forEach((block) => {
+    if (diaryPhotoId(block.dataset.photoUrl ?? '') !== photoId) return
+    block.querySelector('[data-photo-pending]')?.remove()
+  })
+}
+
+defineExpose({ insertText, insertImage, markPhotoUploaded })
 
 /** Дата словами: «12 мая 2027» — так её и пишут в дневнике. */
 function formatDate(iso: string): string {
@@ -543,10 +731,26 @@ function insertLink() {
  * (на macOS — Cmd), как в почте и текстовых редакторах.
  */
 function onEditorClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+
+  /**
+   * Крестик у блока фото (07.12.2026).
+   *
+   * Блок не редактируется по буквам (`contenteditable="false"`), поэтому
+   * убрать его выделением и Backspace в разных браузерах получается
+   * по-разному. Кнопка убирает ровно блок; текст до и после остаётся.
+   */
+  if (target?.closest('[data-photo-remove]')) {
+    event.preventDefault()
+    target.closest('[data-photo-url]')?.remove()
+    sync()
+    return
+  }
+
   if (!event.ctrlKey && !event.metaKey) return
 
-  const target = (event.target as HTMLElement | null)?.closest('a')
-  const href = target?.getAttribute('href')
+  const link = target?.closest('a')
+  const href = link?.getAttribute('href')
   if (!href) return
 
   event.preventDefault()

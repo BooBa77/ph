@@ -23,6 +23,8 @@ import TripDiaryView from '@/views/trips/TripDiary.vue'
 const mocks = vi.hoisted(() => ({
   getTripDiary: vi.fn(),
   syncTripDiary: vi.fn(),
+  uploadDiaryPhoto: vi.fn(),
+  deleteDiaryPhoto: vi.fn(),
   listParticipants: vi.fn(),
   push: vi.fn(),
   subscribe: vi.fn(),
@@ -33,6 +35,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/diary', () => ({
   getTripDiary: mocks.getTripDiary,
   syncTripDiary: mocks.syncTripDiary,
+  uploadDiaryPhoto: mocks.uploadDiaryPhoto,
+  deleteDiaryPhoto: mocks.deleteDiaryPhoto,
 }))
 
 vi.mock('@/api/trips', () => ({
@@ -518,11 +522,40 @@ describe('вкладка «Дневник»', () => {
   })
 
   /**
-   * Фото записи (06.12.2026). Серверное фото приходит вместе с записью,
-   * офлайн-фото лежит blob'ом в IndexedDB и показывается по ObjectURL
-   * с подписью «ждёт отправки».
+   * Фото — часть текста записи (07.12.2026).
+   *
+   * Заказчик после выкатки: сетка под записью и полоса под редактором —
+   * дефект, фото должны стоять в тексте, «как иллюстрация в книге».
+   * Проверяем, что картинка приходит из `body`, а отдельных мест под фото
+   * на экране больше нет.
    */
-  it('показывает фото записи и «ждёт отправки» у офлайн-фото', async () => {
+  it('фото стоит в тексте записи, а сетки и полосы под редактором нет', async () => {
+    const photoId = '4c1f3a84-2222-4222-8222-222222222222'
+    const url = `/api/uploads/photos/diary/679/${entry().id}/${photoId}.webp`
+    mocks.getTripDiary.mockResolvedValue({
+      entries: [entry({ body: `Дошли до озера.\n\n![](${url})\n\nСели у воды.` })],
+    })
+
+    const wrapper = await mountDiary()
+
+    const body = wrapper.get('[data-test="diary-entry-body"]')
+    const image = body.get('img')
+
+    expect(image.attributes('src')).toBe(url)
+    expect(image.attributes('loading')).toBe('lazy')
+    // Блок на всю ширину, с тем же скруглением, что при чтении.
+    const block = body.get('[data-photo-url]')
+    expect(block.classes()).toContain('w-full')
+    expect(block.classes()).toContain('rounded-xl')
+    expect(body.text()).toContain('Дошли до озера.')
+    expect(body.text()).toContain('Сели у воды.')
+
+    // Того, на что жаловался заказчик, на экране нет.
+    expect(wrapper.find('[data-test="diary-photo-grid"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="diary-draft-photos"]').exists()).toBe(false)
+  })
+
+  it('офлайн-фото: превью из IndexedDB и «ждёт отправки»', async () => {
     Object.defineProperty(URL, 'createObjectURL', {
       value: vi.fn(() => 'blob:pending'),
       configurable: true,
@@ -532,16 +565,15 @@ describe('вкладка «Дневник»', () => {
       configurable: true,
     })
 
-    const photoEntry = entry({
-      photos: [{ id: 'photo-1', url: '/api/uploads/p1.webp', position: 0 }],
-    })
+    const photoId = '4c1f3a84-3333-4333-8333-333333333333'
+    const url = `/api/uploads/photos/diary/679/${entry().id}/${photoId}.webp`
+    const photoEntry = entry({ body: `Дошли до озера.\n\n![](${url})` })
     mocks.getTripDiary.mockResolvedValue({ entries: [photoEntry] })
 
-    const pendingId = '4c1f3a84-3333-4333-8333-333333333333'
-    mocks.state.set(`state:diaryPhoto:${pendingId}`, {
-      key: `diaryPhoto:${pendingId}`,
+    mocks.state.set(`state:diaryPhoto:${photoId}`, {
+      key: `diaryPhoto:${photoId}`,
       value: {
-        photoId: pendingId,
+        photoId,
         tripId: '679',
         entryId: photoEntry.id,
         blob: new Blob(['x'], { type: 'image/jpeg' }),
@@ -551,35 +583,37 @@ describe('вкладка «Дневник»', () => {
 
     const wrapper = await mountDiary()
 
-    expect(wrapper.findAll('[data-test="diary-photo"]')).toHaveLength(2)
-    expect(wrapper.get('[data-test="diary-photo-pending"]').text()).toContain(
-      'ждёт отправки',
-    )
+    const body = wrapper.get('[data-test="diary-entry-body"]')
+    // Файла на сервере ещё нет — показываем blob с телефона.
+    expect(body.get('img').attributes('src')).toBe('blob:pending')
+    expect(body.get('[data-photo-pending]').text()).toContain('ждёт отправки')
   })
 
-  /**
-   * Лимит десять фото и «Изображение» в панели редактора (06.12.2026).
-   * Заказчик после живой проверки поднял лимит с девяти до десяти и попросил
-   * кнопку выбора фото рядом с «Время», «Дата», «День».
-   */
-  it('десять фото — предел: одиннадцатое не предлагается', async () => {
-    const ten = Array.from({ length: 10 }, (_, index) => ({
-      id: `photo-${index}`,
-      url: `/api/uploads/p${index}.webp`,
-      position: index,
-    }))
-    mocks.getTripDiary.mockResolvedValue({ entries: [entry({ photos: ten })] })
+  it('десять фото — предел на участника похода: одиннадцатое не уходит', async () => {
+    const photos = Array.from(
+      { length: 10 },
+      (_, index) =>
+        `![](/api/uploads/photos/diary/679/${entry().id}/4c1f3a84-4444-4444-8444-44444444444${index}.webp)`,
+    )
+    mocks.getTripDiary.mockResolvedValue({
+      entries: [entry({ body: photos.join('\n\n') })],
+    })
 
     const wrapper = await mountDiary()
+    const input = wrapper.get('[data-test="diary-compose-photo-input"]')
 
-    expect(wrapper.findAll('[data-test="diary-photo"]')).toHaveLength(10)
-    expect(wrapper.find('[data-test="diary-photo-input"]').exists()).toBe(false)
+    Object.defineProperty(input.element, 'files', {
+      value: [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
 
-    const nine = ten.slice(0, 9)
-    mocks.getTripDiary.mockResolvedValue({ entries: [entry({ photos: nine })] })
-    const withRoom = await mountDiary()
-
-    expect(withRoom.find('[data-test="diary-photo-input"]').exists()).toBe(true)
+    // Одиннадцатое фото отклонено на месте: на сервер оно не уходит.
+    expect(mocks.uploadDiaryPhoto).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="diary-photo-error"]').text()).toContain(
+      '10 фото',
+    )
   })
 
   it('«Изображение» — иконка в панели редактора', async () => {
@@ -592,23 +626,21 @@ describe('вкладка «Дневник»', () => {
     expect(button.find('svg').exists()).toBe(true)
   })
 
-  it('клик по фото открывает модалку, Escape закрывает', async () => {
+  it('клик по фото в тексте открывает модалку, Escape закрывает', async () => {
+    const photoId = '4c1f3a84-5555-4555-8555-555555555555'
+    const url = `/api/uploads/photos/diary/679/${entry().id}/${photoId}.webp`
     mocks.getTripDiary.mockResolvedValue({
-      entries: [
-        entry({
-          photos: [{ id: 'photo-1', url: '/api/uploads/p1.webp', position: 0 }],
-        }),
-      ],
+      entries: [entry({ body: `![](${url})` })],
     })
 
     const wrapper = await mountDiary()
 
-    await wrapper.get('[data-test="diary-photo-open"]').trigger('click')
+    await wrapper.get('[data-test="diary-entry-body"] img').trigger('click')
 
     const lightbox = wrapper.get('[data-test="photo-lightbox"]')
     expect(lightbox.attributes('role')).toBe('dialog')
     expect(wrapper.get('[data-test="photo-lightbox-image"]').attributes('src')).toBe(
-      '/api/uploads/p1.webp',
+      url,
     )
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
