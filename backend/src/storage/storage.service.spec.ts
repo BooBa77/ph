@@ -156,6 +156,7 @@ describe('StorageService', () => {
         tripId: TRIP_ID,
         entryId: USER_ID,
         fileName: `${PHOTO_ID}.webp`,
+        photoId: PHOTO_ID,
       });
     });
 

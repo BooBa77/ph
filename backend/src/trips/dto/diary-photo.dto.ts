@@ -3,12 +3,13 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { TripDiaryPhoto } from '../entities/trip-diary-photo.entity';
 
 /**
- * Фото записи дневника в ответе сервера (06.12.2026).
+ * Фото дневника в ответе сервера (06.12.2026, переработано 07.12.2026).
  *
- * Отдаём ровно то, что нужно экрану: `id` (по нему удаляют и сопоставляют
- * с офлайн-очередью), `url` (готовый `/api/uploads/photos/...`) и `position`
- * (порядок в сетке). Размеров и метаданных нет: файл всегда квадрат
- * 400×400 WebP, а EXIF сервер не сохраняет.
+ * Отдаём ровно то, что нужно экрану: `id` (по нему устройство понимает,
+ * какое фото ответило на повтор) и `url` — готовый адрес файла, который
+ * клиент вставляет в текст записи как `![alt](url)`. Порядка здесь нет:
+ * порядок задаёт текст, а не сервер. Размеров и метаданных тоже нет:
+ * файл всегда квадрат 400×400 WebP, EXIF сервер не сохраняет.
  */
 export class DiaryPhotoDto {
   @ApiProperty({ description: 'UUID фото, выданный устройством' })
@@ -20,16 +21,10 @@ export class DiaryPhotoDto {
   })
   url: string;
 
-  @ApiProperty({ description: 'Слот 0…8, порядок в сетке', example: 0 })
-  position: number;
-
-  static from(
-    photo: Pick<TripDiaryPhoto, 'id' | 'url' | 'position'>,
-  ): DiaryPhotoDto {
+  static from(photo: Pick<TripDiaryPhoto, 'id' | 'url'>): DiaryPhotoDto {
     return {
       id: photo.id,
       url: photo.url,
-      position: Number(photo.position),
     };
   }
 }

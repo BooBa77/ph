@@ -147,11 +147,12 @@ export class TripDiaryService {
         await this.upsert(manager, trip.id, userId, entry);
 
         /**
-         * Мягкое удаление записи убирает и её фото (06.12.2026).
+         * Фото записи — по её тексту (07.12.2026).
          *
-         * Важно проверить владельца **в базе**: `upsert` не применился бы
-         * к чужой записи с тем же UUID, а без проверки мы удалили бы фото
-         * чужого дневника по id из тела запроса.
+         * Заказчик: фото — часть текста, а не сетка. Поэтому состав фото
+         * записи определяет `body`: что в тексте осталось — привязано
+         * к записи, что убрали — удалено вместе с файлом (файлы после
+         * коммита). Для мягко удалённой записи фото снимаются целиком.
          */
         if (entry.deletedAt !== null) {
           const owned = (await manager.query(
@@ -170,6 +171,16 @@ export class TripDiaryService {
               )),
             );
           }
+        } else {
+          removedPhotoUrls.push(
+            ...(await this.photos.attachDiaryPhotos(
+              manager,
+              userId,
+              trip.id,
+              entry.id,
+              this.photos.photoIdsInBody(entry.body),
+            )),
+          );
         }
 
         if (completedAt === null || previous === undefined) continue;
@@ -340,29 +351,9 @@ export class TripDiaryService {
       order: { createdAt: 'ASC', id: 'ASC' },
     });
 
-    /**
-     * Фото — одним запросом на весь дневник (06.12.2026). По одному
-     * запросу на запись было бы N+1 на каждое открытие вкладки.
-     * `ANY($1::uuid[])` — не украшение: TypeORM передаёт массив параметром,
-     * и без приведения драйвер не знает тип.
-     */
-    const photos =
-      entries.length === 0
-        ? []
-        : ((await manager.query(
-            `SELECT id, entry_id AS "entryId", url, position
-               FROM trip_diary_photos
-              WHERE entry_id = ANY($1::uuid[])
-              ORDER BY position ASC, created_at ASC`,
-            [entries.map((entry) => entry.id)],
-          )) as Array<{
-            id: string;
-            entryId: string;
-            url: string;
-            position: number;
-          }>);
-
-    return TripDiaryDto.from(entries, photos);
+    // Фото отдельных полем больше не отдаются (07.12.2026): они внутри
+    // `body`, и второй источник правды только спорил бы с текстом.
+    return TripDiaryDto.from(entries);
   }
 
   /** Дневник доступен только участникам похода; `declined` — уже не участник. */

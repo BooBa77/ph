@@ -285,11 +285,15 @@ export class StorageService {
   /**
    * Разобрать URL фото дневника:
    * `<prefix>/diary/<tripId>/<entryId>/<photoId>.webp`.
+   *
+   * `photoId` отдаём рядом с именем файла: по нему сервер узнаёт строку
+   * `trip_diary_photos`, когда разбирает текст записи при сохранении.
    */
   parseDiaryPhotoUrl(url: string): {
     tripId: string;
     entryId: string;
     fileName: string;
+    photoId: string;
   } | null {
     const prefix = `${PHOTO_URL_PREFIX}/diary/`;
     if (!url.startsWith(prefix)) return null;
@@ -306,7 +310,12 @@ export class StorageService {
       return null;
     }
 
-    return { tripId, entryId, fileName };
+    return {
+      tripId,
+      entryId,
+      fileName,
+      photoId: fileName.replace(/\.webp$/, ''),
+    };
   }
 
   /** Принадлежит ли URL хранилищу фотографий (любого домена). */

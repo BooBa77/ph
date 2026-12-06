@@ -11,25 +11,32 @@ import {
 
 import { TripDiaryEntry } from './trip-diary-entry.entity';
 import { Trip } from './trip.entity';
+import { User } from '../../users/entities/user.entity';
 import { MAX_DIARY_PHOTOS } from '../trip-photos.types';
 
 /**
- * Фото записи личного дневника (06.12.2026).
+ * Фото записи личного дневника (06.12.2026, переработано 07.12.2026).
  *
- * Заказчик: «Дневник: несколько фото у записи, до 10. Фото можно добавить
- * и убрать при правке записи; права — только автор записи».
+ * Заказчик после выкатки: «фото — часть текста записи, а не отдельная
+ * сетка». Поэтому строка больше не описывает сетку под записью: она
+ * помнит, что фото автора существует, и к какой записи оно привязано.
+ * Порядок задаёт текст (`![alt](url)` на своём месте), а `position`
+ * остался служебным слотом 0…9 — по нему ничего не сортируется, но CHECK
+ * схемы (миграция 124) его требует.
  *
  * - **`id` — UUID с устройства**, как у самой записи. Дневник пишется
  *   без связи, и фото из офлайн-очереди отправляется повторно так же
  *   безопасно, как текст: повторный `PUT` с тем же id ничего не дублирует.
- * - **`position` — слот 0…9**, а не порядок вставки. Позиция выдаётся
- *   один раз и при удалении соседей не сдвигается: иначе отправка фото
- *   из офлайна переставляла бы уже показанные.
+ * - **`entryId = NULL` — фото загружено, но записи ещё нет.** Так фото
+ *   вставляется в новую запись до нажатия «Записать»: файл уже на диске,
+ *   привязка — при сохранении текста.
+ * - **`userId` — автор фото.** Лимит считается «10 на участника похода
+ *   по всем его записям», поэтому автор нужен ещё до привязки.
  * - **Файл лежит на диске, в базе только URL.** Полноразмерные фото
  *   не храним: клиент и сервер приводят картинку к квадрату 400×400 WebP.
  *
- * Имена ограничений совпадают с миграцией `TripPhotos`: `schema:log`
- * не должен видеть расхождений.
+ * Имена ограничений совпадают с миграциями `TripPhotos` и
+ * `TripDiaryPhotosInline`: `schema:log` не должен видеть расхождений.
  */
 @Entity('trip_diary_photos')
 @Index('IDX_trip_diary_photos_entry_position', ['entryId', 'position'])
@@ -51,21 +58,33 @@ export class TripDiaryPhoto {
   })
   trip: Trip;
 
-  @Column({ name: 'entry_id', type: 'uuid' })
-  entryId: string;
+  /** `NULL` — фото загружено, но к записи ещё не привязано. */
+  @Column({ name: 'entry_id', type: 'uuid', nullable: true })
+  entryId: string | null;
 
-  @ManyToOne(() => TripDiaryEntry, { onDelete: 'CASCADE' })
+  @ManyToOne(() => TripDiaryEntry, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({
     name: 'entry_id',
     foreignKeyConstraintName: 'FK_trip_diary_photos_entry',
   })
-  entry: TripDiaryEntry;
+  entry: TripDiaryEntry | null;
+
+  /** Автор фото: по нему считается лимит «10 на участника похода». */
+  @Column({ name: 'user_id', type: 'uuid' })
+  userId: string;
+
+  @ManyToOne(() => User, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'user_id',
+    foreignKeyConstraintName: 'FK_trip_diary_photos_user',
+  })
+  user: User;
 
   /** Публичный URL файла в томе `ph_uploads`. */
   @Column({ type: 'text' })
   url: string;
 
-  /** Слот 0…9. При удалении соседей не пересчитывается. */
+  /** Служебный слот 0…9: порядок задаёт текст записи. */
   @Column({ type: 'smallint' })
   position: number;
 

@@ -3,7 +3,6 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
-  NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import sharp from 'sharp';
@@ -60,6 +59,10 @@ const ALLOWED_TITLES = ALLOWED_IMAGE_MIME_TYPES.map(
  * 3. **Фото дневника — только автор записи**, даже организатор чужого
  *    дневника не видит и не меняет. Фото приходит с клиентским UUID,
  *    поэтому повторная отправка из офлайн-очереди идемпотентна.
+ * 4. **Фото дневника — часть текста записи** (07.12.2026): загружается
+ *    оно до сохранения записи (устройство знает её id заранее), а
+ *    привязывается при сохранении текста. Состав фото определяет текст:
+ *    убрали картинку — убрали строку и файл.
  *
  * Порядок операций на диске и в базе — как у аватарок: сначала новый файл,
  * потом строка в базе, потом удаление старого. Худший исход — мусорный файл,
@@ -148,17 +151,28 @@ export class TripPhotosService {
   }
 
   /**
-   * Добавить фото записи дневника.
+   * Добавить фото дневника (06.12.2026, переработано 07.12.2026).
    *
-   * Идемпотентность: если фото с таким `photoId` уже есть у этой записи,
-   * возвращаем его как есть. Файл при этом не перезаписывается, позиция
-   * не меняется — повтор отправки из офлайн-очереди не двигает сетку.
+   * Заказчик: фото — **часть текста записи**, поэтому вставляется в текст
+   * новой записи ещё до нажатия «Записать». Записи на сервере в этот
+   * момент может не быть, и требовать её нельзя: человек выберет фото
+   * первым и получит 404. Поэтому строка создаётся **без `entryId`**
+   * (`NULL`) и привязывается при сохранении текста — там сервер видит
+   * `![alt](/api/uploads/photos/diary/<tripId>/<entryId>/<photoId>.webp)`
+   * и выставляет `entry_id`.
    *
-   * Позиция — первый свободный слот 0…9. Запись блокируется
-   * (`SELECT … FOR UPDATE`), поэтому два одновременных PUT в одну запись
-   * не займут один слот. Одиннадцатое фото — `400` с понятным текстом:
-   * лимит проверяется здесь, а не только CHECK-ом схемы, чтобы клиент
-   * получил объяснение, а не ошибку базы.
+   * `entryId` из запроса нужен только для адреса файла: устройство выдаёт
+   * id записи заранее, поэтому URL известен до сохранения и не меняется.
+   * Если запись уже существует, проверяем авторство — чужую запись
+   * трогать нельзя даже именем файла.
+   *
+   * Идемпотентность: фото с таким `photoId` уже есть — возвращаем его как
+   * есть, файл не перечитываем. Повтор отправки из офлайн-очереди ничего
+   * не дублирует.
+   *
+   * Лимит (решение заказчика): **10 фото на участника похода по всем его
+   * записям**, а не на запись. Считаем строки автора в походе вместе
+   * с ещё не привязанными: иначе одиннадцатое можно загрузить в черновик.
    */
   async uploadDiaryPhoto(
     userId: string,
@@ -168,25 +182,39 @@ export class TripPhotosService {
     file: Express.Multer.File | undefined,
   ): Promise<DiaryPhotoDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    const entry = await this.dataSource.manager.findOne(TripDiaryEntry, {
-      where: { id: entryId, tripId: trip.id },
-    });
 
-    if (!entry || entry.deletedAt !== null) {
-      throw new NotFoundException('Запись дневника не найдена');
-    }
-
-    if (entry.userId !== userId) {
-      throw new ForbiddenException(
-        'Фото может добавлять только автор записи дневника',
-      );
-    }
+    await this.assertParticipant(trip.id, userId);
 
     // Быстрый путь для повтора: файл не читаем и sharp не зовём.
     const existing = await this.dataSource.manager.findOne(TripDiaryPhoto, {
-      where: { id: photoId, entryId, tripId: trip.id },
+      where: { id: photoId, tripId: trip.id },
     });
-    if (existing) return DiaryPhotoDto.from(existing);
+    if (existing) {
+      if (existing.userId !== userId) {
+        throw new ForbiddenException('Это фото добавил другой участник');
+      }
+
+      return DiaryPhotoDto.from(existing);
+    }
+
+    const entry = await this.dataSource.manager.findOne(TripDiaryEntry, {
+      where: { id: entryId, tripId: trip.id },
+    });
+    if (entry && entry.userId !== userId) {
+      throw new ForbiddenException(
+        'Фото можно добавлять только в свою запись дневника',
+      );
+    }
+
+    const used = await this.countDiaryPhotos(trip.id, userId);
+    if (used >= MAX_DIARY_PHOTOS) {
+      throw new BadRequestException(
+        `У вас уже ${MAX_DIARY_PHOTOS} фото в этом походе — больше добавить нельзя`,
+      );
+    }
+
+    // Заодно убираем брошенные черновики: они занимают место и лимит.
+    await this.sweepAbandonedDiaryPhotos(trip.id, userId);
 
     const processed = await this.processFile(file);
     const saved = await this.storage.saveDiaryPhoto(
@@ -196,115 +224,188 @@ export class TripPhotosService {
       processed,
     );
 
-    let photo: TripDiaryPhoto;
     try {
-      const result = await this.dataSource.transaction(async (manager) => {
-        // Сериализуем добавление фото в одну запись: иначе два запроса
-        // увидят один и тот же «первый свободный» слот.
-        await manager.query(
-          `SELECT id FROM trip_diary_entries WHERE id = $1 FOR UPDATE`,
-          [entryId],
+      const inserted = returningRows<{ id: string; url: string }>(
+        await this.dataSource.query(
+          `INSERT INTO trip_diary_photos
+             (id, trip_id, entry_id, user_id, url, position)
+           VALUES ($1, $2, NULL, $3, $4, 0)
+           ON CONFLICT (id) DO NOTHING
+           RETURNING id, url`,
+          [photoId, trip.id, userId, saved.url],
+        ),
+      );
+
+      if (inserted[0]) {
+        // Запись могла уже существовать: фото вставили при правке, а текст
+        // сохранился раньше загрузки (офлайн-очередь делает и так). Тогда
+        // привязываем сразу — иначе строка осталась бы непривязанной,
+        // а при удалении записи файл остался бы сиротой.
+        await this.attachPendingPhoto(
+          trip.id,
+          userId,
+          entryId,
+          photoId,
+          inserted[0].url,
         );
 
-        const raced = await manager.findOne(TripDiaryPhoto, {
-          where: { id: photoId },
+        return DiaryPhotoDto.from({
+          id: inserted[0].id,
+          url: inserted[0].url,
         });
-        if (raced) return { photo: raced, created: false };
-
-        const used = new Set(
-          (
-            (await manager.query(
-              `SELECT position FROM trip_diary_photos WHERE entry_id = $1`,
-              [entryId],
-            )) as Array<{ position: number | string }>
-          ).map((row) => Number(row.position)),
-        );
-
-        if (used.size >= MAX_DIARY_PHOTOS) {
-          throw new BadRequestException(
-            `У записи уже ${MAX_DIARY_PHOTOS} фото — больше добавить нельзя`,
-          );
-        }
-
-        let position = 0;
-        while (used.has(position)) position += 1;
-
-        const inserted = returningRows<{
-          id: string;
-          url: string;
-          position: number | string;
-        }>(
-          await manager.query(
-            `INSERT INTO trip_diary_photos
-               (id, trip_id, entry_id, url, position)
-             VALUES ($1, $2, $3, $4, $5)
-             RETURNING id, url, position`,
-            [photoId, trip.id, entryId, saved.url, position],
-          ),
-        );
-
-        const row = inserted[0];
-        if (!row) throw new BadRequestException('Не удалось сохранить фото');
-
-        return {
-          photo: {
-            id: row.id,
-            url: row.url,
-            position: Number(row.position),
-          } as TripDiaryPhoto,
-          created: true,
-        };
-      });
-
-      if (!result.created && result.photo.url !== saved.url) {
-        // Гонка: пока мы обрабатывали файл, фото с тем же id успело
-        // появиться. Свой файл не нужен.
-        await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
       }
-
-      photo = result.photo;
     } catch (e) {
       await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
       throw e;
     }
 
-    return DiaryPhotoDto.from(photo);
+    // Гонка: пока мы обрабатывали файл, фото с тем же id успело появиться.
+    // Свой файл не нужен — сервер уже отдал адрес прежнего.
+    await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+
+    const raced = await this.dataSource.manager.findOne(TripDiaryPhoto, {
+      where: { id: photoId, tripId: trip.id },
+    });
+    if (!raced) throw new BadRequestException('Не удалось сохранить фото');
+
+    return DiaryPhotoDto.from(raced);
   }
 
   /**
-   * Убрать фото записи дневника.
+   * Привязать фото к записи по её тексту (07.12.2026).
+   *
+   * Вызывается из синхронизации дневника **внутри транзакции** вместе
+   * с записью текста. Правило простое: **текст и есть состав фото**.
+   *
+   * - фото, которое в тексте есть, привязывается к записи (слоты 0…9
+   *   выдаются заново по порядку блоков, порядок в тексте главный);
+   * - фото этой записи, которого в тексте нет, удаляется — человек убрал
+   *   картинку и сохранил, значит её больше нет. Файлы возвращаются
+   *   наружу: удалять их можно только после коммита.
+   *
+   * Фото другого автора не трогаем даже при совпадении id: чужой дневник
+   * не наш. Фото другого своей записи тоже не переносим: вставленная
+   * в текст ссылка покажет картинку, но строку не отберёт.
+   */
+  async attachDiaryPhotos(
+    manager: EntityManager,
+    userId: string,
+    tripId: string,
+    entryId: string,
+    photoIds: readonly string[],
+  ): Promise<string[]> {
+    const rows = (await manager.query(
+      `SELECT id, entry_id AS "entryId", url
+         FROM trip_diary_photos
+        WHERE trip_id = $1 AND user_id = $2`,
+      [tripId, userId],
+    )) as Array<{ id: string; entryId: string | null; url: string }>;
+
+    const belongs = new Set(
+      rows
+        .filter(
+          (row) =>
+            row.entryId === entryId ||
+            (row.entryId === null &&
+              this.photoEntryOf(row.url) === entryId),
+        )
+        .map((row) => row.id),
+    );
+
+    const keep = [...new Set(photoIds)].filter((id) => belongs.has(id));
+    const removed: string[] = [];
+
+    for (const row of rows) {
+      if (!belongs.has(row.id) || keep.includes(row.id)) continue;
+
+      removed.push(row.url);
+      await manager.query(`DELETE FROM trip_diary_photos WHERE id = $1`, [
+        row.id,
+      ]);
+    }
+
+    for (const [slot, id] of keep.entries()) {
+      await manager.query(
+        `UPDATE trip_diary_photos
+            SET entry_id = $1, position = $2
+          WHERE id = $3 AND trip_id = $4 AND user_id = $5`,
+        [entryId, slot, id, tripId, userId],
+      );
+    }
+
+    return removed;
+  }
+
+  /**
+   * Убрать брошенные фото, которые так и не попали в текст.
+   *
+   * Непривязанное фото старше суток — это забытый черновик: человек
+   * вставил фото, закрыл вкладку и запись не сохранил. Свежие не трогаем:
+   * запись может ещё лежать в офлайн-очереди, и привязка придёт позже.
+   *
+   * Сутки, а не час: черновик с фото человек может держать открытым долго.
+   * Файлы удаляются здесь же — строки уже нет, ссылаться на них нечему.
+   */
+  private async sweepAbandonedDiaryPhotos(
+    tripId: string,
+    userId: string,
+  ): Promise<void> {
+    const rows = returningRows<{ url: string }>(
+      await this.dataSource.query(
+        `DELETE FROM trip_diary_photos
+          WHERE trip_id = $1 AND user_id = $2 AND entry_id IS NULL
+            AND created_at < now() - interval '24 hours'
+        RETURNING url`,
+        [tripId, userId],
+      ),
+    );
+
+    await this.removePhotoFiles(rows.map((row) => row.url));
+  }
+
+  /**
+   * Id фото, на которые ссылается текст записи.
+   *
+   * Только свои файлы: `![alt](url)` с чужим адресом — это картинка
+   * с другого сайта или из другого похода, и привязывать к записи нечего.
+   * Порядок ссылок в тексте — это и есть порядок фото.
+   */
+  photoIdsInBody(body: string): string[] {
+    const ids: string[] = [];
+
+    for (const match of body.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+      const parsed = this.storage.parseDiaryPhotoUrl(match[1] as string);
+      if (parsed) ids.push(parsed.photoId);
+    }
+
+    return ids;
+  }
+
+  /**
+   * Убрать одно фото автора.
+   *
+   * Обычно фото уходят из базы при сохранении текста (убрали картинку —
+   * убралась строка). Ручка нужна на случай, когда картинку вырезали
+   * из черновика, не сохраняя запись: строка не привязана ни к одной
+   * записи, и уборщик доберётся до неё только через час.
    *
    * Повторное удаление — тоже 204: офлайн-очередь может прислать удаление
-   * фото, которое уже убрали с другого устройства, и вечный 404 заставил бы
-   * её повторяться бесконечно.
+   * фото, которое уже убрали с другого устройства, и вечный 404 заставил
+   * бы её повторяться бесконечно.
    */
   async removeDiaryPhoto(
     userId: string,
     tripId: number,
-    entryId: string,
     photoId: string,
   ): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    const entry = await this.dataSource.manager.findOne(TripDiaryEntry, {
-      where: { id: entryId, tripId: trip.id },
-    });
-
-    if (!entry) {
-      throw new NotFoundException('Запись дневника не найдена');
-    }
-
-    if (entry.userId !== userId) {
-      throw new ForbiddenException(
-        'Фото может убирать только автор записи дневника',
-      );
-    }
 
     const rows = returningRows<{ url: string }>(
       await this.dataSource.query(
         `DELETE FROM trip_diary_photos
-          WHERE id = $1 AND entry_id = $2 AND trip_id = $3
+          WHERE id = $1 AND trip_id = $2 AND user_id = $3
         RETURNING url`,
-        [photoId, entryId, trip.id],
+        [photoId, trip.id, userId],
       ),
     );
 
@@ -345,6 +446,90 @@ export class TripPhotosService {
   }
 
   // ─── private ───
+
+  /**
+   * Сколько фото у автора в этом походе по всем его записям.
+   *
+   * Считаем строки, а не картинки в тексте: строка появляется в момент
+   * загрузки, то есть одиннадцатое фото не проскочит даже в черновике.
+   */
+  private async countDiaryPhotos(
+    tripId: string,
+    userId: string,
+  ): Promise<number> {
+    const rows = (await this.dataSource.query(
+      `SELECT count(*)::text AS "count"
+         FROM trip_diary_photos
+        WHERE trip_id = $1 AND user_id = $2`,
+      [tripId, userId],
+    )) as Array<{ count: string }>;
+
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  /** Какой записи принадлежит файл по URL: id записи вшит в путь. */
+  private photoEntryOf(url: string): string | null {
+    return this.storage.parseDiaryPhotoUrl(url)?.entryId ?? null;
+  }
+
+  /**
+   * Привязать только что загруженное фото, если запись уже есть.
+   *
+   * Обычный путь — привязка при сохранении текста. Но офлайн-очередь может
+   * отправить запись раньше фото (или фото раньше записи), и тогда строка
+   * осталась бы с `entry_id = NULL`: картинка на месте, а удаление записи
+   * файл не убрало бы. Поэтому, если текст записи уже содержит этот адрес,
+   * привязываем сразу — по номеру блока в тексте.
+   */
+  private async attachPendingPhoto(
+    tripId: string,
+    userId: string,
+    entryId: string,
+    photoId: string,
+    url: string,
+  ): Promise<void> {
+    const rows = (await this.dataSource.query(
+      `SELECT body
+         FROM trip_diary_entries
+        WHERE id = $1 AND trip_id = $2 AND user_id = $3 AND deleted_at IS NULL`,
+      [entryId, tripId, userId],
+    )) as Array<{ body: string }>;
+
+    const body = rows[0]?.body;
+    if (typeof body !== 'string' || !body.includes(url)) return;
+
+    const slot = this.photoIdsInBody(body).indexOf(photoId);
+    if (slot < 0) return;
+
+    await this.dataSource.query(
+      `UPDATE trip_diary_photos
+          SET entry_id = $1, position = $2
+        WHERE id = $3 AND trip_id = $4 AND user_id = $5`,
+      [entryId, slot, photoId, tripId, userId],
+    );
+  }
+
+  /**
+   * Фото дневника — только участникам похода.
+   *
+   * Как и сам дневник: отказавшийся участник фото уже не добавляет.
+   */
+  private async assertParticipant(
+    tripId: string,
+    userId: string,
+  ): Promise<void> {
+    const rows = (await this.dataSource.query(
+      `SELECT status FROM trip_participants
+        WHERE trip_id = $1 AND user_id = $2`,
+      [tripId, userId],
+    )) as Array<{ status: string }>;
+
+    if (!rows[0] || rows[0].status === 'declined') {
+      throw new ForbiddenException(
+        'Фото дневника доступно только участникам похода',
+      );
+    }
+  }
 
   /** Проверить файл и привести его к квадрату 400×400 WebP q85. */
   private async processFile(

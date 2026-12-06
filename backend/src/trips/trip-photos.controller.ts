@@ -29,23 +29,27 @@ import { TripResponseDto } from './dto/trip-response.dto';
 import { TripPhotosService } from './trip-photos.service';
 
 /**
- * Фотографии похода и дневника (06.12.2026).
+ * Фотографии похода и дневника (06.12.2026, переработано 07.12.2026).
  *
  * Четыре ручки, все — multipart с полем `file`:
  *
  * - `PUT /trips/:id/photo` — поставить/заменить фото похода (только автор);
  * - `DELETE /trips/:id/photo` — убрать (только автор);
- * - `PUT /trips/:id/diary/:entryId/photos/:photoId` — добавить фото
- *   к записи дневника (только автор записи, `photoId` — UUID с устройства);
- * - `DELETE /trips/:id/diary/:entryId/photos/:photoId` — убрать.
+ * - `PUT /trips/:id/diary/:entryId/photos/:photoId` — загрузить фото
+ *   дневника (только участник, `photoId` — UUID с устройства);
+ * - `DELETE /trips/:id/diary/photos/:photoId` — убрать своё фото.
+ *
+ * `entryId` в загрузке — **не факт существования записи, а адрес файла**:
+ * фото вставляется в текст новой записи до её сохранения, и id записи
+ * устройство выдаёт заранее. К записи фото привязывается при сохранении
+ * текста (`sync`), а не здесь.
  *
  * `limits.fileSize` — первый рубеж: multer обрывает приём и не держит
  * в памяти произвольный объём. То же ограничение повторно проверяет
  * сервис — там, где о нём пишут понятное сообщение.
  *
  * Ответы: загрузка фото похода отдаёт `TripResponseDto` (фронт сразу
- * обновляет карточку), фото дневника — строку `{ id, url, position }`,
- * удаления — 204.
+ * обновляет карточку), фото дневника — строку `{ id, url }`, удаления — 204.
  */
 const photoUploadOptions = {
   storage: memoryStorage(),
@@ -95,7 +99,7 @@ export class TripPhotosController {
   }
 
   @Put(':id/diary/:entryId/photos/:photoId')
-  @ApiOperation({ summary: 'Добавить фото к записи дневника' })
+  @ApiOperation({ summary: 'Загрузить фото дневника' })
   @ApiConsumes('multipart/form-data')
   @ApiBody(photoBody)
   @ApiOkResponse({ type: DiaryPhotoDto })
@@ -116,16 +120,15 @@ export class TripPhotosController {
     );
   }
 
-  @Delete(':id/diary/:entryId/photos/:photoId')
+  @Delete(':id/diary/photos/:photoId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Убрать фото записи дневника' })
+  @ApiOperation({ summary: 'Убрать своё фото дневника' })
   @ApiNoContentResponse({ description: 'Фото убрано' })
   async removeDiaryPhoto(
     @CurrentUser() authUser: AuthUser,
     @Param('id', ParseIntPipe) id: number,
-    @Param('entryId', ParseUUIDPipe) entryId: string,
     @Param('photoId', ParseUUIDPipe) photoId: string,
   ): Promise<void> {
-    return this.photos.removeDiaryPhoto(authUser.id, id, entryId, photoId);
+    return this.photos.removeDiaryPhoto(authUser.id, id, photoId);
   }
 }

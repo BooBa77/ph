@@ -86,49 +86,26 @@ describe('времена записи дневника', () => {
 });
 
 /**
- * Фото в ответе дневника (06.12.2026).
+ * Фото в дневнике (07.12.2026).
  *
- * Фото — отдельная таблица, но едет вместе с записью: экран не должен
- * делать второй запрос на каждую строку. Проверяем сборку и порядок
- * по `position`: слоты выдаёт сервер, и переставлять их на чтении нельзя.
+ * Заказчик: фото — **часть текста записи**, а не сетка под ней. Поэтому
+ * отдельного поля `photos` в ответе нет: картинки едут внутри `body`,
+ * и второго источника правды, который спорил бы с порядком в тексте,
+ * быть не должно. Тест держит это решение.
  */
-describe('фото в дневнике', () => {
+describe('фото в ответе дневника', () => {
   const entry = {
     id: '4c1f3a84-1111-4111-8111-111111111111',
-    body: 'День 3',
+    body: 'День 3\n\n![](/api/uploads/photos/diary/1674/x/y.webp)',
     createdAt: new Date('2026-11-16T03:00:00.000Z'),
     updatedAt: new Date('2026-11-16T03:00:00.000Z'),
     sharedWithTrip: true,
   } as TripDiaryEntry;
 
-  it('фото приходят у записи по порядку слотов', () => {
-    const dto = TripDiaryDto.from([entry], [
-      { id: 'p2', entryId: entry.id, url: '/2.webp', position: 2 },
-      { id: 'p0', entryId: entry.id, url: '/0.webp', position: 0 },
-    ]);
-
-    expect(dto.entries[0]?.photos.map((photo) => photo.id)).toEqual([
-      'p0',
-      'p2',
-    ]);
-  });
-
-  it('без фото — пустой массив, а не отсутствие поля', () => {
+  it('отдельного поля фото нет — они внутри текста', () => {
     const dto = TripDiaryDto.from([entry]);
 
-    expect(dto.entries[0]?.photos).toEqual([]);
-  });
-
-  it('фото другой записи не приклеиваются', () => {
-    const dto = TripDiaryDto.from([entry], [
-      {
-        id: 'p1',
-        entryId: '4c1f3a84-2222-4222-8222-222222222222',
-        url: '/1.webp',
-        position: 0,
-      },
-    ]);
-
-    expect(dto.entries[0]?.photos).toEqual([]);
+    expect(dto.entries[0]?.body).toBe(entry.body);
+    expect(dto.entries[0]).not.toHaveProperty('photos');
   });
 });
