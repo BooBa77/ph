@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { listObjectsByIds } from '@/api/objects'
 import { listTripTypes } from '@/api/trips'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import DateTimePickerModal from '@/components/ui/DateTimePickerModal.vue'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import TripTypesPicker from '@/components/trips/TripTypesPicker.vue'
-import TripDateVariants from '@/views/trips/TripDateVariants.vue'
 import {
   TRIP_STATUSES,
   TRIP_STATUS_LABELS,
@@ -24,6 +24,13 @@ import {
   type TripTypeOption,
   type TripVisibility,
 } from '@/types/trips'
+import {
+  extractObjectIds,
+  objectToken,
+  type MentionLinks,
+  type MentionNames,
+} from '@/utils/markdown'
+import TripDateVariants from '@/views/trips/TripDateVariants.vue'
 
 /**
  * Форма похода: одна на создание и на правку.
@@ -333,6 +340,75 @@ const isDateForecast = computed(() => status.value === 'idea' || status.value ==
 
 const routeText = ref(initial?.routeText ?? '')
 const requirements = ref(initial?.requirementsText ?? '')
+
+/**
+ * Имена и адреса объектов маршрута (08.12.2026).
+ *
+ * Заказчик по «Идолу»: в правке похода `[[object:716]]` показывался запасной
+ * подписью «объект 716» и без ссылки — форма не передавала редактору карту
+ * имён и адресов, хотя «Гостевая» это делает (`GuestTripView.resolveObjects`).
+ * Один и тот же текст выглядел по-разному на экране чтения и на экране правки.
+ *
+ * Собираем теми же двумя вызовами: `extractObjectIds` по тексту и
+ * `listObjectsByIds` по найденным id — один запрос на все объекты. Уже
+ * разрешённые id повторно не спрашиваем: редактор дёргает перерисовку
+ * на каждый ввод, а справочник за это время не меняется.
+ *
+ * В редакторе ссылка открывается Ctrl+кликом, обычный клик ставит курсор,
+ * а `data-token` на якоре сохраняет `[[object:N]]` при записи — иначе
+ * сохранение превратило бы текст в обычную ссылку.
+ */
+const names = ref<MentionNames>({})
+const links = ref<MentionLinks>({})
+
+/** Какие id уже спрашивали: иначе каждый ввод символа — ещё один запрос. */
+const resolvedIds = new Set<string>()
+
+async function resolveObjects(text: string): Promise<void> {
+  const ids = extractObjectIds(text ?? '').filter((id) => !resolvedIds.has(id))
+  if (ids.length === 0) return
+
+  try {
+    const objects = await listObjectsByIds(ids)
+
+    names.value = {
+      ...names.value,
+      ...Object.fromEntries(objects.map((object) => [objectToken(object.id), object.name])),
+    }
+    links.value = {
+      ...links.value,
+      ...Object.fromEntries(
+        objects
+          .filter((object) => object.url)
+          .map((object) => [objectToken(object.id), object.url as string]),
+      ),
+    }
+
+    for (const id of ids) resolvedIds.add(id)
+  } catch {
+    // Справочник не ответил — остаётся прежний вид («объект N»): сохранить
+    // маршрут это не мешает, а ронять форму из-за подписи незачем.
+  }
+}
+
+onMounted(() => {
+  void resolveObjects(routeText.value)
+})
+
+/**
+ * Объект вставили в редактор уже после загрузки формы — имя у редактора есть,
+ * адрес берём здесь. Задержка гасит запрос на каждую букву набора.
+ */
+let resolveTimer: ReturnType<typeof setTimeout> | undefined
+
+watch(routeText, (next) => {
+  if (resolveTimer) clearTimeout(resolveTimer)
+  resolveTimer = setTimeout(() => void resolveObjects(next), 400)
+})
+
+onBeforeUnmount(() => {
+  if (resolveTimer) clearTimeout(resolveTimer)
+})
 
 // ─── Гитара ───
 
@@ -719,6 +795,8 @@ defineExpose({ validationProblem })
         v-model="routeText"
         placeholder="Как идём, где ночуем, чем забрасываемся. Объекты — кнопкой «Объект»"
         :objects="true"
+        :mentions="names"
+        :links="links"
         :emoji="false"
       />
     </div>

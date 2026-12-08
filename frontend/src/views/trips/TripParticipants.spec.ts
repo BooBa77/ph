@@ -626,6 +626,29 @@ describe('TripParticipants', () => {
     })
   })
 
+  it('у кандидата в «Пригласить» есть аватарка', async () => {
+    /**
+     * Замечание владельца по «Идолу» (08.12.2026): «отфильтрованные
+     * пользователи без аватарок». `avatarUrl` в ответе поиска был, а строка
+     * рисовала только имя — по лицу человека не узнать.
+     */
+    signIn(ORGANIZER)
+    mocks.searchUsers.mockResolvedValue([
+      { id: 'u-9', displayName: 'Напарник', avatarUrl: '/api/uploads/avatars/u-9.webp' },
+    ])
+
+    const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })])
+
+    await wrapper.find('[data-test="invite-search"]').setValue('Напа')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await flushPromises()
+
+    const avatar = wrapper.find('[data-test="invite-candidate"] img')
+    expect(avatar.exists()).toBe(true)
+    expect(avatar.attributes('src')).toBe('/api/uploads/avatars/u-9.webp')
+    expect(wrapper.find('[data-test="invite-candidate"]').text()).toContain('Напарник')
+  })
+
   it('уже приглашённых в подсказках не повторяет', async () => {
     signIn(ORGANIZER)
     mocks.searchUsers.mockResolvedValue([{ id: 'u-9', displayName: 'Напарник', avatarUrl: null }])

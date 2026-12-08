@@ -24,6 +24,7 @@ import {
   objectToken,
   photoBlockHtml,
   userToken,
+  type MentionLinks,
   type MentionNames,
   type PhotoPreviews,
 } from '@/utils/markdown'
@@ -101,6 +102,17 @@ const props = withDefaults(
     /** Имена уже упомянутых сущностей: токен → подпись. */
     mentions?: MentionNames
     /**
+     * Адреса уже упомянутых сущностей: токен → ссылка (08.12.2026).
+     *
+     * По умолчанию пусто, и на месте имени остаётся неизменяемая вставка
+     * `span[data-token]` — так редактор выглядит в чатах и дневнике.
+     * Страница правки похода передаёт карту адресов: там заказчик хочет
+     * видеть «Витязь» ссылкой, как в «Гостевой». Ctrl+клик открывает её,
+     * обычный клик ставит курсор рядом, а `data-token` на якоре сохраняет
+     * `[[object:N]]` при записи.
+     */
+    links?: MentionLinks
+    /**
      * Enter отправляет сообщение, Shift+Enter переводит строку (02.12.2026).
      *
      * Включается только у поля отправки: в редакторе правки Enter — обычный
@@ -125,6 +137,7 @@ const props = withDefaults(
     participants: () => [],
     emoji: false,
     mentions: () => ({}),
+    links: () => ({}),
     submitOnEnter: false,
     photoPreviews: () => ({}),
   },
@@ -136,6 +149,9 @@ const emit = defineEmits<{ submit: [] }>()
 
 /** Имена сущностей, которые редактор знает: токен → подпись. */
 const names = ref<MentionNames>({ ...props.mentions })
+
+/** Адреса тех же сущностей: пусто — на месте имени вставка без ссылки. */
+const linkMap = ref<MentionLinks>({ ...props.links })
 
 const editor = ref<HTMLDivElement | null>(null)
 const panel = ref<'none' | 'object' | 'participant' | 'emoji' | 'link'>('none')
@@ -208,7 +224,7 @@ const MONTHS_GENITIVE = [
 /** Показать текст в редактируемом виде. */
 function render() {
   if (!editor.value) return
-  const html = markdownToHtml(text.value ?? '', names.value, {}, {
+  const html = markdownToHtml(text.value ?? '', names.value, linkMap.value, {
     previews: props.photoPreviews,
     // В редакторе у фото есть кнопка «убрать»: в режиме чтения она лишняя.
     editable: true,
@@ -242,6 +258,19 @@ watch(
   () => props.mentions,
   (next) => {
     names.value = { ...names.value, ...next }
+    render()
+  },
+  { deep: true },
+)
+
+/**
+ * Адреса подтянулись после запроса (08.12.2026) — перерисовать: имя
+ * объекта в правке похода должно стать ссылкой, а не остаться вставкой.
+ */
+watch(
+  () => props.links,
+  (next) => {
+    linkMap.value = { ...linkMap.value, ...next }
     render()
   },
   { deep: true },
@@ -505,7 +534,7 @@ function insertObject(object: GeoObject) {
   // Только строчный фрагмент: блочный разорвал бы абзац надвое.
   // И **без автоматического пробела спереди**: у самого объекта есть
   // отступ, и пробел перед ним читается как лишний.
-  insertHtml(inlineMarkdownToHtml(token, names.value))
+  insertHtml(inlineMarkdownToHtml(token, names.value, linkMap.value))
   panel.value = 'none'
 }
 
@@ -513,7 +542,7 @@ function insertParticipant(participant: MentionOption) {
   const token = userToken(participant.id)
   names.value = { ...names.value, [token]: participant.name }
 
-  insertHtml(inlineMarkdownToHtml(token, names.value))
+  insertHtml(inlineMarkdownToHtml(token, names.value, linkMap.value))
   panel.value = 'none'
   participantQuery.value = ''
   participantOptions.value = []

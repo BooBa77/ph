@@ -518,7 +518,7 @@ describe('TripTransfer', () => {
     expect(wrapper.find('[data-test="transfer-leg-dialog"]').text()).toContain('Обратно')
   })
 
-  it('«Начало похода» ставит дату начала и не затирает выбранное время', async () => {
+  it('«Начало похода» ставит дату и время начала, а не только дату', async () => {
     const trip: Trip = {
       ...TRIP,
       startsAt: new Date(2026, 10, 5, 5, 30).toISOString(),
@@ -538,12 +538,16 @@ describe('TripTransfer', () => {
       '2026-11-05 05:30',
     )
 
-    // Выбранное время кнопка не затирает: меняется только дата.
+    /**
+     * Замечание владельца по «Идолу» (08.12.2026): кнопка визуально ничего
+     * не меняла, потому что у рейса уже стояло своё время. Теперь она
+     * ставит время начала похода целиком — прежнее «только дата» отменено.
+     */
     await pickDeparture(wrapper, new Date(2026, 10, 6, 9, 15))
     await wrapper.find('[data-test="transfer-trip-start"]').trigger('click')
 
     expect(wrapper.find('[data-test="transfer-departure-input"]').text()).toBe(
-      '2026-11-05 09:15',
+      '2026-11-05 05:30',
     )
   })
 

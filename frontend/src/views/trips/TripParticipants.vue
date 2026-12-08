@@ -1361,13 +1361,20 @@ async function inviteGroup(): Promise<void> {
 
         <ul v-else-if="candidates.length > 0" class="flex flex-col" data-test="invite-candidates">
           <li v-for="person in candidates" :key="person.id">
+            <!--
+              Аватарка в строке кандидата (08.12.2026). Заказчик по «Идолу»:
+              в «Пригласить» люди рисовались одной строкой имени, и «лица»
+              не было — хотя `avatarUrl` в ответе поиска есть и в соседних
+              списках он выводится. Размер тот же, что у заявок: 32.
+            -->
             <button
               type="button"
-              class="w-full cursor-pointer rounded-xl px-3 py-2 text-left text-sm text-text transition-colors hover:bg-bg disabled:opacity-60"
+              class="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-text transition-colors hover:bg-bg disabled:opacity-60"
               :disabled="pendingUserId !== null"
               data-test="invite-candidate"
               @click="invite(person)"
             >
+              <UserAvatar :src="person.avatarUrl" :alt="person.displayName" :size="32" />
               {{ person.displayName }}
             </button>
           </li>
