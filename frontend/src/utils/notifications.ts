@@ -122,6 +122,10 @@ const TRIP_TAB_BY_KIND: Partial<Record<NotificationKind, string>> = {
   participant_joined: 'members',
   participant_left: 'members',
   participant_request: 'members',
+  // Приглашение и отказ — тоже состав (08.12.2026): карточка ведёт
+  // в «Участники», где тикет и решается.
+  trip_invite: 'members',
+  invite_declined: 'members',
   role_assigned: 'members',
   role_removed: 'members',
   transfer_seat: 'transfer',

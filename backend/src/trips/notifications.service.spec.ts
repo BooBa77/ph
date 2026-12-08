@@ -875,10 +875,14 @@ describe('уведомления: генераторы новых типов', (
     [VERA]: { displayName: 'Вера', gender: 'f' },
   };
 
-  function eventManager(held: Array<{ recipientUserId: string }> = []) {
+  function eventManager(
+    held: Array<{ recipientUserId: string }> = [],
+    trip: { id: string; goalObject: { name: string } } | null = null,
+  ) {
     const query = vi.fn(async () => []);
     const findOne = vi.fn(
       async (entity: unknown, options?: { where?: { id?: string } }) => {
+        if (entity === Trip) return trip;
         if (entity !== User) return null;
         const person = USERS[options?.where?.id ?? ''];
         return person ? { id: options?.where?.id, ...person } : null;
@@ -1045,6 +1049,47 @@ describe('уведомления: генераторы новых типов', (
       `participant_request:193:${BORIS}`,
       BORIS,
     ]);
+  });
+
+  it('приглашение и отказ: адресные карточки, ключ с человеком', async () => {
+    const { manager, query } = eventManager([], {
+      id: '193',
+      goalObject: { name: 'Идол' },
+    });
+    const service = new NotificationsService(asDataSource({}), eventBus());
+
+    const invited = await service.notifyTripInvite(manager, {
+      tripId: '193',
+      inviteeUserId: BORIS,
+      inviterUserId: ANNA,
+    });
+    const declined = await service.notifyInviteDeclined(manager, {
+      tripId: '193',
+      inviteeUserId: VERA,
+      recipientIds: [ANNA, ANNA],
+    });
+
+    // Приглашённый получает один адресный адрес, отказ — один на двоих.
+    expect(invited).toEqual([BORIS]);
+    expect(declined).toEqual([ANNA]);
+
+    const rows = insets(query);
+    expect(rows[0]).toEqual([
+      BORIS,
+      'trip_invite',
+      'Приглашение в поход',
+      'Идол',
+      'Анна приглашает тебя в поход «Идол»',
+      `trip_invite:193:${BORIS}`,
+      null,
+      '193',
+      null,
+    ]);
+    expect(rows[1][1]).toBe('invite_declined');
+    expect(rows[1][4]).toBe(
+      'Вера не сможет принять участие в походе «Идол»',
+    );
+    expect(rows[1][5]).toBe(`invite_declined:193:${VERA}`);
   });
 
   it('роли: назначение и снятие — ключ на человека и роль', async () => {

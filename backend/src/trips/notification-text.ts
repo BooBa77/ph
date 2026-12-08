@@ -31,6 +31,13 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   participant_joined: 6,
   participant_left: 6,
   /**
+   * Приглашение и отказ от него — состав, приоритет 6 (08.12.2026).
+   * Заказчик: приглашённому не приходило уведомление, а пригласивший
+   * не узнавал об отказе.
+   */
+  trip_invite: 6,
+  invite_declined: 6,
+  /**
    * Заявка на участие — 10 (заказчик, 28.11.2026).
    *
    * Это не «состав изменился», а действие, которое ждёт решения
@@ -268,6 +275,42 @@ export function participantLeftText(
       : prefix;
 
   return { title: 'Отказ от участия', announce: name, body };
+}
+
+/**
+ * Приглашение в поход — `trip_invite` (08.12.2026).
+ *
+ * Заказчик: «приглашённому участнику не пришло уведомление о том, что его
+ * приглашают». Раньше приглашение жило только в составе и в системном
+ * сообщении чужого чата. Карточка адресная: получатель — приглашённый,
+ * а имя пригласившего в тексте, потому что людей в походе несколько.
+ */
+export function tripInviteText(
+  inviterName: string,
+  tripTitle: string,
+): NotificationText {
+  return {
+    title: 'Приглашение в поход',
+    announce: tripTitle,
+    body: `${inviterName} приглашает тебя в поход «${tripTitle}»`,
+  };
+}
+
+/**
+ * Отказ от приглашения — `invite_declined` (08.12.2026).
+ *
+ * Получатель — тот, кто позвал (и организатор, если звал не он): раньше
+ * отказ был виден только системной строкой в чате участников.
+ */
+export function inviteDeclinedText(
+  inviteeName: string,
+  tripTitle: string,
+): NotificationText {
+  return {
+    title: 'Отказ от приглашения',
+    announce: inviteeName,
+    body: `${inviteeName} не сможет принять участие в походе «${tripTitle}»`,
+  };
 }
 
 /**

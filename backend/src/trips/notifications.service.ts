@@ -37,6 +37,7 @@ import {
   depositText,
   mealsLayoutText,
   mealsPurchaseText,
+  inviteDeclinedText,
   notificationPriority,
   participantJoinedText,
   participantLeftText,
@@ -52,6 +53,7 @@ import {
   tripExpenseText,
   tripGoalText,
   tripRouteText,
+  tripInviteText,
   type NotificationText,
 } from './notification-text';
 import { type ParticipantStatus } from './trip.types';
@@ -812,6 +814,77 @@ export class NotificationsService {
       kind: 'participant_joined',
       ...participantJoinedText(subject.displayName, subject.gender),
       dedupKey: `participant_joined:${params.tripId}:${params.subjectUserId}`,
+      recipientIds: recipients,
+    });
+  }
+
+  /**
+   * Приглашение в поход — `trip_invite` (08.12.2026).
+   *
+   * Получатель — сам приглашённый: до этого он узнавал о приглашении,
+   * только зайдя в «Мои походы». Ключ содержит поход и человека: повторное
+   * приглашение после отзыва обновляет карточку, а не плодит вторую.
+   * Имя пригласившего — в тексте: в походе несколько человек, и «тебя
+   * пригласили» без имени не говорит, к кому идти.
+   */
+  async notifyTripInvite(
+    manager: EntityManager,
+    params: {
+      tripId: string;
+      inviteeUserId: string;
+      inviterUserId: string;
+    },
+  ): Promise<string[]> {
+    const trip = await manager.findOne(Trip, {
+      where: { id: params.tripId },
+      relations: { goalObject: true },
+    });
+    if (!trip) return [];
+
+    const inviter = await this.userSummary(manager, params.inviterUserId);
+    const title = await tripNameOf(manager, trip);
+
+    return this.notifyTripCards(manager, {
+      tripId: params.tripId,
+      kind: 'trip_invite',
+      ...tripInviteText(inviter.displayName, title),
+      dedupKey: `trip_invite:${params.tripId}:${params.inviteeUserId}`,
+      recipientIds: [params.inviteeUserId],
+    });
+  }
+
+  /**
+   * Отказ от приглашения — `invite_declined` (08.12.2026).
+   *
+   * Получатели — тот, кто позвал, и организатор похода (когда звал не он):
+   * раньше отказ был виден только системной строкой в чате участников.
+   * Отозванное организатором приглашение сюда не идёт — это не отказ.
+   */
+  async notifyInviteDeclined(
+    manager: EntityManager,
+    params: {
+      tripId: string;
+      inviteeUserId: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+    if (recipients.length === 0) return [];
+
+    const trip = await manager.findOne(Trip, {
+      where: { id: params.tripId },
+      relations: { goalObject: true },
+    });
+    if (!trip) return [];
+
+    const invitee = await this.userSummary(manager, params.inviteeUserId);
+    const title = await tripNameOf(manager, trip);
+
+    return this.notifyTripCards(manager, {
+      tripId: params.tripId,
+      kind: 'invite_declined',
+      ...inviteDeclinedText(invitee.displayName, title),
+      dedupKey: `invite_declined:${params.tripId}:${params.inviteeUserId}`,
       recipientIds: recipients,
     });
   }

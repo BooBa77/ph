@@ -36,6 +36,8 @@ export type NotificationKind =
   | 'participant_joined'
   | 'participant_left'
   | 'participant_request'
+  | 'trip_invite'
+  | 'invite_declined'
   | 'transfer_seat'
   | 'transfer_lost'
   | 'tent_lost'

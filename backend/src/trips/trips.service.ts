@@ -4091,10 +4091,22 @@ export class TripsService {
           );
         }
 
+        // Приглашённый узнаёт о приглашении сразу (08.12.2026, заказчик:
+        // «приглашённому не пришло уведомление»). Раньше приглашение жило
+        // только в составе и в системной строке чужого чата.
+        const notificationRecipients = await this.notifications.notifyTripInvite(
+          manager,
+          {
+            tripId: String(trip.id),
+            inviteeUserId: dto.userId,
+            inviterUserId: userId,
+          },
+        );
+
         request.user = invited;
         return {
           request: TripRequestDto.from(request),
-          notificationRecipients: [] as string[],
+          notificationRecipients,
         };
       }
 
@@ -4410,7 +4422,7 @@ export class TripsService {
   ): Promise<void> {
     const systemNotices: SystemNotice[] = [];
 
-    const droppedRequestCards = await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const trip = await manager.findOne(Trip, { where: { id: String(id) } });
       if (!trip) {
         throw new NotFoundException('Поход не найден');
@@ -4464,7 +4476,13 @@ export class TripsService {
          * Приглашение закрыто — из списка приглашённых его имя уходит
          * (28.11.2026). Отказ самого приглашённого читается как «не смогла
          * принять участие», отзыв организатором — как отзыв приглашения.
+         *
+         * Отказ приглашённого — ещё и личная карточка тому, кто позвал
+         * (08.12.2026, заказчик: «нет уведомления об отказе от приглашения»).
+         * Отзыв организатором карточки не даёт: он сам нажал кнопку.
          */
+        const notified: string[] = [];
+
         systemNotices.push(
           ...(await removeInviteeFromInviteMessages(
             manager,
@@ -4483,6 +4501,19 @@ export class TripsService {
                 invitationDeclined(request.user),
               ),
             );
+
+            const declineRecipients = [
+              request.createdByUserId ?? trip.organizerUserId,
+              trip.organizerUserId,
+            ];
+
+            notified.push(
+              ...(await this.notifications.notifyInviteDeclined(manager, {
+                tripId: String(trip.id),
+                inviteeUserId: targetUserId,
+                recipientIds: declineRecipients,
+              })),
+            );
           } else {
             const actor = await manager.findOne(User, { where: { id: userId } });
             if (actor) {
@@ -4497,7 +4528,7 @@ export class TripsService {
             }
           }
         }
-        return [] as string[];
+        return { dropped: [] as string[], notified };
       }
 
       await manager.delete(TripMembershipRequest, {
@@ -4536,11 +4567,15 @@ export class TripsService {
         );
       }
 
-      return dropped;
+      return { dropped, notified: [] as string[] };
     });
 
-    if (droppedRequestCards.length > 0) {
-      this.notifications.emitChanged(droppedRequestCards);
+    if (result.dropped.length > 0) {
+      this.notifications.emitChanged(result.dropped);
+    }
+
+    if (result.notified.length > 0) {
+      this.notifications.emitChanged(result.notified);
     }
 
     // Тикеты изменились у всех, кто смотрит поход: «Участники» и «Гостевая»
