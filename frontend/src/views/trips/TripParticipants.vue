@@ -1703,9 +1703,13 @@ async function inviteGroup(): Promise<void> {
                 Отметки ставит любой идущий — себе и любому, кроме вышедшего.
                 «На маршруте» ставится всем, «Вернулся» — только себе или
                 человеку без аккаунта и только со связью. «Снять» исправляет
-                ошибочное нажатие.
+                ошибочное нажатие. До старта похода кнопок нет (08.12.2026,
+                заказчик): по плановым датам поход ещё не начался, и
+                перекличка «на маршруте» там не о чём.
               -->
-              <template v-if="canMarkPresence && person.status !== 'declined'">
+              <template
+                v-if="canMarkPresence && hasStarted && person.status !== 'declined'"
+              >
                 <button
                   v-if="nextPresenceAction(person) !== null"
                   type="button"

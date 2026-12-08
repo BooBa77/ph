@@ -123,6 +123,16 @@ const TRIP: Trip = {
   updatedAt: '2026-10-14T10:00:00.000Z',
 }
 
+/**
+ * Поход уже идёт: перекличка «на маршруте» рисуется только после старта
+ * (08.12.2026, заказчик: до старта кнопки не нужны).
+ */
+const STARTED_TRIP: Trip = {
+  ...TRIP,
+  startsAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+  endsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+}
+
 function person(overrides: Partial<TripParticipant> = {}): TripParticipant {
   return {
     userId: ME,
@@ -1275,6 +1285,14 @@ describe('TripParticipants', () => {
 
   // ───────────────────── присутствие (17.11.2026) ─────────────────────
 
+  it('до старта похода кнопок переклички нет', async () => {
+    signIn(ME)
+    const wrapper = await open([person({ userId: ME })])
+
+    expect(wrapper.find(`[data-test="presence-mark-${ME}"]`).exists()).toBe(false)
+    expect(wrapper.find('[data-test="participant-presence"]').exists()).toBe(false)
+  })
+
   it('идущий отмечает себя «на маршруте», и это уходит в API', async () => {
     signIn(ME)
     mocks.setTripPresence.mockResolvedValue(
@@ -1287,7 +1305,7 @@ describe('TripParticipants', () => {
       }),
     )
 
-    const wrapper = await open([person({ userId: ME })])
+    const wrapper = await open([person({ userId: ME })], [], STARTED_TRIP)
 
     await wrapper.find(`[data-test="presence-mark-${ME}"]`).trigger('click')
     await flushPromises()
@@ -1318,7 +1336,7 @@ describe('TripParticipants', () => {
     signIn(ME)
     mocks.setTripPresence.mockResolvedValue(person({ userId: ME, presenceStatus: 'none' }))
 
-    const wrapper = await open([person({ userId: ME, presenceStatus: 'route' })])
+    const wrapper = await open([person({ userId: ME, presenceStatus: 'route' })], [], STARTED_TRIP)
 
     await wrapper.find(`[data-test="presence-reset-${ME}"]`).trigger('click')
     await flushPromises()
@@ -1349,11 +1367,15 @@ describe('TripParticipants', () => {
 
   it('чужое возвращение не предлагается, а приход — предлагается', async () => {
     signIn(ME)
-    const wrapper = await open([
-      person({ userId: ME, presenceStatus: 'route' }),
-      person({ userId: 'u-2', displayName: 'Марина', presenceStatus: 'route' }),
-      person({ userId: 'u-3', displayName: 'Петя', presenceStatus: 'none' }),
-    ])
+    const wrapper = await open(
+      [
+        person({ userId: ME, presenceStatus: 'route' }),
+        person({ userId: 'u-2', displayName: 'Марина', presenceStatus: 'route' }),
+        person({ userId: 'u-3', displayName: 'Петя', presenceStatus: 'none' }),
+      ],
+      [],
+      STARTED_TRIP,
+    )
 
     // Своё возвращение — можно.
     expect(wrapper.find(`[data-test="presence-mark-${ME}"]`).exists()).toBe(true)
@@ -1365,15 +1387,19 @@ describe('TripParticipants', () => {
 
   it('человеку без аккаунта возвращение ставит группа', async () => {
     signIn(ME)
-    const wrapper = await open([
-      person({ userId: ME, presenceStatus: 'route' }),
-      person({
-        userId: 'u-v',
-        displayName: 'Дядя Витя',
-        isVirtual: true,
-        presenceStatus: 'route',
-      }),
-    ])
+    const wrapper = await open(
+      [
+        person({ userId: ME, presenceStatus: 'route' }),
+        person({
+          userId: 'u-v',
+          displayName: 'Дядя Витя',
+          isVirtual: true,
+          presenceStatus: 'route',
+        }),
+      ],
+      [],
+      STARTED_TRIP,
+    )
 
     expect(wrapper.find('[data-test="presence-mark-u-v"]').text()).toBe('Вернулся')
   })
@@ -1382,7 +1408,7 @@ describe('TripParticipants', () => {
     signIn(ME)
     useOfflineStore().isOnline = false
 
-    const wrapper = await open([person({ userId: ME, presenceStatus: 'route' })])
+    const wrapper = await open([person({ userId: ME, presenceStatus: 'route' })], [], STARTED_TRIP)
 
     expect(wrapper.find(`[data-test="presence-mark-${ME}"]`).exists()).toBe(false)
     // Снять ошибочную отметку по-прежнему можно: это не возвращение.

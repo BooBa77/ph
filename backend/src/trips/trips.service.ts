@@ -3267,6 +3267,18 @@ export class TripsService {
     const participant = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findVisibleTrip(manager, userId, id);
 
+      /**
+       * До старта переклички нет (08.12.2026, заказчик): «На маршруте»
+       * доступна участникам, хотя поход ещё не начался по датам. Экран
+       * кнопки уже не рисует, но правило живёт и на сервере — иначе старая
+       * вкладка или прямой запрос ставили бы отметку раньше времени.
+       */
+      if (!hasStarted(trip)) {
+        throw new ConflictException(
+          'Поход ещё не начался — перекличка «на маршруте» появится в день старта',
+        );
+      }
+
       const actor = await manager.findOne(TripParticipant, {
         where: { tripId: trip.id, userId },
       });
