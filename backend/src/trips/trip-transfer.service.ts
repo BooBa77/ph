@@ -268,7 +268,7 @@ export class TripTransferService {
      * сторону с теми же людьми. Дальше составы живут врозь: на обратном
      * рейсе людей можно менять, и на прямой это не влияет.
      */
-    if (leg.isRoundTrip) await this.createMirror(manager, trip.id, leg);
+    if (leg.isRoundTrip) await this.createMirror(manager, trip, leg);
 
     return this.buildPlan(manager, trip, userId);
   }
@@ -571,7 +571,7 @@ export class TripTransferService {
     }
 
     // Флаг «туда-обратно» включили или сняли — зеркало появляется или уходит.
-    await this.syncMirrorExistence(manager, trip.id, leg);
+    await this.syncMirrorExistence(manager, trip, leg);
 
     /**
      * Пара едет одним способом: сменили тип на исходном — он же и в зеркале.
@@ -862,19 +862,39 @@ export class TripTransferService {
    * Зеркало пары «туда-обратно»: обратная карточка с теми же людьми.
    *
    * Точки меняются местами, тип, места, владелец и техника копируются.
-   * Время — тоже: обратный выезд человек поправит сам, если он другой,
-   * а выдумывать дату за него не наше дело.
+   *
+   * **Время зеркала — конец похода, а не время «Туда»** (08.12.2026,
+   * замечание владельца по «Идолу»). У пары два конца поездки: уехали
+   * в начале похода, вернулись в конце. Копия времени источника ставила
+   * «Обратно» на день отъезда, и ранний обратный рейс **запирал окно
+   * «Туда»**: в «Идоле» оба рейса стояли 8 декабря 11:04, поэтому 18:15
+   * дня начала оказывалось «вне похода» (`assertLegDate`). Дат у похода
+   * нет — прежнее поведение: время источника, выбирать не из чего.
+   *
+   * Правило одно и для создания пары, и для включения галочки на правке:
+   * оба пути идут сюда (`syncMirrorExistence`).
    *
    * **Этап остаётся этапом**: зеркало получает тот же `is_stage`, иначе
    * обратная заброска выпадала бы в список рейсов.
    */
   private async createMirror(
     manager: EntityManager,
-    tripId: string,
+    trip: Trip,
     source: TripTransferLeg,
   ): Promise<void> {
+    const tripId = trip.id;
     const direction: TransferDirection =
       source.direction === 'there' ? 'back' : 'there';
+
+    /**
+     * Конец похода берём только у зеркала обратной стороны: у «Обратно»
+     * это возвращение домой. У старой обратной карточки с флагом зеркало
+     * встаёт в «Туда», и конец похода там был бы уже не тем временем.
+     */
+    const departsAt =
+      direction === 'back' && trip.endsAt !== null
+        ? trip.endsAt
+        : source.departsAt;
 
     const last = await manager.findOne(TripTransferLeg, {
       where: { tripId, direction },
@@ -893,7 +913,7 @@ export class TripTransferService {
         position: (last?.position ?? 0) + 1,
         isStage: source.isStage,
         mode: source.mode,
-        departsAt: source.departsAt,
+        departsAt,
         fromPlace: source.toPlace,
         toPlace: source.fromPlace,
         isOwnVehicle: source.isOwnVehicle,
@@ -1227,13 +1247,13 @@ export class TripTransferService {
   /** Флаг включили — зеркало появляется; сняли — уходит. */
   private async syncMirrorExistence(
     manager: EntityManager,
-    tripId: string,
+    trip: Trip,
     leg: TripTransferLeg,
   ): Promise<void> {
     const mirror = await this.mirrorOf(manager, leg);
 
     if (leg.isRoundTrip && !mirror) {
-      await this.createMirror(manager, tripId, leg);
+      await this.createMirror(manager, trip, leg);
       return;
     }
 

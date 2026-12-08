@@ -1533,29 +1533,55 @@ export class TripsService {
    * и молча стереть его значит стереть чужую работу — это отдельное решение
    * заказчика, а не побочный эффект правки дат.
    *
-   * Дат нет (или начало не менялось) — рейсы не трогаем.
+   * **«Обратно» едет за концом похода, а не за началом** (08.12.2026,
+   * замечание владельца по «Идолу»). Зеркало пары теперь встаёт на
+   * `ends_at`, и если бы сдвиг считался только по началу, после переноса
+   * одного конца обратный рейс снова оказался бы вне похода — та же ошибка,
+   * из-за которой 18:15 дня начала было «вне похода». Поэтому «Туда»
+   * и заброски идут за началом, «Обратно» — за концом
+   * (`previousEndsAt`/`endsAt`). Обратная заброска — возвращение той же
+   * цепочки, поэтому тоже едет за концом.
+   *
+   * Дат нет (или даты не менялись) — рейсы не трогаем.
    */
   private async syncTransferLegDates(
     manager: EntityManager,
     tripId: string,
     previousStartsAt: Date | null,
     startsAt: Date | null,
+    previousEndsAt: Date | null,
+    endsAt: Date | null,
   ): Promise<void> {
     if (previousStartsAt === null || startsAt === null) return;
 
     const shiftDays = dayDistance(previousStartsAt, startsAt);
-    if (shiftDays === 0) return;
 
-    // Один `UPDATE` на все рейсы: их у похода единицы, и построчный проход
-    // здесь только ради того, чтобы у каждого рейса была своя ошибка.
-    await manager
-      .createQueryBuilder()
-      .update(TripTransferLeg)
-      .set({
-        departsAt: () => `"departs_at" + ${shiftDays} * interval '1 day'`,
-      })
-      .where('"trip_id" = :tripId', { tripId })
-      .execute();
+    /** Конец похода не сдвинулся (или его нет) — «Обратно» едет за началом. */
+    const backShiftDays =
+      previousEndsAt !== null && endsAt !== null
+        ? dayDistance(previousEndsAt, endsAt)
+        : shiftDays;
+
+    const shifts = [
+      { direction: 'there' as const, days: shiftDays },
+      { direction: 'back' as const, days: backShiftDays },
+    ].filter((shift) => shift.days !== 0);
+
+    if (shifts.length === 0) return;
+
+    // По одному `UPDATE` на направление: рейсов у похода единицы, и одной
+    // формулой с `CASE` это было бы труднее читать.
+    for (const shift of shifts) {
+      await manager
+        .createQueryBuilder()
+        .update(TripTransferLeg)
+        .set({
+          departsAt: () => `"departs_at" + ${shift.days} * interval '1 day'`,
+        })
+        .where('"trip_id" = :tripId', { tripId })
+        .andWhere('"direction" = :direction', { direction: shift.direction })
+        .execute();
+    }
   }
 
   /** `null` и `undefined` — «даты нет»; строка — момент времени. */
@@ -2451,12 +2477,15 @@ export class TripsService {
         if (datesChanged) {
           await this.syncRouteNightDates(manager, saved.id, startsAt, endsAt);
           // Рейс «Трансфера» — тоже не вечная запись: его время едет вместе
-          // с началом похода, иначе рейс остаётся вне новых дат.
+          // с началом похода, иначе рейс остаётся вне новых дат. «Обратно» —
+          // за концом, «Туда» и заброски — за началом.
           await this.syncTransferLegDates(
             manager,
             saved.id,
             previousStartsAt,
             startsAt,
+            previousEndsAt,
+            endsAt,
           );
         }
 

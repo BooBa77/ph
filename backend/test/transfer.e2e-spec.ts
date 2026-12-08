@@ -1784,6 +1784,141 @@ describe('Трансфер похода (e2e)', () => {
     }
   });
 
+  it('«туда-обратно» ставит «Обратно» на конец похода, а не на время «Туда»', async () => {
+    /**
+     * Замечание владельца по «Идолу» (08.12.2026): пара получала в «Обратно»
+     * то же время, что у «Туда» (в «Идоле» — 8 декабря 11:04 вместо конца
+     * 9 декабря 15:11), и ранний обратный рейс запирал окно «Туда»: рейс
+     * 18:15 дня начала отвечал «вне похода». Нужен `ends_at`.
+     *
+     * Правило одно и для создания пары, и для включения галочки на правке,
+     * поэтому проверяем оба пути: они идут через один `createMirror`.
+     */
+    await dataSource.query(
+      `UPDATE trips SET starts_at = $2, ends_at = $3 WHERE id = $1`,
+      [tripId, '2026-12-08T10:10:00.000Z', '2026-12-09T07:11:00.000Z'],
+    );
+
+    try {
+      const created = await createLeg(organizerToken, {
+        direction: 'there',
+        mode: 'car',
+        departsAt: '2026-12-08T02:00:00.000Z',
+        fromPlace: 'Иркутск, пара на конец',
+        toPlace: 'Витязь, пара на конец',
+        compensation: 'free',
+        isRoundTrip: true,
+      });
+
+      const source = created.legs.find(
+        (leg) => leg.isRoundTrip && leg.fromPlace === 'Иркутск, пара на конец',
+      )!;
+      const mirror = created.legs.find((leg) => leg.sourceLegId === source.id)!;
+
+      expect(mirror.direction).toBe('back');
+      expect(mirror.departsAt).toBe('2026-12-09T07:11:00.000Z');
+
+      // Тот же результат, если флаг включают на правке, а не при создании.
+      const plain = await createLeg(organizerToken, {
+        direction: 'there',
+        mode: 'bus',
+        departsAt: '2026-12-08T04:00:00.000Z',
+        fromPlace: 'Иркутск, галочка',
+        toPlace: 'Слюдянка, галочка',
+        compensation: 'ticket',
+        compensationAmountRub: 500,
+      });
+
+      const plainSource = plain.legs.find(
+        (leg) => leg.fromPlace === 'Иркутск, галочка',
+      )!;
+
+      const toggled = await request(app.getHttpServer())
+        .patch(`/api/trips/${tripId}/transfer/legs/${plainSource.id}`)
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({ isRoundTrip: true })
+        .expect(200);
+
+      const toggledMirror = toggled.body.legs.find(
+        (leg: { sourceLegId: string | null }) => leg.sourceLegId === plainSource.id,
+      );
+
+      expect(toggledMirror.departsAt).toBe('2026-12-09T07:11:00.000Z');
+    } finally {
+      await dataSource.query(
+        `UPDATE trips SET starts_at = NULL, ends_at = NULL WHERE id = $1`,
+        [tripId],
+      );
+    }
+  });
+
+  it('смена дат: «Туда» едет за началом, «Обратно» — за концом похода', async () => {
+    /**
+     * Страховка к предыдущему правилу (08.12.2026). Раньше все рейсы
+     * сдвигались на разницу начала: после переноса одного конца похода
+     * «Обратно» снова отставал бы — та же ошибка, из-за которой рейс
+     * дня начала оказывался «вне похода».
+     */
+    await dataSource.query(
+      `UPDATE trips SET starts_at = $2, ends_at = $3 WHERE id = $1`,
+      [tripId, '2026-12-08T10:10:00.000Z', '2026-12-09T07:11:00.000Z'],
+    );
+
+    try {
+      const before = await createLeg(organizerToken, {
+        direction: 'there',
+        mode: 'bus',
+        departsAt: '2026-12-08T02:00:00.000Z',
+        fromPlace: 'Иркутск, сдвиг начала',
+        toPlace: 'Витязь, сдвиг начала',
+        compensation: 'ticket',
+        compensationAmountRub: 700,
+      });
+
+      const thereLeg = before.legs.find(
+        (leg) => leg.fromPlace === 'Иркутск, сдвиг начала',
+      )!;
+
+      const backBody = await createLeg(organizerToken, {
+        direction: 'back',
+        mode: 'bus',
+        departsAt: '2026-12-09T05:00:00.000Z',
+        fromPlace: 'Витязь, сдвиг конца',
+        toPlace: 'Иркутск, сдвиг конца',
+        compensation: 'ticket',
+        compensationAmountRub: 700,
+      });
+
+      const backLeg = backBody.legs.find(
+        (leg) => leg.fromPlace === 'Витязь, сдвиг конца',
+      )!;
+
+      // Начало уезжает на два дня, конец — на три.
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${tripId}`)
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({
+          startsAt: '2026-12-10T10:10:00.000Z',
+          endsAt: '2026-12-12T07:11:00.000Z',
+        })
+        .expect(200);
+
+      const after = await plan(organizerToken);
+
+      expect(legOf(after, thereLeg.id)!.departsAt).toBe(
+        '2026-12-10T02:00:00.000Z',
+      );
+      expect(legOf(after, backLeg.id)!.departsAt).toBe(
+        '2026-12-12T05:00:00.000Z',
+      );
+    } finally {
+      await dataSource.query(
+        `UPDATE trips SET starts_at = NULL, ends_at = NULL WHERE id = $1`,
+        [tripId],
+      );
+    }
+  });
+
   it('чат трансфера видит только состав', async () => {
     const chats = await request(app.getHttpServer())
       .get(`/api/trips/${tripId}/chats`)
