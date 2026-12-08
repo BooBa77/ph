@@ -547,6 +547,34 @@ describe('TripTransfer', () => {
     )
   })
 
+  it('рейс «Туда» рано утром в день начала допустим: рамки похода — дни, а не моменты', async () => {
+    const trip: Trip = {
+      ...TRIP,
+      startsAt: new Date(2026, 10, 5, 5, 30).toISOString(),
+      endsAt: new Date(2026, 10, 7, 20, 0).toISOString(),
+    }
+    const wrapper = await mountTransfer(makePlan(), [], trip)
+
+    await wrapper.find('[data-test="transfer-add-there"]').trigger('click')
+    await wrapper.find('[data-test="transfer-departure-input"]').trigger('click')
+
+    // 03:00 в день начала: сервер считает это тем же днём, пикер раньше
+    // отказывал, потому что сравнивал момент с 05:30 (поход «Идол»).
+    const at = new Date(2026, 10, 5, 3, 0)
+    await openMonth(wrapper, at)
+    await wrapper.find('[data-test="datetime-day-5"]').trigger('click')
+    await wrapper.find('[data-test="datetime-hours"]').setValue('3')
+    await wrapper.find('[data-test="datetime-minutes"]').setValue('0')
+
+    expect(wrapper.find('[data-test="datetime-range"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="datetime-ok"]').trigger('click')
+
+    expect(wrapper.find('[data-test="transfer-departure-input"]').text()).toBe(
+      '2026-11-05 03:00',
+    )
+  })
+
   it('точки и время обязательны, и без них запроса нет', async () => {
     const wrapper = await mountTransfer()
 

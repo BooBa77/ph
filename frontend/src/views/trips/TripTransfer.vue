@@ -677,12 +677,25 @@ const draftWindow = computed<{ from?: string; to?: string }>(() => {
   return { from: maxOf(from), to: minOf(to) }
 })
 
+/**
+ * Рамки похода для пикера — **календарные дни**, а не моменты (08.12.2026).
+ *
+ * Сервер (`assertWithinTrip`) сравнивает дни: «автобус в шесть утра в день
+ * выезда — это тот же день, а не раньше похода» (заказчик 28.10.2026).
+ * Пока рамки были моментами начала и конца, пикер отказывал рейсу «Туда»
+ * в 08:00 в день начала: 08:00 < 14:10, человек видел «Эта дата вне
+ * похода», а «ОК» не срабатывала. Найдено на походе «Идол» 08.12.2026.
+ */
 const tripDayFrom = computed(() =>
-  props.trip.startsAt ? toLocalInput(props.trip.startsAt) : undefined,
+  props.trip.startsAt
+    ? `${toLocalInput(props.trip.startsAt).slice(0, 10)}T00:00`
+    : undefined,
 )
 
 const tripDayTo = computed(() =>
-  props.trip.endsAt ? toLocalInput(props.trip.endsAt) : undefined,
+  props.trip.endsAt
+    ? `${toLocalInput(props.trip.endsAt).slice(0, 10)}T23:59`
+    : undefined,
 )
 
 const isPublicMode = (mode: TransferMode) =>
