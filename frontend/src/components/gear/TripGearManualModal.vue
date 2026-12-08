@@ -305,6 +305,24 @@ async function save(): Promise<void> {
           </label>
         </div>
 
+        <!--
+          Справочник типов общий: завести новый может только админ. Раньше
+          из формы не было даже подсказки, где это делается, — заказчик
+          искал «Тип» внутри похода и не находил (08.12.2026). Ведём в новую
+          вкладку: незаполненная форма остаётся на месте.
+        -->
+        <p v-if="auth.user?.isAdmin" class="text-xs text-muted" data-test="manual-types-hint">
+          Нет нужного типа?
+          <a
+            href="/admin/gear-types"
+            target="_blank"
+            rel="noopener"
+            class="text-primary underline underline-offset-2"
+          >
+            Типы снаряжения заводятся в админке
+          </a>
+        </p>
+
         <label class="flex flex-col gap-1 text-xs text-muted">
           Название
           <input

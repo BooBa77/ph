@@ -1,6 +1,7 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 
 import { ApiError } from '@/api/errors'
 import type { GearGroup, GearItem, GearItemAttribute, GearList } from '@/types/gear'
@@ -272,7 +273,7 @@ async function mountSection(
   mockedTypes.fetchGearTypes.mockResolvedValue(types)
   mocked.fetchGearGroups.mockResolvedValue(groups)
 
-  const wrapper = mount(UserGear)
+  const wrapper = mount(UserGear, { global: { stubs: { RouterLink: RouterLinkStub } } })
   await flushPromises()
 
   return wrapper
@@ -287,6 +288,9 @@ function titles(wrapper: VueWrapper): string[] {
 
 describe('UserGear', () => {
   beforeEach(() => {
+    // Ссылка «Типы снаряжения» читает `auth.user.isAdmin` (08.12.2026):
+    // компоненту нужен активный store, как и в остальных экранах.
+    setActivePinia(createPinia())
     vi.clearAllMocks()
     mocked.createGearItem.mockResolvedValue(
       makeItem({ id: 'gear-new', title: 'Котелок', groupId: 4, groupCode: 'other' }),
@@ -333,7 +337,7 @@ describe('UserGear', () => {
     mockedTypes.fetchGearTypes.mockResolvedValue(TYPES)
     mockedVehicles.fetchVehicles.mockResolvedValue([])
 
-    const wrapper = mount(UserGear)
+    const wrapper = mount(UserGear, { global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
 
     expect(wrapper.find('[data-test="gear-group-name"]').text()).toContain('Рыбалка')
@@ -708,7 +712,7 @@ describe('UserGear', () => {
       new ApiError(500, 'Справочник недоступен', null),
     )
 
-    const wrapper = mount(UserGear)
+    const wrapper = mount(UserGear, { global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
 
     expect(wrapper.find('[data-test="gear-types-error"]').text()).toContain(
@@ -908,7 +912,7 @@ describe('UserGear', () => {
       ]),
     )
 
-    const wrapper = mount(UserGear)
+    const wrapper = mount(UserGear, { global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
 
     const ups = wrapper.findAll('[data-test="item-move-up"]')

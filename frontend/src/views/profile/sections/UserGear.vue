@@ -27,6 +27,7 @@ import {
 } from '@/types/trips'
 import GearAttributeFields from '@/components/gear/GearAttributeFields.vue'
 import GearGroupingModal from '@/components/gear/GearGroupingModal.vue'
+import { useAuthStore } from '@/stores/auth'
 import {
   buildGearAttributes,
   gearAttributeDrafts,
@@ -107,6 +108,15 @@ const error = ref<string | null>(null)
 /** Справочник типов: из него собраны выбор типа и поля характеристик. */
 const types = ref<GearType[]>([])
 const typesError = ref<string | null>(null)
+
+/**
+ * Типы заводит админ в `/admin/gear-types` — и до 08.12.2026 из
+ * «Снаряжения» туда не было ни одной дороги: заказчик создал тип «Таган»
+ * и не нашёл его в разделе. Ссылка видна только админу: остальным
+ * незачем видеть экран, который ответит 403.
+ */
+const auth = useAuthStore()
+const isAdmin = computed(() => auth.user?.isAdmin === true)
 
 /** Справочник личных групп вместе с их типами. */
 const groupsList = ref<GearGroup[]>([])
@@ -835,6 +845,20 @@ async function removeVehicleById(vehicle: Vehicle) {
       >
         Настройка группировки снаряжения
       </button>
+
+      <!--
+        Типы — общий справочник, а не личная настройка: заводятся в админке.
+        Ссылка рядом с группировкой, чтобы человек, искавший «где добавить
+        тип», нашёл её из «Снаряжения» (08.12.2026).
+      -->
+      <RouterLink
+        v-if="isAdmin"
+        to="/admin/gear-types"
+        class="cursor-pointer rounded-xl border border-border px-4 py-2 text-sm text-text transition-colors hover:border-primary"
+        data-test="gear-types-link"
+      >
+        Типы снаряжения
+      </RouterLink>
     </div>
 
     <!-- Новый предмет: тип задаёт характеристики и группу -->
