@@ -249,7 +249,7 @@ describe('RightRail — секции по походам', () => {
     ])
     // Заголовок секции — «поход {цель}», префикс добавляет клиент.
     expect(rail.get('[data-test="rail-toggle-trip-193"]').text()).toContain(
-      'поход Хамар-Дабан',
+      'Поход «Хамар-Дабан»',
     )
     expect(rail.get('[data-test="rail-count-trip-193"]').text()).toBe('1')
     expect(rail.get('[data-test="rail-count-trip-810"]').text()).toBe('1')

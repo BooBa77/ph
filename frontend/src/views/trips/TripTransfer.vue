@@ -89,7 +89,15 @@ import TripChat from '@/views/trips/TripChat.vue'
  * **Чата нет в шаблоне** отдельной кнопкой — он часть вкладки, как у
  * «Питания»: чат — тема вкладки.
  */
-const props = defineProps<{ trip: Trip }>()
+const props = defineProps<{
+  trip: Trip
+  /**
+   * Смотрю как приглашённый (09.12.2026): карточки трансфера читаю, но
+   * ничего не добавляю. Сервер такому человеку тоже отвечает 403 — кнопка
+   * «Добавить рейс» не должна обещать действие, которого нет.
+   */
+  guestMode?: boolean
+}>()
 
 const auth = useAuthStore()
 
@@ -1229,7 +1237,7 @@ const driverOptions = computed(() => {
               <div class="flex flex-wrap items-center gap-2">
                 <!-- Присоединиться: на рейс сразу, на чужое ТС заявкой -->
                 <button
-                  v-if="leg.joinStatus !== null"
+                  v-if="!guestMode && leg.joinStatus !== null"
                   type="button"
                   class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
                   :disabled="isSaving"
@@ -1334,6 +1342,7 @@ const driverOptions = computed(() => {
         </div>
 
         <button
+          v-if="!guestMode"
           type="button"
           class="cursor-pointer self-start rounded-xl px-3 py-2 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
           :class="section.button"

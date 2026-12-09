@@ -416,9 +416,10 @@ function defaultItems(): TripGearItem[] {
 async function mounted(
   canEdit = false,
   organizerUserId = ME,
+  guestMode = false,
 ): Promise<ReturnType<typeof mount>> {
   const wrapper = mount(TripGear, {
-    props: { trip: makeTrip(organizerUserId), canEdit },
+    props: { trip: makeTrip(organizerUserId), canEdit, guestMode },
   })
   await flushPromises()
 
@@ -533,6 +534,15 @@ describe('вкладка «Снаряжение» похода', () => {
     expect(wrapper.find('[data-test="gear-distribution"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="gear-taken"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="gear-backpack"]').exists()).toBe(true)
+  })
+
+  it('приглашённому личные секции не показываются (09.12.2026)', async () => {
+    const wrapper = await mounted(false, ME, true)
+
+    expect(wrapper.find('[data-test="gear-personal-section"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="gear-backpack"]').exists()).toBe(false)
+    // Общественное снаряжение читается: поход видно, править нечего.
+    expect(wrapper.find('[data-test="gear-public-section"]').exists()).toBe(true)
   })
 
   it('в заголовках секций количеств нет, а у списков — прогресс в свёрнутой секции', async () => {

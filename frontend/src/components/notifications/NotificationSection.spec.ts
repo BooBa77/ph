@@ -50,7 +50,7 @@ function mountSection(
   return mount(NotificationSection, {
     props: {
       sectionKey: 'trip-810',
-      title: 'поход Пик Черского',
+      title: 'Поход «Пик Черского»',
       items: options.items ?? [card()],
       open: options.open ?? true,
       expandedId: options.expandedId ?? null,
@@ -73,7 +73,7 @@ describe('NotificationSection', () => {
 
     expect(wrapper.find('[data-test="rail-section-trip-810"]').exists()).toBe(true)
     expect(wrapper.get('[data-test="rail-toggle-trip-810"]').text()).toContain(
-      'поход Пик Черского',
+      'Поход «Пик Черского»',
     )
     // Счётчик — карточки, а не непрочитанные сообщения.
     expect(wrapper.get('[data-test="rail-count-trip-810"]').text()).toBe('2')

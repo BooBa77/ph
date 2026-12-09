@@ -217,7 +217,7 @@ describe('MobileMessages — секции походов', () => {
       panel.find('[data-test="mobile-messages-section-trip-810"]').exists(),
     ).toBe(true)
     expect(panel.get('[data-test="mobile-messages-toggle-trip-193"]').text()).toContain(
-      'поход Хамар-Дабан',
+      'Поход «Хамар-Дабан»',
     )
     expect(panel.find('[data-test="mobile-messages-card-1"]').exists()).toBe(true)
     expect(panel.find('[data-test="mobile-messages-card-3"]').exists()).toBe(true)

@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
@@ -186,6 +187,80 @@ describe('TripView и мобильное меню', () => {
 
     expect(wrapper.find('[data-test="transfer-stub"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="guest-stub"]').exists()).toBe(false)
+  })
+
+  /**
+   * 09.12.2026: после сохранения ролей `load()` перечитывает вкладки, и
+   * раньше он снова применял `?tab=` из адреса. Если человек пришёл по
+   * ссылке `?tab=transfer`, его выбрасывало в «Трансфер» из «Участников».
+   */
+  it('после сохранения ролей остаётся на «Участниках», а не возвращается в ?tab=transfer', async () => {
+    const { wrapper } = await mountTrip('/trips/1?tab=transfer')
+
+    expect(wrapper.find('[data-test="transfer-stub"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="tab-members"]').trigger('click')
+    expect(wrapper.find('[data-test="members-stub"]').exists()).toBe(true)
+
+    // Так вкладка сообщает о сохранении ролей: родитель зовёт load().
+    const membersStub = wrapper.findComponent(
+      '[data-test="members-stub"]',
+    ) as VueWrapper
+    membersStub.vm.$emit('changed')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="members-stub"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="transfer-stub"]').exists()).toBe(false)
+  })
+
+  /**
+   * 09.12.2026: приглашённый — гость внутри похода. Меню собирается только
+   * из ответа сервера, поэтому «Дневника» и «Аптечки» в нём нет, а секциям
+   * передаётся `guest-mode`: личные блоки и создание карточек выключены.
+   */
+  it('приглашённому меню без «Дневника» и «Аптечки», секции — в гостевом режиме', async () => {
+    mocks.fetchTripTabs.mockResolvedValue([
+      { code: 'guest', canEdit: false },
+      { code: 'members', canEdit: false },
+      { code: 'transfer', canEdit: false },
+      { code: 'route', canEdit: false },
+      { code: 'meals', canEdit: false },
+      { code: 'gear', canEdit: false },
+      { code: 'finance', canEdit: false },
+    ] satisfies TripTabPermission[])
+    mocks.listParticipants.mockResolvedValue([
+      {
+        userId: 'u-1',
+        displayName: 'Тест',
+        avatarUrl: null,
+        status: 'invited',
+        roles: [],
+        isOrganizer: false,
+        isVirtual: false,
+        createdAt: '2026-10-14T10:00:00.000Z',
+        updatedAt: '2026-10-14T10:00:00.000Z',
+      } satisfies TripParticipant,
+    ])
+
+    const { wrapper } = await mountTrip()
+
+    expect(wrapper.find('[data-test="tab-diary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tab-firstAid"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="tab-meals"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="meals-stub"]').attributes('guest-mode'),
+    ).toBe('true')
+
+    await wrapper.get('[data-test="tab-gear"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="gear-stub"]').attributes('guest-mode'),
+    ).toBe('true')
+
+    await wrapper.get('[data-test="tab-finance"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="finance-stub"]').attributes('chat-only'),
+    ).toBe('true')
   })
 
   it('отдаёт вкладки в мобильное меню', async () => {

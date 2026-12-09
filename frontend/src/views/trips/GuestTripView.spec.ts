@@ -441,6 +441,44 @@ describe('GuestTripView', () => {
     expect(mocked.deleteRequest).toHaveBeenCalledWith('7', 'u-anna')
   })
 
+  it('приглашённому не показывает «Заявка отправлена» — его позвали, а не он просился', async () => {
+    auth.user = { id: 'u-anna', displayName: 'Анна' }
+    mocked.fetchGuestTrip.mockResolvedValue(
+      makeGuest({
+        participants: [
+          {
+            userId: 'u-anna',
+            displayName: 'Анна',
+            avatarUrl: null,
+            status: 'invited',
+            roles: [],
+            isOrganizer: false,
+            isVirtual: false,
+            createdAt: '2026-10-14T10:00:00.000Z',
+            updatedAt: '2026-10-14T10:00:00.000Z',
+          },
+        ],
+      }),
+    )
+    // Тикет приглашения лежит в том же списке, что и заявки.
+    mocked.listRequests.mockResolvedValue([
+      {
+        userId: 'u-anna',
+        displayName: 'Анна',
+        avatarUrl: null,
+        direction: 'invite',
+        message: null,
+        createdByUserId: 'u-1',
+        createdAt: '2026-11-27T03:00:00.000Z',
+      },
+    ])
+
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-test="guest-my-request"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guest-apply"]').exists()).toBe(false)
+  })
+
   it('участнику кнопки заявки нет', async () => {
     auth.user = { id: 'u-1', displayName: 'Сергей' }
     mocked.fetchGuestTrip.mockResolvedValue(

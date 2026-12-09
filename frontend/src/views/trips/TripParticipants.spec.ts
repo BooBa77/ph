@@ -483,6 +483,18 @@ describe('TripParticipants', () => {
     expect(mocks.deleteRequest).toHaveBeenCalledWith('7', ME)
   })
 
+  it('у приглашённого нет «Заявки отправлена» — только блок приглашения', async () => {
+    signIn(ME)
+    const wrapper = await open([person({ userId: ORGANIZER, isOrganizer: true }), person({ status: 'invited' })], [
+      // Тикет приглашения приходит в тот же список, что и заявки.
+      ticket({ userId: ME, direction: 'invite', createdByUserId: ORGANIZER }),
+    ])
+
+    // Раньше `myRequest` брал любой тикет и показывал «Заявка отправлена…».
+    expect(wrapper.find('[data-test="my-request"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="my-invitation"]').exists()).toBe(true)
+  })
+
   it('организатор принимает и отклоняет заявки', async () => {
     signIn(ORGANIZER)
     const wrapper = await open([person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true })], [
@@ -593,6 +605,11 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="my-invitation"]').exists()).toBe(true)
     // Свой статус кнопками не меняется, пока на приглашение не ответили.
     expect(wrapper.find('[data-test="my-status"]').exists()).toBe(false)
+    // Ответ называется «Не получается», а не «Не пойду» (09.12.2026).
+    expect(wrapper.get('[data-test="decline-invite"]').text()).toBe('Не получается')
+    // Пока не ответил — блок яркий: рамка primary и крупные кнопки.
+    expect(wrapper.get('[data-test="my-invitation"]').classes()).toContain('border-primary')
+    expect(wrapper.get('[data-test="accept-invite"]').classes()).toContain('text-base')
 
     await wrapper.find('[data-test="accept-invite"]').trigger('click')
     await flushPromises()
@@ -989,6 +1006,24 @@ describe('TripParticipants', () => {
     const wrapper = await open([person({ userId: ORGANIZER, isOrganizer: true })], [], TRIP, false)
 
     expect(wrapper.find(`[data-test="roles-${ORGANIZER}"]`).exists()).toBe(false)
+  })
+
+  it('приглашённому роль не назначают — кнопки «Роли» нет', async () => {
+    signIn(ORGANIZER)
+    const wrapper = await open(
+      [
+        person({ userId: ORGANIZER, displayName: 'Я', isOrganizer: true }),
+        person({ userId: 'u-invited', displayName: 'Анна', status: 'invited' }),
+      ],
+      [],
+      TRIP,
+      true,
+    )
+
+    // Кнопка есть у идущего и нет у приглашённого: роль — обязательство
+    // перед походом, а ответа на приглашение ещё нет (09.12.2026).
+    expect(wrapper.find('[data-test="roles-u-invited"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-test="roles-${ORGANIZER}"]`).exists()).toBe(true)
   })
 
   it('роль видна у имени участника', async () => {

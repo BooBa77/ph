@@ -383,8 +383,8 @@ let currentPlan: TripMealPlan
 /** Личный план: ответы личных ручек тоже должны быть согласованы. */
 let currentMyPlan: TripMealPlan
 
-async function mountMeals(canEdit = true) {
-  const wrapper = mount(TripMeals, { props: { trip: TRIP, canEdit } })
+async function mountMeals(canEdit = true, guestMode = false) {
+  const wrapper = mount(TripMeals, { props: { trip: TRIP, canEdit, guestMode } })
   await flushPromises()
 
   return wrapper
@@ -1425,6 +1425,18 @@ describe('TripMeals', () => {
     // Содержимое осталось внутри своих секций.
     expect(sections[0]!.findAll('[data-test="meal-day"]')).toHaveLength(2)
     expect(sections[1]!.findAll('[data-test="package"]')).toHaveLength(2)
+  })
+
+  it('приглашённому не показывает «Пакеты» и личные блоки (09.12.2026)', async () => {
+    // Приглашённый не идёт, поэтому личный слой сервер ему не отдаёт.
+    mocks.fetchMyMealPlan.mockRejectedValue(new Error('не идёт'))
+    const wrapper = await mountMeals(false, true)
+
+    // Раскладку читает, но личной фасовки и личных продуктов у гостя нет.
+    expect(wrapper.find('[data-test="schedule"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="packages"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Блюда мои')
+    expect(wrapper.text()).not.toContain('Продукты мои')
   })
 
   it('свёрнутость плашек, фасовки и секций переживает переход на другую закладку', async () => {

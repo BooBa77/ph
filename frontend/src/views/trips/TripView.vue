@@ -131,6 +131,17 @@ const permissions = ref<TripTabPermission[]>([])
 const activeTab = ref<TripTabCode>('guest')
 
 /**
+ * Какую `?tab=` уже применили (09.12.2026).
+ *
+ * `load()` зовут не только на входе: после сохранения ролей, правки дат,
+ * SSE-события. Если каждый раз читать `?tab=` из адреса, организатора
+ * выбрасывает на вкладку из старой ссылки — после смены ролей он оказывался
+ * в «Трансфере», хотя нажимал «Сохранить» в «Участниках». Адрес — просьба
+ * **на входе** и при смене `tab`, а не на каждое перечитывание.
+ */
+const requestedTabApplied = ref<string | null>(null)
+
+/**
  * Что показать в меню: только то, что вернул бэкенд. Своего списка
  * у фронта нет — иначе права и видимость разошлись бы с сервером.
  */
@@ -152,7 +163,16 @@ const displayTabs = computed<{ code: TripTabCode; label: string; available: bool
  */
 function applyRequestedTab(): void {
   const requested = route.query.tab
-  if (typeof requested !== 'string') return
+  if (typeof requested !== 'string') {
+    requestedTabApplied.value = null
+
+    return
+  }
+
+  // Уже применили этот же `?tab=` — оставляем текущую вкладку, даже если
+  // load() позвали после сохранения ролей или чужой правки.
+  if (requested === requestedTabApplied.value) return
+  requestedTabApplied.value = requested
 
   const tab = displayTabs.value.find((item) => item.code === requested)
   if (tab && tab.available) activeTab.value = tab.code
@@ -432,7 +452,17 @@ async function load(id: string) {
 
   // Когда вкладку просил адрес (`?tab=transfer` после правки дат), открываем
   // именно её — но только теперь, когда список доступного известен.
+  // Повторный load() (сохранение ролей, SSE) адрес уже не перечитывает.
   applyRequestedTab()
+
+  /**
+   * Текущая вкладка остаётся, если она ещё доступна: после смены ролей или
+   * правки прав сервер мог закрыть раздел, и тогда честнее уйти на
+   * «Гостевую», чем показывать пустоту.
+   */
+  if (!permissions.value.some((permission) => permission.code === activeTab.value)) {
+    activeTab.value = 'guest'
+  }
 
   // Организатор — после похода и необязательной частью: без него страница
   // показывается, а «кто ведёт» просто не появляется.
@@ -558,6 +588,9 @@ watch(
     // для всех. Вкладки прошлого похода к нему не относятся, а «Питание»
     // чужого похода показывать нечего.
     activeTab.value = 'guest'
+    // `?tab=` — просьба на входе в этот поход. Повторный load() того же
+    // похода её уже не применяет (09.12.2026).
+    requestedTabApplied.value = null
     actionError.value = null
     prefetchedAt.value = null
     // «Вопрос при входе» возвращается на каждом входе в поход, а не на
@@ -638,6 +671,17 @@ async function toggleRecruitment() {
  * Не загрузилось — просто не показываем вопрос, вкладки от него не зависят.
  */
 const myParticipant = ref<TripParticipant | null>(null)
+
+/**
+ * Смотрю поход как приглашённый (09.12.2026).
+ *
+ * Пока человек не ответил на приглашение, экран — гостевой внутри похода:
+ * разделы видны, но личные секции не показываются, «Бухгалтерия» — только
+ * чат, в «Трансфере» нет кнопок создания. Сервер уже отдал `canEdit: false`
+ * и спрятал «Дневник»/«Аптечку»; этот флаг нужен секциям, которые
+ * рисуются по своей строке состава, а не по праву вкладки.
+ */
+const isInvitedGuest = computed(() => myParticipant.value?.status === 'invited')
 
 /**
  * Человек в составе, а не гость.
@@ -1075,17 +1119,31 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
         v-else-if="activeTab === 'meals'"
         :trip="trip"
         :can-edit="canEditMeals"
+        :guest-mode="isInvitedGuest"
       />
 
-      <TripTransfer v-else-if="activeTab === 'transfer'" :trip="trip" />
+      <TripTransfer
+        v-else-if="activeTab === 'transfer'"
+        :trip="trip"
+        :guest-mode="isInvitedGuest"
+      />
 
       <TripRoute v-else-if="activeTab === 'route'" :trip="trip" />
 
-      <TripGear v-else-if="activeTab === 'gear'" :trip="trip" :can-edit="canEditGear" />
+      <TripGear
+        v-else-if="activeTab === 'gear'"
+        :trip="trip"
+        :can-edit="canEditGear"
+        :guest-mode="isInvitedGuest"
+      />
 
       <TripFirstAid v-else-if="activeTab === 'firstAid'" :trip="trip" />
 
-      <TripFinance v-else-if="activeTab === 'finance'" :trip-id="trip.id" />
+      <TripFinance
+        v-else-if="activeTab === 'finance'"
+        :trip-id="trip.id"
+        :chat-only="isInvitedGuest"
+      />
 
       <TripDiary v-else-if="activeTab === 'diary'" :trip="trip" />
 

@@ -94,6 +94,17 @@ const isParticipantRequest = computed(
   () => item.value.kind === 'participant_request',
 )
 
+/**
+ * Приглашение в поход — одна кнопка «Посмотреть» (09.12.2026).
+ *
+ * Заказчик: «ОК» в этой карточке читается как «игнор» — приглашение
+ * закрывали, не заходя в поход. Теперь карточка ведёт в «Участники», где
+ * лежит блок «Тебя пригласили» с ответом, и **не архивируется кнопкой**:
+ * закрыть её можно двойной галочкой секции или крестиком-«ОК» на других
+ * карточках — у приглашения такого действия нет.
+ */
+const isTripInvite = computed(() => item.value.kind === 'trip_invite')
+
 const canActOnRequest = computed(
   () =>
     isParticipantRequest.value &&
@@ -150,9 +161,13 @@ const genericTab = computed(() => {
 })
 
 /** Подпись кнопки перехода: «Трансфер», «Ночёвки», «Питание»… */
-const genericTabLabel = computed(() =>
-  genericTab.value === null ? '' : tripTabLabel(genericTab.value),
-)
+const genericTabLabel = computed(() => {
+  // У приглашения кнопка называется действием, а не вкладкой: «Участники»
+  // рядом с «ОК» читались как «зайти или проигнорировать».
+  if (isTripInvite.value) return 'Посмотреть'
+
+  return genericTab.value === null ? '' : tripTabLabel(genericTab.value)
+})
 
 /**
  * «ОК» есть у всего, что сервер закрывает.
@@ -166,7 +181,10 @@ const canMarkOk = computed(
     !isTransfer.value &&
     !isPaymentRequest.value &&
     // Заявку не закрывают «ОК»: она уходит, когда её приняли или отклонили.
-    !isParticipantRequest.value,
+    !isParticipantRequest.value &&
+    // Приглашение не архивируется «ОК» (09.12.2026): у карточки одно
+    // действие — «Посмотреть», закрытие — двойной галочкой секции.
+    !isTripInvite.value,
 )
 
 /**

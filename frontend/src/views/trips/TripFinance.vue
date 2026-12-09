@@ -76,14 +76,22 @@ import TripFinanceExpenseModal from '@/views/trips/TripFinanceExpenseModal.vue'
  * из них иначе осталась бы со старым балансом — `actorId` не говорит, какая
  * именно вкладка сделала изменение.
  */
-const props = defineProps<{ tripId: string }>()
+const props = defineProps<{
+  tripId: string
+  /**
+   * Приглашённому «Бухгалтерия» — только чат (09.12.2026): расходы, доли
+   * и залоги — дело идущих, а вопросы задать можно. Данные не грузим вовсе,
+   * поэтому приглашённый не видит и чужих сумм.
+   */
+  chatOnly?: boolean
+}>()
 
 const auth = useAuthStore()
 const offline = useOfflineStore()
 const meId = computed(() => auth.user?.id ?? '')
 
 const finance = ref<TripFinance | null>(null)
-const isLoading = ref(true)
+const isLoading = ref(!props.chatOnly)
 const error = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const busyCompensation = ref<string | null>(null)
@@ -139,7 +147,13 @@ async function load(): Promise<void> {
   if (!isLoading.value && !offline.isOffline) void flushQueuedExpenses()
 }
 
-watch(() => props.tripId, load, { immediate: true })
+watch(
+  () => [props.tripId, props.chatOnly] as const,
+  ([, chatOnly]) => {
+    if (!chatOnly) void load()
+  },
+  { immediate: true },
+)
 
 /**
  * Отправить очередь офлайн-чеков, когда связь вернулась (19.11.2026).
@@ -800,13 +814,18 @@ async function requestPaymentsSend(): Promise<void> {
 
 <template>
   <section class="flex flex-col gap-3" data-test="trip-finance">
-    <p v-if="isLoading" class="text-sm text-muted" data-test="finance-loading">
-      Загружаем бухгалтерию…
-    </p>
+    <!--
+      Приглашённому — только чат (09.12.2026): расходы и залоги его не
+      касаются, пока он не сказал «иду». Данные при этом не запрашиваются.
+    -->
+    <template v-if="!chatOnly">
+      <p v-if="isLoading" class="text-sm text-muted" data-test="finance-loading">
+        Загружаем бухгалтерию…
+      </p>
 
-    <p v-else-if="error" class="text-sm text-muted" data-test="finance-error">{{ error }}</p>
+      <p v-else-if="error" class="text-sm text-muted" data-test="finance-error">{{ error }}</p>
 
-    <template v-else-if="finance && me">
+      <template v-else-if="finance && me">
       <!--
         «Твой баланс» — первое, что человек ищет в этой вкладке. Цифра стоит
         в той же строке: «Вы должны 500 ₽» заказчик забраковал — знак и цвет
@@ -1306,6 +1325,7 @@ async function requestPaymentsSend(): Promise<void> {
         @stale="onDepositStale"
         @close="depositTransferOpen = false"
       />
+    </template>
     </template>
 
     <!-- Чат — тема вкладки, как у «Снаряжения» и остальных. -->

@@ -70,7 +70,15 @@ import {
  * и выезда: края не подрезаем (`meals.md` §5.4). Пусть завхоз сам решит,
  * что заполнять, — а сдвиг начала похода не удаляет уже сделанную раскладку.
  */
-const props = defineProps<{ trip: Trip; canEdit?: boolean }>()
+const props = defineProps<{
+  trip: Trip
+  canEdit?: boolean
+  /**
+   * Смотрю как приглашённый (09.12.2026): раскладку читаю, но личной
+   * фасовки и личных продуктов у меня нет — секцию «Пакеты» не показываем.
+   */
+  guestMode?: boolean
+}>()
 
 const auth = useAuthStore()
 
@@ -2492,8 +2500,10 @@ onMounted(() => {
 
       <!-- Фасовка: пакеты. Свёртывается так же, как раскладка; свой
            фиолетовый фон отличает её от раскладки. Свёрнутость помним
-           на поход (19.11.2026) -->
+           на поход (19.11.2026). Приглашённому секция не показывается
+           (09.12.2026): это личные пакеты для сборки рюкзака. -->
       <details
+        v-if="!guestMode"
         :open="!isSectionHidden('packages')"
         class="flex flex-col gap-3 rounded-2xl border border-violet-300 bg-violet-100 p-3"
         data-test="packages"

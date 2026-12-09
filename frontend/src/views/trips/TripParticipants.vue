@@ -286,6 +286,15 @@ const myStatuses = computed(() =>
   MY_STATUSES.filter((value) => !(value === 'declined' && me.value?.isOrganizer)),
 )
 
+/**
+ * Готовность ещё не выбрана — `maybe` («Пока не решил», 09.12.2026).
+ *
+ * Заказчик: у приглашённого кнопки ответа яркие, пока он не ответил,
+ * и то же — у участника, который ещё не выбрал готовность. После клика
+ * блок становится обычным: человек сказал, и подсвечивать больше нечего.
+ */
+const readinessUndecided = computed(() => me.value?.status === 'maybe')
+
 /** Показывать ли присутствие в строке: до старта «не отметился» — шум. */
 function showPresence(person: TripParticipant): boolean {
   if (person.status === 'declined') return false
@@ -385,9 +394,19 @@ const canBringPeople = computed(
         me.value?.status === 'going')),
 )
 
-/** Моя заявка, если я её подавал и она ещё висит. */
+/**
+ * Моя заявка, если я её подавал и она ещё висит.
+ *
+ * Только `direction === 'apply'` (09.12.2026): тикет приглашения приходит
+ * в тот же список, и без фильтра приглашённый видел «Заявка отправлена,
+ * ждём ответа организатора» — хотя это его позвали, а не он просился.
+ */
 const myRequest = computed(
-  () => requests.value.find((request) => request.userId === auth.user?.id) ?? null,
+  () =>
+    requests.value.find(
+      (request) =>
+        request.direction === 'apply' && request.userId === auth.user?.id,
+    ) ?? null,
 )
 
 /** Заявки решают организатор и соорганизатор: им и показываем. */
@@ -1180,9 +1199,19 @@ async function inviteGroup(): Promise<void> {
       <div
         v-else-if="me && me.status !== 'invited'"
         class="flex flex-col gap-2"
+        :class="
+          readinessUndecided
+            ? 'rounded-2xl border-2 border-primary bg-primary/5 p-4 shadow-sm'
+            : ''
+        "
         data-test="my-status"
       >
-        <span class="text-sm text-muted">Иду ли я</span>
+        <span
+          class="text-sm"
+          :class="readinessUndecided ? 'font-semibold text-primary' : 'text-muted'"
+        >
+          Иду ли я
+        </span>
         <div class="flex flex-wrap gap-2">
           <button
             v-for="value in myStatuses"
@@ -1190,9 +1219,13 @@ async function inviteGroup(): Promise<void> {
             type="button"
             class="cursor-pointer rounded-xl border px-3 py-2 text-sm transition-colors disabled:opacity-60"
             :class="
-              me.status === value
-                ? 'border-primary font-medium text-primary'
-                : 'border-border bg-field text-text hover:border-primary'
+              readinessUndecided
+                ? me.status === value
+                  ? 'border-primary bg-primary font-semibold text-white'
+                  : 'border-primary bg-field font-semibold text-primary hover:bg-primary hover:text-white'
+                : me.status === value
+                  ? 'border-primary font-medium text-primary'
+                  : 'border-border bg-field text-text hover:border-primary'
             "
             :disabled="pendingUserId !== null || (value === 'going' && !canSetGoing)"
             :data-test="`my-status-${value}`"
@@ -1591,31 +1624,38 @@ async function inviteGroup(): Promise<void> {
         </div>
       </div>
 
-      <!-- Отправленное приглашение себе: приглашённый видит свои кнопки -->
+      <!--
+        Отправленное приглашение себе: приглашённый видит свои кнопки.
+        Пока он не ответил, это самое важное на экране (09.12.2026):
+        заметный контейнер и крупные кнопки. После ответа блок исчезает —
+        человек уже сказал, и подсвечивать нечего.
+      -->
       <div
         v-if="me && me.status === 'invited'"
-        class="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface p-3"
+        class="flex flex-col gap-3 rounded-2xl border-2 border-primary bg-primary/5 p-4 shadow-sm"
         data-test="my-invitation"
       >
-        <span class="text-sm text-text">Тебя пригласили в поход.</span>
-        <button
-          type="button"
-          class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-          :disabled="pendingUserId !== null"
-          data-test="accept-invite"
-          @click="accept(auth.user?.id ?? '', 'going')"
-        >
-          Иду
-        </button>
-        <button
-          type="button"
-          class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
-          :disabled="pendingUserId !== null"
-          data-test="decline-invite"
-          @click="closeTicket(auth.user?.id ?? '')"
-        >
-          Не пойду
-        </button>
+        <span class="text-base font-semibold text-text">Тебя пригласили в поход.</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border-2 border-primary bg-primary px-5 py-3 text-base font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            :disabled="pendingUserId !== null"
+            data-test="accept-invite"
+            @click="accept(auth.user?.id ?? '', 'going')"
+          >
+            Иду
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border-2 border-primary bg-surface px-5 py-3 text-base font-semibold text-primary transition-colors hover:bg-primary hover:text-white disabled:opacity-60"
+            :disabled="pendingUserId !== null"
+            data-test="decline-invite"
+            @click="closeTicket(auth.user?.id ?? '')"
+          >
+            Не получается
+          </button>
+        </div>
       </div>
 
       <!-- Состав -->
@@ -1764,7 +1804,7 @@ async function inviteGroup(): Promise<void> {
               </button>
 
               <button
-                v-if="canManageRoles && !person.isVirtual"
+                v-if="canManageRoles && !person.isVirtual && person.status !== 'invited'"
                 type="button"
                 class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-60"
                 :disabled="pendingUserId !== null"

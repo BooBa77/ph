@@ -674,6 +674,32 @@ describe('NotificationCard', () => {
     }
   })
 
+  /**
+   * Приглашение (09.12.2026): одна кнопка «Посмотреть», без «ОК».
+   *
+   * «ОК» рядом с «Участники» читался владельцем как «игнорировать»: карточку
+   * закрывали, не заходя в поход. Теперь единственное действие ведёт
+   * в «Участники», где приглашённый отвечает, а карточка не архивируется.
+   */
+  it('приглашение в поход: одна кнопка «Посмотреть», без «ОК»', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'invite',
+        kind: 'trip_invite',
+        title: 'поход Сибиряк',
+        conversationId: null,
+        compensationId: null,
+      }),
+    )
+
+    expect(wrapper.get('[data-test="rail-go-tab"]').text()).toBe('Посмотреть')
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="rail-go-tab"]').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({ path: '/trips/193', query: { tab: 'members' } })
+    expect(notificationsApi.closeNotification).not.toHaveBeenCalled()
+  })
+
   it('у созданного альманаха те же действия, что у изменённого', async () => {
     const wrapper = mountCard(
       notification({

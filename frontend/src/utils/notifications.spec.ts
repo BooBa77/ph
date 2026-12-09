@@ -56,9 +56,10 @@ beforeEach(() => {
 })
 
 describe('заголовки секций', () => {
-  it('у похода — «поход {цель}», а имя без цели не получает второй префикс', () => {
-    expect(tripSectionTitle('Пик Черского')).toBe('поход Пик Черского')
-    expect(tripSectionTitle('поход #5')).toBe('поход #5')
+  it('у похода — «Поход «{цель}»», а имя без цели — без кавычек', () => {
+    expect(tripSectionTitle('Пик Черского')).toBe('Поход «Пик Черского»')
+    expect(tripSectionTitle('Сибиряк')).toBe('Поход «Сибиряк»')
+    expect(tripSectionTitle('поход #5')).toBe('Поход #5')
     expect(PERSONAL_SECTION_TITLE).toBe('Сообщения')
   })
 })

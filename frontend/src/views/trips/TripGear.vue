@@ -122,8 +122,14 @@ const props = withDefaults(
     trip: Trip
     /** Правит ли смотрящий снаряжение: статусы и удаление чужих вещей. */
     canEdit?: boolean
+    /**
+     * Смотрю как приглашённый (09.12.2026): личные секции «Личное
+     * снаряжение» и «Мой рюкзак» не показываются — приглашённый ещё не
+     * идёт, и личный слой ему не отдаётся.
+     */
+    guestMode?: boolean
   }>(),
-  { canEdit: false },
+  { canEdit: false, guestMode: false },
 )
 
 const auth = useAuthStore()
@@ -2387,8 +2393,10 @@ const excludedIds = computed(() => {
         </div>
       </details>
 
-      <!-- Личное снаряжение — синее, как «Питание» и «Спальник» -->
+      <!-- Личное снаряжение — синее, как «Питание» и «Спальник».
+           Приглашённому не показывается (09.12.2026): он ещё не идёт. -->
       <details
+        v-if="!guestMode"
         :open="isSectionOpen('personal')"
         class="flex flex-col gap-3 rounded-2xl border border-blue-300 bg-blue-100 p-3"
         data-test="gear-personal-section"
@@ -2671,8 +2679,10 @@ const excludedIds = computed(() => {
         «Питания». Подытоги — словами: пусто, «вес не указан», иначе
         «{} кг» по взвешенным строкам. Ключ свёрнутости остался `backpack`,
         поэтому привычка с прошлых версий не сбрасывается.
+        Приглашённому не показывается (09.12.2026): рюкзака у него ещё нет.
       -->
       <details
+        v-if="!guestMode"
         :open="isSectionOpen('backpack')"
         class="flex flex-col gap-3 rounded-2xl border border-orange-900 bg-orange-100 p-3"
         data-test="gear-backpack"
