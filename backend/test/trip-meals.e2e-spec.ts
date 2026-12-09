@@ -1397,6 +1397,136 @@ describe('Питание похода (e2e)', () => {
   });
 
   /**
+   * Общественная раскладка при смене и уходе завхоза (09.12.2026).
+   *
+   * Владелец проверил живьём: у похода «Сибиряк» завхоз — приглашённая Анна,
+   * и при смене/уходе завхоза общественная раскладка пропадала. В коде
+   * уборки участника удаления раскладки нет, поэтому здесь закреплено
+   * правило: строки и блюда живут, а количества считаются от числа едоков
+   * при чтении — отдельного «граммового» поля в базе нет.
+   */
+  describe('раскладка при смене и уходе завхоза', () => {
+    let caretakerTripId: string;
+
+    beforeAll(async () => {
+      const trip = await call('post', '/api/trips', organizerToken)
+        .send({
+          goalObjectId: Number(objectId),
+          status: 'decided',
+          startsAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          endsAt: new Date(Date.now() + 34 * 86_400_000).toISOString(),
+        })
+        .expect(201);
+      caretakerTripId = trip.body.id as string;
+
+      // Состав — напрямую: приглашения проверены в `trips.e2e-spec.ts`.
+      await dataSource.query(
+        `INSERT INTO trip_participants (trip_id, user_id, status)
+         VALUES ($1, $2, 'going'), ($1, $3, 'going')`,
+        [caretakerTripId, memberId, strangerId],
+      );
+    });
+
+    afterAll(async () => {
+      if (caretakerTripId) {
+        await dataSource.query('DELETE FROM trips WHERE id = $1', [
+          caretakerTripId,
+        ]);
+      }
+    });
+
+    it('строки на месте после смены завхоза и ухода, количества — от едоков', async () => {
+      const planOf = async (): Promise<Record<string, unknown>> =>
+        (
+          await call(
+            'get',
+            `/api/trips/${caretakerTripId}/meal-plan`,
+            organizerToken,
+          ).expect(200)
+        ).body as Record<string, unknown>;
+
+      /** Ручная строка в общий слой: её ставит завхоз. */
+      const addLine = (token: string) =>
+        call(
+          'post',
+          `/api/trips/${caretakerTripId}/meals/1/breakfast/lines`,
+          token,
+        ).send({ name: gramName, amount: 120 });
+
+      // Завхоз — участник; он же ставит своё блюдо и ручную строку.
+      await call(
+        'put',
+        `/api/trips/${caretakerTripId}/participants/${memberId}/roles`,
+        organizerToken,
+      )
+        .send({ roleCodes: ['quartermaster'] })
+        .expect(200);
+
+      await call(
+        'post',
+        `/api/trips/${caretakerTripId}/meals/1/breakfast/dishes`,
+        memberToken,
+      )
+        .send({ dishId: memberDishId })
+        .expect(201);
+      await addLine(memberToken).expect(200);
+
+      const before = await planOf();
+      // Едоков трое: рецепт 50 × 3 = 150, ручная строка 120 — итого 270.
+      expect(mealProduct(before, 1, 'breakfast', gramName).amount).toBe(270);
+
+      // Смена завхоза: роль уходит, у похода появляется новый завхоз.
+      await call(
+        'put',
+        `/api/trips/${caretakerTripId}/participants/${memberId}/roles`,
+        organizerToken,
+      )
+        .send({ roleCodes: [] })
+        .expect(200);
+      await call(
+        'put',
+        `/api/trips/${caretakerTripId}/participants/${strangerId}/roles`,
+        organizerToken,
+      )
+        .send({ roleCodes: ['quartermaster'] })
+        .expect(200);
+
+      const afterSwap = await planOf();
+      expect(mealProduct(afterSwap, 1, 'breakfast', gramName).amount).toBe(270);
+      expect(
+        (afterSwap.meals as Array<{ dayIndex: number; kind: string; dishes: unknown[] }>)
+          .find((meal) => meal.dayIndex === 1 && meal.kind === 'breakfast')!
+          .dishes,
+      ).toHaveLength(1);
+
+      // Завхоз уходит из похода: строки и блюдо остаются, едоков двое.
+      await call(
+        'delete',
+        `/api/trips/${caretakerTripId}/participants/${memberId}`,
+        organizerToken,
+      ).expect(204);
+
+      const afterLeave = await planOf();
+      // Рецепт 50 × 2 = 100, ручная строка 120 — итого 220.
+      expect(mealProduct(afterLeave, 1, 'breakfast', gramName).amount).toBe(220);
+
+      // В базе ничего не стёрлось: блюдо и строка на месте.
+      const rows = (await dataSource.query(
+        `SELECT
+           (SELECT count(*) FROM trip_meal_dishes d
+              JOIN trip_meals m ON m.id = d.meal_id
+             WHERE m.trip_id = $1) AS dishes,
+           (SELECT count(*) FROM trip_meal_lines l
+              JOIN trip_meals m ON m.id = l.meal_id
+             WHERE m.trip_id = $1) AS lines`,
+        [caretakerTripId],
+      )) as Array<{ dishes: string; lines: string }>;
+      expect(Number(rows[0].dishes)).toBe(1);
+      expect(Number(rows[0].lines)).toBe(1);
+    });
+  });
+
+  /**
    * Уведомления «Питания» (часть 4, 26.11.2026).
    *
    * Свой поход: у основного другие проверки считают едоков и веса, и третий

@@ -88,16 +88,10 @@ describe('уведомления: чистые правила', () => {
     expect(previewText('а'.repeat(301))?.endsWith('…')).toBe(true);
   });
 
-  it('называет чат похода подписью вкладки и именем похода', () => {
-    expect(tripChatTitle('trip_route', 'Хамар-Дабан')).toBe(
-      'Чат табора «Хамар-Дабан»',
-    );
-    expect(tripChatTitle('trip_gear', 'Хамар-Дабан')).toBe(
-      'Чат снаряжения «Хамар-Дабан»',
-    );
-    expect(tripChatTitle('trip_new', 'Хамар-Дабан')).toBe(
-      'Чат похода «Хамар-Дабан»',
-    );
+  it('называет чат похода подписью вкладки — без имени похода (09.12.2026)', () => {
+    expect(tripChatTitle('trip_route')).toBe('Чат табора');
+    expect(tripChatTitle('trip_gear')).toBe('Чат снаряжения');
+    expect(tripChatTitle('trip_new')).toBe('Чат похода');
   });
 
   it('тексты трансфера, палатки и питания — по §3.10–§3.14', () => {
@@ -563,6 +557,24 @@ describe('уведомления: аудитории', () => {
     expect(where.status).toBeDefined();
   });
 
+  it('приглашённому и отказавшемуся групповые карточки не идут (§4.1)', async () => {
+    const find = vi.fn(async () => []);
+    const manager = { find } as unknown as EntityManager;
+    const service = new NotificationsService(asDataSource({}), eventBus());
+
+    await service.tripAudience(manager, '810');
+
+    /**
+     * `invited` — ещё приглашение, `declined` — уже не участник. Проверяем
+     * сам фильтр: сервер спрашивает только `going`, `maybe`, `helping`,
+     * поэтому чаты и раскладка приглашённому не приходят — только
+     * персональный `trip_invite` (закреплено в e2e `trips`).
+     */
+    const where = (find.mock.calls[0][1] as { where: { status: { value: unknown } } })
+      .where;
+    expect(where.status.value).toEqual(['going', 'maybe', 'helping']);
+  });
+
   it('виртуальный автор исключает и своего ведущего', async () => {
     const find = vi.fn(async () => [
       { userId: BORIS, user: { isVirtual: false } },
@@ -720,7 +732,7 @@ describe('уведомления: карточка нового сообщени
     expect(insert[1]).toEqual([
       BORIS,
       'trip_chat',
-      'Чат снаряжения «Хамар-Дабан»',
+      'Чат снаряжения',
       'Анна: сбор в 8',
       'сбор в 8',
       'trip_chat:10',

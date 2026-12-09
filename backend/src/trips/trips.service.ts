@@ -70,6 +70,7 @@ import {
   CANCELLED_EDITABLE_TABS,
   COMPLETED_EDITABLE_TABS,
   COORGANIZER_ROLE_CODE,
+  INVITED_HIDDEN_TABS,
   MEMBERS_TAB,
   NIGHTS_TAB,
   OFFICIAL_ONLY_TAB,
@@ -685,6 +686,49 @@ export class TripsService {
       return { tabs: [{ code: 'guest', canEdit: false }] };
     }
 
+    /**
+     * Приглашённый — гость внутри похода (09.12.2026, замечание владельца).
+     *
+     * Пока человек не ответил на приглашение, он видит подготовку, чтобы
+     * решить, идти ли, но **ничего не правит**: `canEdit: false` везде.
+     * «Дневник» и «Аптечка» не показываются вовсе (`INVITED_HIDDEN_TABS`),
+     * «Бухгалтерия» на экране — один чат, личные секции остаются пустыми
+     * сами: приглашённый не едок и не идёт, личный слой ему не отдаётся.
+     *
+     * Существующая роль (у Анны «Завхоз») права не возвращает: `tabsByRole`
+     * для `invited` пуст. Роль — обязательство перед походом, а не нашивка,
+     * и до ответа обязательства нет.
+     */
+    if (participant.status === 'invited') {
+      /**
+       * «Планирую» без конкретного числа — только «Гостевая» и «Участники»:
+       * подготовки ещё нет ни у кого, и приглашённому показывать нечего
+       * сверх состава. Правило то же, что у обычных участников ниже.
+       */
+      if (
+        trip.status === 'planning' &&
+        !(await this.hasConcreteDate(manager, trip))
+      ) {
+        return {
+          tabs: (['guest', 'members'] as const).map((code) => ({
+            code,
+            canEdit: false,
+          })),
+        };
+      }
+
+      const invitedNights = await this.hasNights(manager, trip);
+
+      return {
+        tabs: TRIP_TABS.filter(
+          (code) =>
+            !INVITED_HIDDEN_TABS.includes(code) &&
+            (code !== OFFICIAL_ONLY_TAB || trip.isOfficial) &&
+            (code !== NIGHTS_TAB || invitedNights),
+        ).map((code) => ({ code, canEdit: false })),
+      };
+    }
+
     const editable = await this.editableTabs(manager, trip, userId);
 
     /**
@@ -915,6 +959,23 @@ export class TripsService {
       });
       if (!participant) {
         throw new NotFoundException('Такого участника в походе нет');
+      }
+
+      /**
+       * Приглашённому роли не назначаются (09.12.2026, замечание владельца).
+       *
+       * Роль — обязательство перед походом, а приглашённый ещё не сказал
+       * «иду»: назначать завхоза человеку, который может отказаться, значит
+       * обещать группе то, чего не будет. Сервер отвечает `400`, а не `409`:
+       * ошибка в теле запроса — роль выбрана для того, кто ещё не участник.
+       *
+       * Уже выданные роли не удаляем: это данные владельца, а права роли
+       * всё равно молчат до ответа (`tabsByRole`).
+       */
+      if (participant.status === 'invited') {
+        throw new BadRequestException(
+          'Человек ещё не ответил на приглашение',
+        );
       }
 
       const codes = [...new Set(dto.roleCodes)];
@@ -1222,6 +1283,17 @@ export class TripsService {
       where: { tripId: trip.id, userId },
     });
     if (!participant || participant.status === 'declined') return new Set();
+
+    /**
+     * Приглашённому права роли **не действуют** (09.12.2026).
+     *
+     * У Анны в походе «Сибиряк» осталась роль «Завхоз» со времён, когда её
+     * назначили приглашённой. Роль не удаляем — это данные владельца, — но
+     * пока человек не ответил на приглашение, обязательств перед походом
+     * у него нет: ни одна вкладка не правится, даже «Питание». Ответил
+     * «иду» — права возвращаются сами, без повторного назначения.
+     */
+    if (participant.status === 'invited') return new Set();
 
     /**
      * Соорганизатор правит всё то же, что организатор (20.11.2026).

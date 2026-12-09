@@ -138,9 +138,17 @@ export function previewText(body: string): string {
     : trimmed;
 }
 
-/** Заголовок карточки чата похода: «Чат табора «Хамар-Дабан»». */
-export function tripChatTitle(kind: string, tripName: string): string {
-  return `${CHAT_TITLES[kind] ?? 'Чат похода'} «${tripName}»`;
+/**
+ * Заголовок карточки чата похода: «Чат табора», без имени похода
+ * (09.12.2026, замечание владельца).
+ *
+ * Раньше было «Чат табора «Хамар-Дабан»»: имя похода в заголовке карточки
+ * дублировало секцию, в которой карточка и так лежит, и на узкой колонке
+ * строка обрывалась на имени. Поход называет **секция** панели, а карточка —
+ * только чат; так же подписаны разделы в `types/trips.ts`.
+ */
+export function tripChatTitle(kind: string): string {
+  return CHAT_TITLES[kind] ?? 'Чат похода';
 }
 
 /** Что кладём в `notifications` одной строкой. */
@@ -560,16 +568,11 @@ export class NotificationsService {
     if (isDirect) {
       title = sender?.displayName ?? 'Личное сообщение';
     } else {
-      const trip = conversation.tripId
-        ? await manager.findOne(Trip, {
-            where: { id: conversation.tripId },
-            relations: { goalObject: true },
-          })
-        : null;
-      title = tripChatTitle(
-        conversation.kind,
-        trip ? await tripNameOf(manager, trip) : '',
-      );
+      /**
+       * Имя похода в заголовок не входит (09.12.2026): секция панели уже
+       * названа походом, а длинная подпись обрывалась на узкой колонке.
+       */
+      title = tripChatTitle(conversation.kind);
     }
 
     const kind: NotificationKind = isDirect ? 'direct_chat' : 'trip_chat';

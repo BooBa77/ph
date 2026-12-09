@@ -135,6 +135,15 @@ describe('Походы (e2e)', () => {
       [COORGANIZER_ROLE_CODE],
     );
 
+    /**
+     * Роль завхоза (09.12.2026): проверяем, что приглашённому её не выдают,
+     * а уже выданная прав не даёт. Сид в тесте не обязателен — строка нужна
+     * только как справочная.
+     */
+    await dataSource.query(
+      `INSERT INTO roles (code, name) VALUES ('quartermaster', 'Завхоз') ON CONFLICT (code) DO NOTHING`,
+    );
+
     const emailCodeService = moduleFixture.get(EmailCodeService);
     const realCreateCode = emailCodeService.createCode.bind(emailCodeService);
     vi.spyOn(emailCodeService, 'createCode').mockImplementation((mail) => {
@@ -1708,6 +1717,96 @@ describe('Походы (e2e)', () => {
         .get(`/api/trips/${created.body.id}/participants`)
         .set('Authorization', `Bearer ${strangerToken}`)
         .expect(404);
+    });
+  });
+
+  /**
+   * Приглашённый — гость внутри похода (09.12.2026).
+   *
+   * Владелец проверил приглашение живьём на «Сибиряке» (4939): Анна видела
+   * все вкладки, включая «Дневник» и «Аптечку», и могла править общую
+   * раскладку. Здесь закреплено правило: набор без этих двух разделов,
+   * `canEdit: false` везде, роль не назначается, а уже выданная не даёт прав.
+   */
+  describe('приглашённый: гостевой режим', () => {
+    const fullTrip = () => {
+      const day = 24 * 60 * 60 * 1000;
+      return {
+        status: 'decided',
+        startsAt: new Date(Date.now() + 5 * day).toISOString(),
+        endsAt: new Date(Date.now() + 9 * day).toISOString(),
+      };
+    };
+
+    const invite = async (tripId: string, targetId: string) => {
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: targetId })
+        .expect(201);
+    };
+
+    const tabsOf = async (tripId: string, token: string) => {
+      const response = await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}/tabs`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+
+      return response.body.tabs as Array<{ code: string; canEdit: boolean }>;
+    };
+
+    const setRoles = (tripId: string, targetId: string, roleCodes: string[]) =>
+      request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/participants/${targetId}/roles`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ roleCodes });
+
+    it('видит поход без «Дневника» и «Аптечки», но ничего не правит', async () => {
+      const created = await createTrip(fullTrip());
+      const tripId = created.body.id as string;
+      await invite(tripId, applicantId);
+
+      const tabs = await tabsOf(tripId, applicantToken);
+      const codes = tabs.map((tab) => tab.code);
+
+      expect(codes).not.toContain('diary');
+      expect(codes).not.toContain('firstAid');
+      // Остальные разделы подготовки видны: приглашённый решает, идти ли.
+      expect(codes).toEqual(
+        expect.arrayContaining(['guest', 'members', 'transfer', 'meals', 'gear', 'finance']),
+      );
+      expect(tabs.every((tab) => tab.canEdit === false)).toBe(true);
+    });
+
+    it('роль не назначается, а уже выданная прав не даёт', async () => {
+      const created = await createTrip(fullTrip());
+      const tripId = created.body.id as string;
+      await invite(tripId, applicantId);
+
+      // Назначить роль приглашённому нельзя — 400 с человеческим текстом.
+      const denied = await setRoles(tripId, applicantId, ['quartermaster']).expect(400);
+      expect(denied.body.message).toContain('не ответил на приглашение');
+
+      /**
+       * Уже выданную роль (как у Анны на «Сибиряке») не удаляем: это данные
+       * владельца. Проверяем, что права она всё равно не даёт.
+       */
+      await dataSource.query(
+        `INSERT INTO trip_participant_roles (trip_id, user_id, role_id)
+         SELECT $1, $2, id FROM roles WHERE code = 'quartermaster'
+         ON CONFLICT DO NOTHING`,
+        [tripId, applicantId],
+      );
+
+      const tabs = await tabsOf(tripId, applicantToken);
+      expect(tabs.every((tab) => tab.canEdit === false)).toBe(true);
+
+      // Общая раскладка закрыта на правку: роль «Завхоз» молчит до ответа.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/meals/1/breakfast/lines`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ name: 'e2e-приглашённый-продукт', amount: 100 })
+        .expect(403);
     });
   });
 

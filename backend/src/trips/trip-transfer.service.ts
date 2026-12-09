@@ -134,7 +134,22 @@ export class TripTransferService {
   ): Promise<TripTransferDto> {
     const manager = this.dataSource.manager;
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    await this.assertParticipant(manager, trip.id, userId);
+    const actor = await this.assertParticipant(manager, trip.id, userId);
+
+    /**
+     * Приглашённый трансфер только читает (09.12.2026).
+     *
+     * Обычно карточку заводит любой участник — но приглашённый ещё не
+     * участник подготовки: он не сказал «иду», и его рейс мог бы увести
+     * группу не туда. Роль ему тоже не помогает: права вкладок у `invited`
+     * пусты. Отдельная проверка нужна потому, что создание карточки правом
+     * вкладки не гейтится.
+     */
+    if (actor.status === 'invited') {
+      throw new ForbiddenException(
+        'Сначала ответь на приглашение — потом можно добавлять трансфер',
+      );
+    }
 
     const canEditTab = await this.trips.canEditTab(userId, trip, TRANSFER_TAB);
 
