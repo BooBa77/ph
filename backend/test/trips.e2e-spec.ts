@@ -3089,9 +3089,13 @@ describe('Походы (e2e)', () => {
       expect(
         afterDecline.filter((row) => row.systemKind === 'invite'),
       ).toHaveLength(0);
-      expect(
-        afterDecline.some((row) => row.systemKind === 'invitation_declined'),
-      ).toBe(true);
+      const declined = afterDecline.find(
+        (row) => row.systemKind === 'invitation_declined',
+      );
+      expect(declined).toBeDefined();
+      // Отказ от приглашения, а не «отозвал заявку на участие» (09.12.2026).
+      expect(declined?.body).toContain('не смог');
+      expect(declined?.body).not.toContain('заявку');
     });
 
     /**
