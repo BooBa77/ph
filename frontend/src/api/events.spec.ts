@@ -66,6 +66,22 @@ describe('parseSseFrame', () => {
     )
   })
 
+  /**
+   * Живые изменения Альманаха и «Фото похода» (11–12.12.2026).
+   *
+   * `almanac` — общий текст и фото воспоминаний; `photos` — предложения
+   * обложки. Оба scope должны проходить проверку кадра: тип их знал бы,
+   * а проверка выбросила — ровно так молчал «Дневник» до 19.11.2026.
+   */
+  it('понимает альманах и фото похода', () => {
+    expect(parseSseFrame(frame(event({ scope: 'almanac' })))).toEqual(
+      event({ scope: 'almanac' }),
+    )
+    expect(parseSseFrame(frame(event({ scope: 'photos' })))).toEqual(
+      event({ scope: 'photos' }),
+    )
+  })
+
   it('пропускает heartbeat, retry и данные неизвестного вида', () => {    expect(parseSseFrame(': ping')).toBeNull()
     expect(parseSseFrame('retry: 3000')).toBeNull()
     // Чужое имя события не должно притворяться изменением снаряжения.

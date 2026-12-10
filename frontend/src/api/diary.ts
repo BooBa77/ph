@@ -1,6 +1,7 @@
 import { apiFetch } from '@/api/client'
 import type {
   AlmanacEntryPlace,
+  AlmanacPhoto,
   DiaryPhoto,
   DiarySyncEntry,
   TripAlmanac,
@@ -135,6 +136,39 @@ export function deleteDiaryPhoto(
   photoId: string,
 ): Promise<void> {
   return apiFetch<void>(`/trips/${tripId}/diary/photos/${photoId}`, {
+    method: 'DELETE',
+  })
+}
+
+/**
+ * Загрузить фото воспоминания Альманаха (12.12.2026).
+ *
+ * `entryId` — id воспоминания (`trip_almanac_entries`), а `photoId` —
+ * UUID с устройства: повтор идемпотентен, файл ляжет по адресу
+ * `/api/uploads/photos/almanac/<tripId>/<entryId>/<photoId>.webp`.
+ * Очереди нет: Альманах пишется только онлайн, фото уходит сразу.
+ */
+export function uploadAlmanacPhoto(
+  tripId: string,
+  entryId: string,
+  photoId: string,
+  file: Blob,
+): Promise<AlmanacPhoto> {
+  const form = new FormData()
+  form.append('file', file, 'photo.jpg')
+
+  return apiFetch<AlmanacPhoto>(
+    `/trips/${tripId}/almanac/entries/${entryId}/photos/${photoId}`,
+    { method: 'PUT', body: form },
+  )
+}
+
+/** Убрать своё фото воспоминания: сервер отвечает 204 и на повтор. */
+export function deleteAlmanacPhoto(
+  tripId: string,
+  photoId: string,
+): Promise<void> {
+  return apiFetch<void>(`/trips/${tripId}/almanac/photos/${photoId}`, {
     method: 'DELETE',
   })
 }

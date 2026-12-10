@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
+import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 
 /**
  * «Воспоминание» — инструмент-чат для записи в альманах (22.11.2026).
@@ -15,6 +16,13 @@ import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
  *   повторное «какой это день» только путало бы;
  * - **редактор как в чате**: одна рамка, поле ввода и «Отправить».
  *   Никаких форм с датами и заголовками.
+ *
+ * **Фото (12.12.2026).** Кнопка «Изображение» как в Дневнике: `multiple`,
+ * `image/*`. У нового воспоминания id записи ещё неизвестен, поэтому
+ * выбранные файлы ждут в памяти модалки и уходят сразу после «Отправить»
+ * (или «Дописать») — без офлайн-очереди и без подписи «ждёт отправки».
+ * Лимит человека на поход общий с дневником: 11-е фото не выбирается,
+ * кнопка гаснет, а счётчик и текст лимита видны.
  *
  * Модалка — как у чек-листа покупок: затемнение, Escape, клик мимо карточки.
  */
@@ -30,23 +38,87 @@ const props = defineProps<{
    * без вышедших, включая людей без аккаунта).
    */
   participants?: MentionOption[]
+  /** Сколько изображений у человека уже есть в походе (дневник + альманах). */
+  photoCount?: number
+  /** Предел изображений человека на поход — 10. */
+  photoLimit?: number
   /** Идёт отправка: кнопка гаснет, закрытие не мешает. */
   busy?: boolean
   error?: string | null
 }>()
 
 const emit = defineEmits<{
-  save: [body: string]
+  save: [body: string, files: File[]]
   close: []
 }>()
 
 const draft = ref(props.initialBody ?? '')
 
+/** Выбранные, но ещё не отправленные файлы: id не нужен, пока нет записи. */
+const photos = ref<Array<{ file: File; url: string }>>([])
+const photoError = ref<string | null>(null)
+const photoInput = ref<HTMLInputElement | null>(null)
+
+const limit = computed(() => props.photoLimit ?? 10)
+const used = computed(() => props.photoCount ?? 0)
+
+/** Сколько ещё влезает с учётом уже выбранных в этой модалке. */
+const remaining = computed(() =>
+  Math.max(0, limit.value - used.value - photos.value.length),
+)
+
+const limitText = computed(() =>
+  remaining.value > 0
+    ? `Изображений: ${used.value + photos.value.length} из ${limit.value}. Можно добавить ещё ${remaining.value}.`
+    : `Изображений: ${used.value + photos.value.length} из ${limit.value}. Лимит на поход исчерпан.`,
+)
+
+function pickPhotos(): void {
+  photoError.value = null
+  if (remaining.value <= 0 || props.busy) return
+  photoInput.value?.click()
+}
+
+/** Выбор файлов: лишние не берём и говорим об этом словами. */
+function onPhotosPicked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const picked = Array.from(input.files ?? [])
+  // input чистим сразу: повторный выбор того же файла должен работать.
+  input.value = ''
+  if (picked.length === 0) return
+
+  photoError.value = null
+
+  const room = remaining.value
+  const accepted = picked.slice(0, room)
+
+  if (accepted.length < picked.length) {
+    photoError.value =
+      room > 0
+        ? `Лимит — ${limit.value} изображений на поход. Добавлены только ${accepted.length}.`
+        : `Лимит — ${limit.value} изображений на поход. Больше добавить нельзя.`
+  }
+
+  for (const file of accepted) {
+    photos.value.push({ file, url: URL.createObjectURL(file) })
+  }
+}
+
+function removePhoto(index: number): void {
+  const [removed] = photos.value.splice(index, 1)
+  if (removed) URL.revokeObjectURL(removed.url)
+  photoError.value = null
+}
+
 function save(): void {
   const body = draft.value.trim()
   if (body.length === 0 || props.busy) return
 
-  emit('save', body)
+  emit(
+    'save',
+    body,
+    photos.value.map((item) => item.file),
+  )
 }
 
 /** Escape закрывает: привычка из остальных модалок проекта. */
@@ -60,6 +132,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
+  for (const item of photos.value) URL.revokeObjectURL(item.url)
 })
 </script>
 
@@ -103,6 +176,69 @@ onBeforeUnmount(() => {
           data-test="almanac-memory-input"
         />
 
+        <!--
+          «Изображение» как в Дневнике (12.12.2026): иконка, multiple,
+          image/*. Фото у новой записи выбираются здесь, а уходят сразу
+          после «Отправить» — id воспоминания до создания неизвестен.
+        -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            title="Изображение"
+            aria-label="Изображение"
+            class="cursor-pointer rounded-lg border border-border bg-field p-1.5 text-text transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="remaining <= 0 || busy"
+            data-test="almanac-memory-photo"
+            @click="pickPhotos"
+          >
+            <span class="block h-4 w-4">
+              <SidebarIcon name="image" />
+            </span>
+          </button>
+
+          <input
+            ref="photoInput"
+            type="file"
+            multiple
+            accept="image/*"
+            class="hidden"
+            data-test="almanac-memory-photo-input"
+            @change="onPhotosPicked"
+          />
+
+          <span class="text-[11px] text-muted" data-test="almanac-memory-photo-count">
+            {{ limitText }}
+          </span>
+        </div>
+
+        <p
+          v-if="photoError"
+          class="text-xs text-red-600"
+          data-test="almanac-memory-photo-error"
+        >
+          {{ photoError }}
+        </p>
+
+        <ul v-if="photos.length > 0" class="flex flex-wrap gap-2">
+          <li
+            v-for="(photo, index) in photos"
+            :key="photo.url"
+            class="relative h-16 w-16 overflow-hidden rounded-xl border border-border"
+            data-test="almanac-memory-photo-preview"
+          >
+            <img :src="photo.url" alt="" class="h-full w-full object-cover" />
+            <button
+              type="button"
+              class="absolute right-0.5 top-0.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/60 text-xs leading-none text-white"
+              aria-label="Убрать изображение"
+              data-test="almanac-memory-photo-remove"
+              @click="removePhoto(index)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+
         <button
           type="button"
           class="self-end cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
@@ -110,7 +246,7 @@ onBeforeUnmount(() => {
           data-test="almanac-memory-save"
           @click="save"
         >
-          {{ initialBody ? 'Дописать' : 'Отправить' }}
+          {{ busy ? 'Отправляем…' : initialBody ? 'Дописать' : 'Отправить' }}
         </button>
       </form>
     </div>

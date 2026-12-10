@@ -7,8 +7,16 @@ import {
   deleteAlmanacEntry,
   getTripAlmanac,
   updateAlmanacEntry,
+  uploadAlmanacPhoto,
 } from '@/api/diary'
-import { deleteTripPhoto, listParticipants, uploadTripPhoto } from '@/api/trips'
+import {
+  chooseCoverProposal,
+  createCoverProposal,
+  deleteCoverProposal,
+  deleteTripPhoto,
+  listParticipants,
+  uploadTripPhoto,
+} from '@/api/trips'
 import { dismissTripSection } from '@/api/notifications'
 import { ApiError } from '@/api/errors'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
@@ -19,7 +27,7 @@ import type {
   AlmanacEntryPlace,
   TripAlmanac,
 } from '@/types/diary'
-import type { TripParticipant } from '@/types/trips'
+import type { CoverProposal, TripParticipant } from '@/types/trips'
 import { markdownToHtml, userToken } from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
 import { tripDayCount, tripDayDate, tripDayNumber } from '@/utils/tripDay'
@@ -69,6 +77,13 @@ const props = defineProps<{
    * при своём событии `trip`.
    */
   liveVersion?: number
+  /**
+   * Счётчик живых обновлений секции «Фото похода» (12.12.2026).
+   *
+   * «Гостевая» получает кадры `scope = 'photos'` и увеличивает его;
+   * секция перечитывает `GET /almanac` — предложения и итоговую обложку.
+   */
+  photosVersion?: number
 }>()
 
 const router = useRouter()
@@ -107,6 +122,29 @@ const photoInput = ref<HTMLInputElement | null>(null)
  * `PhotoLightbox`; в Альманахе это единственное итоговое фото похода.
  */
 const isCoverOpen = ref(false)
+
+/**
+ * Секция «Фото похода» (12.12.2026).
+ *
+ * Предложения обложки: любой участник, кроме отказавшегося и приглашённого,
+ * добавляет фото; автор похода кнопкой «Это обложка похода» оставляет одно.
+ * Ошибка и занятость — свои: неудача предложения не должна красить
+ * загрузку обложки и наоборот.
+ */
+const coverError = ref<string | null>(null)
+const isProposalSaving = ref(false)
+const isChoosingCover = ref(false)
+const isProposalRemoving = ref(false)
+const coverInput = ref<HTMLInputElement | null>(null)
+
+/** Фото воспоминания или предложения открыто в полный размер. */
+const photoLightboxSrc = ref<string | null>(null)
+const photoLightboxAlt = ref('Фото')
+
+function openPhoto(url: string, alt = 'Фото'): void {
+  photoLightboxSrc.value = url
+  photoLightboxAlt.value = alt
+}
 
 function pickPhoto(): void {
   photoError.value = null
@@ -169,6 +207,141 @@ async function removePhoto(): Promise<void> {
     isPhotoRemoving.value = false
   }
 }
+
+/**
+ * Предложить фото обложки (12.12.2026).
+ *
+ * Файл режется в квадрат на клиенте, id выдаёт устройство: повторная
+ * отправка идемпотентна, а ответ ручки — вся секция, поэтому из двух
+ * источников состояние не собирается.
+ */
+function pickCover(): void {
+  coverError.value = null
+  coverInput.value?.click()
+}
+
+async function onCoverPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // input чистим сразу: повторный выбор того же файла должен работать.
+  input.value = ''
+  if (!file || !almanac.value) return
+
+  coverError.value = null
+  isProposalSaving.value = true
+
+  try {
+    const square = await toSquarePhoto(file)
+    const cover = await createCoverProposal(
+      props.trip.id,
+      newPhotoId(),
+      square,
+    )
+    applyCover(cover)
+  } catch (problem) {
+    coverError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось предложить фото. Попробуй ещё раз.'
+  } finally {
+    isProposalSaving.value = false
+  }
+}
+
+/** «Это обложка похода» — только автор похода. */
+async function chooseCover(proposal: CoverProposal): Promise<void> {
+  if (!almanac.value || isChoosingCover.value) return
+
+  coverError.value = null
+  isChoosingCover.value = true
+
+  try {
+    applyCover(await chooseCoverProposal(props.trip.id, proposal.id))
+  } catch (problem) {
+    coverError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось выбрать обложку. Попробуй ещё раз.'
+  } finally {
+    isChoosingCover.value = false
+  }
+}
+
+/** Убрать своё предложение. Выбранное остаётся обложкой: файл не удаляется. */
+async function removeCoverProposal(proposal: CoverProposal): Promise<void> {
+  if (!almanac.value || isProposalRemoving.value) return
+
+  coverError.value = null
+  isProposalRemoving.value = true
+
+  try {
+    await deleteCoverProposal(props.trip.id, proposal.id)
+    almanac.value = {
+      ...almanac.value,
+      coverProposals: almanac.value.coverProposals.filter(
+        (item) => item.id !== proposal.id,
+      ),
+    }
+  } catch (problem) {
+    coverError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось убрать предложение. Попробуй ещё раз.'
+  } finally {
+    isProposalRemoving.value = false
+  }
+}
+
+/** Применить ответ секции: обложка, права и список предложений. */
+function applyCover(cover: {
+  photoUrl: string | null
+  canPropose: boolean
+  proposals: CoverProposal[]
+}): void {
+  if (!almanac.value) return
+
+  almanac.value = {
+    ...almanac.value,
+    photoUrl: cover.photoUrl,
+    canPropose: cover.canPropose,
+    coverProposals: cover.proposals,
+  }
+}
+
+/**
+ * Лимит предложений — 10 на человека на поход, но счётчик отдельный:
+ * предложения не тратят изображения дневника и воспоминаний. Сервер
+ * всё равно ответит 400; на экране просто не предлагаем лишнее.
+ */
+const myProposalCount = computed(() => {
+  if (!almanac.value) return 0
+
+  // Своего id здесь нет, поэтому считаем по `canDelete`: сервер выставил
+  // его ровно тем предложениям, которые добавил смотрящий.
+  return almanac.value.coverProposals.filter((item) => item.canDelete).length
+})
+
+const canAddProposal = computed(
+  () => almanac.value?.canPropose === true && myProposalCount.value < 10,
+)
+
+/** UUID фото/предложения с устройства: без него повтор не идемпотентен. */
+function newPhotoId(): string {
+  const source = globalThis.crypto
+  if (source && typeof source.randomUUID === 'function') {
+    return source.randomUUID()
+  }
+
+  // Запасной путь для старых браузеров: форма UUID v4 из случайных байт.
+  const bytes = new Uint8Array(16)
+  source?.getRandomValues?.(bytes)
+  bytes[6] = ((bytes[6] as number) & 0x0f) | 0x40
+  bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0'))
+  return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10).join('')}`
+}
+
+
 
 /** Инструменты скрыты по умолчанию? Нет: сначала их видно, «⋯» убирает. */
 const toolsHidden = ref(false)
@@ -242,8 +415,22 @@ function onToggle(event: Event): void {
 
 // ───────────────────────────── данные ─────────────────────────────
 
+/**
+ * Перечитывание, пришедшее во время загрузки (12.12.2026).
+ *
+ * Живые события приходят пачкой: создание воспоминания и сразу за ним
+ * загрузка фото. Первый кадр запускает `GET /almanac`, второй приходит,
+ * пока он ещё идёт, и терялся: `load()` молча выходил по `isLoading`.
+ * Поэтому запрос во время загрузки не выбрасывается, а повторяется сразу
+ * после неё — иначе чужое фото появлялось бы только с перезагрузкой.
+ */
+let pendingReload = false
+
 async function load(): Promise<void> {
-  if (isLoading.value) return
+  if (isLoading.value) {
+    pendingReload = true
+    return
+  }
 
   isLoading.value = true
   error.value = null
@@ -260,6 +447,11 @@ async function load(): Promise<void> {
         : 'Не удалось открыть альманах. Попробуй ещё раз.'
   } finally {
     isLoading.value = false
+  }
+
+  if (pendingReload) {
+    pendingReload = false
+    void load()
   }
 }
 
@@ -308,6 +500,19 @@ async function loadPeople(): Promise<void> {
  */
 watch(
   () => props.liveVersion,
+  (version, previous) => {
+    if (version === previous) return
+    void load()
+  },
+)
+
+/**
+ * Живое обновление секции «Фото похода» (12.12.2026): чужое предложение
+ * или выбор автора. Перечитываем альманах целиком — в нём и предложения,
+ * и итоговая обложка.
+ */
+watch(
+  () => props.photosVersion,
   (version, previous) => {
     if (version === previous) return
     void load()
@@ -510,15 +715,45 @@ function bodyHtml(entry: AlmanacEntry): string {
   return markdownToHtml(entry.body, mentionNames.value, mentionLinks.value)
 }
 
+/**
+ * Фото воспоминания — миниатюры 120×120 (12.12.2026).
+ *
+ * Рисуем тем же `markdownToHtml` с `thumbnails`, что и лента Дневника:
+ * вид блока и клик по нему (`PhotoLightbox`) уже отлажены. Адреса —
+ * серверные, порядка из `position`; у дневниковой строки фото нет.
+ */
+function photosHtml(entry: AlmanacEntry): string {
+  const photos = [...(entry.photos ?? [])].sort(
+    (a, b) => a.position - b.position,
+  )
+  if (photos.length === 0) return ''
+
+  return markdownToHtml(
+    photos.map((photo) => `![](${photo.url})`).join('\n'),
+    {},
+    {},
+    { thumbnails: true },
+  )
+}
+
 /** Ссылка на профиль внутри markdown — через роутер, без перезагрузки. */
 function onEntryClick(event: MouseEvent): void {
-  const target = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>(
-    'a[data-user-id]',
-  )
-  if (!target) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+
+  // Фото воспоминания: клик открывает полный размер, как в Дневнике.
+  const photo = target.closest('img[data-photo-img]')
+  if (photo) {
+    const src = photo.getAttribute('src')
+    if (src) openPhoto(src)
+    return
+  }
+
+  const link = target.closest<HTMLAnchorElement>('a[data-user-id]')
+  if (!link) return
 
   event.preventDefault()
-  void router.push({ name: 'person', params: { id: target.dataset.userId } })
+  void router.push({ name: 'person', params: { id: link.dataset.userId } })
 }
 
 // ───────────────────────────── выбор места и запись ─────────────────────────────
@@ -600,7 +835,17 @@ function closeModal(): void {
   modalError.value = null
 }
 
-async function saveMemory(body: string): Promise<void> {
+/**
+ * Сохранить воспоминание и отправить его фото (12.12.2026).
+ *
+ * У нового воспоминания id до создания неизвестен, поэтому выбранные фото
+ * ждут в модалке и уходят сразу после «Отправить»: сначала запись, потом
+ * файлы. Очереди и подписи «ждёт отправки» нет — Альманах пишется только
+ * онлайн. Если фото не уехало, текст уже сохранён: модалка остаётся
+ * с ошибкой и известным `entryId`, повтор дописывает запись и досылает
+ * оставшиеся файлы.
+ */
+async function saveMemory(body: string, files: File[] = []): Promise<void> {
   const target = modal.value
   if (!target || isSaving.value) return
 
@@ -608,18 +853,68 @@ async function saveMemory(body: string): Promise<void> {
   modalError.value = null
 
   try {
-    almanac.value = target.entryId
-      ? await updateAlmanacEntry(props.trip.id, target.entryId, body)
-      : await createAlmanacEntry(props.trip.id, target.place, body)
+    let entryId = target.entryId
+
+    if (entryId !== null) {
+      almanac.value = await updateAlmanacEntry(props.trip.id, entryId, body)
+    } else {
+      const next = await createAlmanacEntry(props.trip.id, target.place, body)
+      almanac.value = next
+      entryId = findMemoryId(next, target.place)
+
+      // Запись уже есть: следующий «Отправить» должен дописывать её,
+      // а не упираться в 409 «такое воспоминание уже есть».
+      if (entryId !== null && modal.value) {
+        modal.value = { ...modal.value, entryId }
+      }
+    }
+
+    if (files.length > 0) {
+      if (entryId === null) {
+        throw new Error('Не удалось найти воспоминание для фото')
+      }
+
+      for (const file of files) {
+        const square = await toSquarePhoto(file)
+        await uploadAlmanacPhoto(
+          props.trip.id,
+          entryId,
+          newPhotoId(),
+          square,
+        )
+      }
+
+      // Перечитываем: у строки появились фото, а счётчик человека вырос.
+      almanac.value = await getTripAlmanac(props.trip.id)
+    }
+
     modal.value = null
   } catch (problem) {
     modalError.value =
       problem instanceof ApiError
         ? problem.message
-        : 'Не удалось сохранить воспоминание. Попробуй ещё раз.'
+        : problem instanceof Error
+          ? problem.message
+          : 'Не удалось сохранить воспоминание. Попробуй ещё раз.'
   } finally {
     isSaving.value = false
   }
+}
+
+/** Найти только что созданное воспоминание: слот уникален. */
+function findMemoryId(
+  almanac: TripAlmanac,
+  place: AlmanacEntryPlace,
+): string | null {
+  return (
+    almanac.entries.find(
+      (entry) =>
+        entry.kind === 'memory' &&
+        entry.canEdit &&
+        entry.placement === place.placement &&
+        (place.placement !== 'day' || entry.dayIndex === place.dayIndex),
+    )?.id ?? null
+  )
 }
 
 // ───────────────────────────── удаление ─────────────────────────────
@@ -777,6 +1072,128 @@ function entryTime(iso: string): string {
         </p>
 
         <!--
+          «Фото похода» (12.12.2026): сетка предложений обложки. Гости
+          секцию не видят — у них только итоговая обложка выше. Предложить
+          фото может участник, кроме отказавшегося и приглашённого;
+          «Это обложка похода» — только автор похода.
+        -->
+        <section
+          v-if="almanac.canPropose || almanac.canManage"
+          class="flex flex-col gap-3 rounded-2xl border border-border bg-field/40 p-3"
+          data-test="almanac-cover-proposals"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 class="text-sm font-medium text-text">Фото похода</h3>
+            <span class="text-[11px] text-muted" data-test="almanac-proposals-count">
+              Предложений у тебя: {{ myProposalCount }} из 10
+            </span>
+          </div>
+
+          <p
+            v-if="almanac.coverProposals.length === 0"
+            class="text-xs text-muted"
+            data-test="almanac-proposals-empty"
+          >
+            Пока никто не предложил фото. Автор похода выберет обложку
+            из предложенных.
+          </p>
+
+          <ul
+            v-else
+            class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
+            data-test="almanac-proposals"
+          >
+            <li
+              v-for="proposal in almanac.coverProposals"
+              :key="proposal.id"
+              class="flex min-w-0 flex-col gap-1"
+              data-test="almanac-proposal"
+            >
+              <button
+                type="button"
+                class="relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-xl border border-border bg-surface"
+                :aria-label="`Фото от ${proposal.author.displayName}`"
+                data-test="almanac-proposal-open"
+                @click="openPhoto(proposal.url, `Фото от ${proposal.author.displayName}`)"
+              >
+                <img
+                  :src="proposal.url"
+                  :alt="`Фото от ${proposal.author.displayName}`"
+                  class="h-full w-full object-cover"
+                  loading="lazy"
+                  width="400"
+                  height="400"
+                />
+                <span
+                  v-if="proposal.url === almanac.photoUrl"
+                  class="absolute left-1 top-1 rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-white"
+                  data-test="almanac-proposal-cover"
+                >
+                  обложка
+                </span>
+              </button>
+
+              <span class="min-w-0 truncate text-xs text-text" data-test="almanac-proposal-author">
+                {{ proposal.author.displayName }}
+              </span>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  v-if="almanac.canManage && proposal.url !== almanac.photoUrl"
+                  type="button"
+                  class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-[11px] font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
+                  :disabled="isChoosingCover"
+                  data-test="almanac-proposal-choose"
+                  @click="chooseCover(proposal)"
+                >
+                  Это обложка похода
+                </button>
+                <button
+                  v-if="proposal.canDelete"
+                  type="button"
+                  class="cursor-pointer text-[11px] text-muted underline transition-colors hover:text-red-600"
+                  :disabled="isProposalRemoving"
+                  data-test="almanac-proposal-remove"
+                  @click="removeCoverProposal(proposal)"
+                >
+                  Убрать
+                </button>
+              </div>
+            </li>
+          </ul>
+
+          <div v-if="almanac.canPropose" class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input
+              ref="coverInput"
+              type="file"
+              accept="image/*"
+              class="hidden"
+              data-test="almanac-cover-input"
+              @change="onCoverPicked"
+            />
+
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!canAddProposal || isProposalSaving"
+              data-test="almanac-cover-propose"
+              @click="pickCover"
+            >
+              {{ isProposalSaving ? 'Загружаем…' : 'Предложить фото' }}
+            </button>
+
+            <span class="text-[11px] text-muted">
+              Квадрат 400×400, по центру. Предложения — отдельно от лимита
+              изображений, автор оставит одну обложку.
+            </span>
+          </div>
+
+          <p v-if="coverError" class="text-xs text-red-600" data-test="almanac-cover-error">
+            {{ coverError }}
+          </p>
+        </section>
+
+        <!--
           Инструменты: выбор места и кнопка «Написать». Скрываются «⋯» —
           читать альманах приятнее без кнопок.
         -->
@@ -911,6 +1328,18 @@ function entryTime(iso: string): string {
                 data-test="almanac-entry-body"
                 v-html="bodyHtml(entry)"
               />
+
+              <!--
+                Фото воспоминания (12.12.2026): миниатюры 120×120 под
+                рассказом, клик — полный размер. У дневниковой строки фото
+                нет: они остаются в личном Дневнике.
+              -->
+              <div
+                v-if="entry.kind === 'memory' && (entry.photos?.length ?? 0) > 0"
+                class="almanac-entry-photos mt-1 flex flex-wrap gap-2"
+                data-test="almanac-entry-photos"
+                v-html="photosHtml(entry)"
+              />
             </article>
           </section>
         </div>
@@ -923,6 +1352,8 @@ function entryTime(iso: string): string {
       :busy="isSaving"
       :error="modalError"
       :participants="mentionOptions"
+      :photo-count="almanac?.photoCount ?? 0"
+      :photo-limit="almanac?.photoLimit ?? 10"
       @save="saveMemory"
       @close="closeModal"
     />
@@ -932,6 +1363,13 @@ function entryTime(iso: string): string {
       :src="almanac.photoUrl"
       alt="Фото похода"
       @close="isCoverOpen = false"
+    />
+
+    <PhotoLightbox
+      v-if="photoLightboxSrc"
+      :src="photoLightboxSrc"
+      :alt="photoLightboxAlt"
+      @close="photoLightboxSrc = null"
     />
   </details>
 </template>

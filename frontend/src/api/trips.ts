@@ -13,6 +13,7 @@ import type {
   Trip,
   TripCacheState,
   TripChat,
+  TripCover,
   TripListQuery,
   TripListResponse,
   TripMessage,
@@ -1065,4 +1066,54 @@ export async function uploadTripPhoto(
 /** DELETE /api/trips/:id/photo — убрать фото похода. Только автор. */
 export async function deleteTripPhoto(tripId: string): Promise<void> {
   return apiFetch<void>(`/trips/${tripId}/photo`, { method: 'DELETE' })
+}
+
+// ─────────────────── предложения обложки (12.12.2026) ───────────────────
+
+/**
+ * POST /api/trips/:id/cover-proposals — предложить фото обложки.
+ *
+ * `id` — UUID с устройства: повторная отправка (обрыв, двойной клик)
+ * идемпотентна. Ответ — вся секция «Фото похода»: обложка, права и список
+ * предложений, чтобы экран не собирал состояние из двух источников.
+ */
+export async function createCoverProposal(
+  tripId: string,
+  proposalId: string,
+  file: Blob,
+): Promise<TripCover> {
+  const form = new FormData()
+  form.append('id', proposalId)
+  form.append('file', file, 'photo.jpg')
+
+  return apiFetch<TripCover>(`/trips/${tripId}/cover-proposals`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+/** DELETE /api/trips/:id/cover-proposals/:id — убрать своё предложение. */
+export async function deleteCoverProposal(
+  tripId: string,
+  proposalId: string,
+): Promise<void> {
+  return apiFetch<void>(`/trips/${tripId}/cover-proposals/${proposalId}`, {
+    method: 'DELETE',
+  })
+}
+
+/**
+ * POST .../cover-proposals/:id/choose — «Это обложка похода».
+ *
+ * Только автор похода. В той же транзакции сервер ставит `trips.photo_url`
+ * и удаляет остальные предложения; ответ — обновлённая секция.
+ */
+export async function chooseCoverProposal(
+  tripId: string,
+  proposalId: string,
+): Promise<TripCover> {
+  return apiFetch<TripCover>(
+    `/trips/${tripId}/cover-proposals/${proposalId}/choose`,
+    { method: 'POST' },
+  )
 }

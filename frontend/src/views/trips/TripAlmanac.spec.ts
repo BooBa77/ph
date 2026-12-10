@@ -23,8 +23,12 @@ const mocks = vi.hoisted(() => ({
   createAlmanacEntry: vi.fn(),
   updateAlmanacEntry: vi.fn(),
   deleteAlmanacEntry: vi.fn(),
+  uploadAlmanacPhoto: vi.fn(),
   dismissTripSection: vi.fn(async () => ({ removed: 0 })),
   push: vi.fn(),
+  createCoverProposal: vi.fn(),
+  chooseCoverProposal: vi.fn(),
+  deleteCoverProposal: vi.fn(),
 }))
 
 vi.mock('@/api/diary', () => ({
@@ -32,6 +36,7 @@ vi.mock('@/api/diary', () => ({
   createAlmanacEntry: mocks.createAlmanacEntry,
   updateAlmanacEntry: mocks.updateAlmanacEntry,
   deleteAlmanacEntry: mocks.deleteAlmanacEntry,
+  uploadAlmanacPhoto: mocks.uploadAlmanacPhoto,
 }))
 
 /** Состав и уведомления секции: упоминания и снятие карточек не по сети. */
@@ -39,6 +44,9 @@ vi.mock('@/api/trips', () => ({
   listParticipants: vi.fn(async () => []),
   deleteTripPhoto: vi.fn(),
   uploadTripPhoto: vi.fn(),
+  createCoverProposal: mocks.createCoverProposal,
+  chooseCoverProposal: mocks.chooseCoverProposal,
+  deleteCoverProposal: mocks.deleteCoverProposal,
 }))
 
 vi.mock('@/api/notifications', () => ({
@@ -124,6 +132,10 @@ function makeAlmanac(overrides: Record<string, unknown> = {}) {
     canWrite: true,
     canManage: false,
     entries: [],
+    photoCount: 0,
+    photoLimit: 10,
+    canPropose: true,
+    coverProposals: [],
     ...overrides,
   }
 }
@@ -191,6 +203,39 @@ describe('секция «Альманах»', () => {
 
     expect(mocks.getTripAlmanac).toHaveBeenCalledTimes(1)
     expect(mocks.dismissTripSection).toHaveBeenCalledWith('679', 'guest')
+  })
+
+  /**
+   * Живые события приходят парой: «воспоминание создано» и сразу «фото
+   * загружено» (12.12.2026). Второй кадр приходит, пока первый `GET` ещё
+   * идёт, и раньше терялся — `load()` выходил по `isLoading`. Теперь
+   * запрос повторяется после текущего.
+   */
+  it('живое обновление во время загрузки не теряется', async () => {
+    let resolveFirst: (value: unknown) => void = () => undefined
+    mocks.getTripAlmanac
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        }),
+      )
+      .mockResolvedValue(makeAlmanac())
+
+    const wrapper = mount(TripAlmanacView, {
+      props: { trip: makeTrip() },
+      ...mountOptions,
+    })
+    await flushPromises()
+
+    // Первый запрос ещё не ответил — приходит второй кадр.
+    await wrapper.setProps({ liveVersion: 1 })
+    expect(mocks.getTripAlmanac).toHaveBeenCalledTimes(1)
+
+    resolveFirst(makeAlmanac())
+    await flushPromises()
+    await flushPromises()
+
+    expect(mocks.getTripAlmanac).toHaveBeenCalledTimes(2)
   })
 
   it('группы: «До похода», дни похода и «и подводя итоги»', async () => {
@@ -497,5 +542,158 @@ describe('секция «Альманах»', () => {
     await wrapper.get('[data-test="photo-lightbox-close"]').trigger('click')
 
     expect(wrapper.find('[data-test="photo-lightbox"]').exists()).toBe(false)
+  })
+
+  /**
+   * Фото воспоминания (12.12.2026): миниатюры 120×120 под рассказом,
+   * полный размер — кликом. У дневниковой строки их нет.
+   */
+  it('фото воспоминания — миниатюры 120×120 и лайтбокс', async () => {
+    const url = '/api/uploads/photos/almanac/679/m-1/p-1.webp'
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        entries: [
+          memoryEntry({
+            photos: [{ id: 'p-1', url, position: 0 }],
+          }),
+        ],
+      }),
+    )
+
+    await toggle(wrapper)
+
+    const block = wrapper.get('[data-test="almanac-entry-photos"]')
+    const image = block.get('img[data-photo-img]')
+    expect(image.attributes('width')).toBe('120')
+    expect(image.attributes('height')).toBe('120')
+    expect(image.attributes('src')).toBe(url)
+
+    await image.trigger('click')
+
+    expect(
+      wrapper.get('[data-test="photo-lightbox-image"]').attributes('src'),
+    ).toBe(url)
+  })
+
+  /** Секция «Фото похода»: участник видит сетку и «Предложить фото». */
+  it('участнику — сетка предложений и кнопка «Предложить фото»', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canPropose: true,
+        coverProposals: [
+          {
+            id: 'cover-1',
+            url: '/api/uploads/photos/covers/679/cover-1.webp',
+            author: { userId: 'u-2', displayName: 'Борис', avatarUrl: null },
+            chosenAt: null,
+            canDelete: false,
+          },
+        ],
+      }),
+    )
+
+    await toggle(wrapper)
+
+    expect(wrapper.find('[data-test="almanac-cover-proposals"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="almanac-proposal-author"]').text()).toContain(
+      'Борис',
+    )
+    expect(wrapper.get('[data-test="almanac-cover-propose"]').text()).toContain(
+      'Предложить фото',
+    )
+    // Выбирает автор похода, не участник.
+    expect(wrapper.find('[data-test="almanac-proposal-choose"]').exists()).toBe(false)
+  })
+
+  /** Гость видит только итоговую обложку — секции предложений у него нет. */
+  it('гостю секция предложений не рисуется', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canWrite: false,
+        canPropose: false,
+        canManage: false,
+        coverProposals: [],
+      }),
+    )
+
+    await toggle(wrapper)
+
+    expect(wrapper.find('[data-test="almanac-cover-proposals"]').exists()).toBe(false)
+  })
+
+  /**
+   * Автор выбирает обложку: ответ ручки приносит новую `photoUrl`,
+   * и она сразу видна в блоке обложки, а выбранное помечено.
+   */
+  it('автор выбирает предложение — обложка меняется без перезагрузки', async () => {
+    const url = '/api/uploads/photos/covers/679/cover-1.webp'
+    const proposal = {
+      id: 'cover-1',
+      url,
+      author: { userId: 'u-2', displayName: 'Борис', avatarUrl: null },
+      chosenAt: null,
+      canDelete: false,
+    }
+
+    mocks.chooseCoverProposal.mockResolvedValue({
+      photoUrl: url,
+      canPropose: true,
+      canChoose: true,
+      proposals: [{ ...proposal, chosenAt: '2026-12-12T10:00:00.000Z' }],
+    })
+
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canManage: true,
+        canPropose: true,
+        photoUrl: null,
+        coverProposals: [proposal],
+      }),
+    )
+
+    await toggle(wrapper)
+    await wrapper.get('[data-test="almanac-proposal-choose"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.chooseCoverProposal).toHaveBeenCalledWith('679', 'cover-1')
+    expect(
+      wrapper.get('[data-test="almanac-cover-image"]').attributes('src'),
+    ).toBe(url)
+    expect(wrapper.get('[data-test="almanac-proposal-cover"]').text()).toContain(
+      'обложка',
+    )
+    // Выбранное больше не предлагается выбрать повторно.
+    expect(wrapper.find('[data-test="almanac-proposal-choose"]').exists()).toBe(
+      false,
+    )
+  })
+
+  it('своё предложение убирается кнопкой', async () => {
+    mocks.deleteCoverProposal.mockResolvedValue(undefined)
+
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canPropose: true,
+        coverProposals: [
+          {
+            id: 'cover-1',
+            url: '/api/uploads/photos/covers/679/cover-1.webp',
+            author: { userId: 'u-1', displayName: 'Анна', avatarUrl: null },
+            chosenAt: null,
+            canDelete: true,
+          },
+        ],
+      }),
+    )
+
+    await toggle(wrapper)
+    await wrapper.get('[data-test="almanac-proposal-remove"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.deleteCoverProposal).toHaveBeenCalledWith('679', 'cover-1')
+    expect(wrapper.find('[data-test="almanac-proposal"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="almanac-proposals-empty"]').text()).toContain(
+      'Пока никто не предложил',
+    )
   })
 })

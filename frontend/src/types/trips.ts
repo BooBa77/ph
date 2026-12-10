@@ -1641,3 +1641,37 @@ export interface TripMealCheck {
   /** Продукт ушёл из раскладки, но куплен — строка осталась. */
   isOrphaned: boolean
 }
+
+/**
+ * Предложение обложки похода (12.12.2026).
+ *
+ * Владелец: фото предлагает любой участник, кроме отказавшегося
+ * и приглашённого гостя, а выбирает одно автор похода. Предложения
+ * временные: после выбора остаётся только победитель.
+ */
+export interface CoverProposal {
+  /** UUID предложения, выданный устройством. */
+  id: string
+  url: string
+  author: {
+    userId: string
+    displayName: string
+    avatarUrl: string | null
+  }
+  /** Когда предложение стало обложкой; `null` — ещё не выбрано. */
+  chosenAt: string | null
+  /** Убрать предложение может только его автор. */
+  canDelete: boolean
+}
+
+/**
+ * Секция «Фото похода»: итоговая обложка, права и предложения.
+ *
+ * Гостю предложения не отдаются: `photoUrl` — единственное, что он видит.
+ */
+export interface TripCover {
+  photoUrl: string | null
+  canPropose: boolean
+  canChoose: boolean
+  proposals: CoverProposal[]
+}

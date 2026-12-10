@@ -328,6 +328,16 @@ let stopLive: (() => void) | null = null
  */
 const almanacVersion = ref(0)
 
+/**
+ * Счётчик живых обновлений секции «Фото похода» (12.12.2026).
+ *
+ * Предложения обложки приходят кадром `scope = 'photos'`: чужое фото
+ * должно появиться без перезагрузки, а выбор автора — сразу новой
+ * обложкой у всех. Своё действие не перечитываем: ответ ручки уже принёс
+ * свежую секцию.
+ */
+const photosVersion = ref(0)
+
 async function refreshGuest(): Promise<void> {
   if (isLoading.value) return
 
@@ -352,6 +362,13 @@ watch(
           // Своё же действие секция уже получила ответом на запрос, но
           // лишний `GET /almanac` дешевле, чем пропущенная чужая правка.
           almanacVersion.value += 1
+          return
+        }
+
+        if (event.scope === 'photos') {
+          // Предложения обложки: чужое действие — повод перечитать секцию,
+          // своё уже применено ответом ручки (12.12.2026).
+          if (event.actorId !== auth.user?.id) photosVersion.value += 1
           return
         }
 
@@ -556,6 +573,7 @@ onUnmounted(() => {
         v-if="trip.completedAt || trip.cancelledAt"
         :trip="trip"
         :live-version="almanacVersion"
+        :photos-version="photosVersion"
       />
     </template>
   </section>

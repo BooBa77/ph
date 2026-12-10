@@ -114,6 +114,10 @@ describe('GuestTripView', () => {
       canWrite: false,
       canManage: false,
       entries: [],
+      photoCount: 0,
+      photoLimit: 10,
+      canPropose: false,
+      coverProposals: [],
     })
   })
 
@@ -382,8 +386,20 @@ describe('GuestTripView', () => {
 
     const onEvent = events.subscribeTripEvents.mock.calls.at(-1)?.[1] as (event: {
       scope: string
+      actorId?: string
     }) => void
     onEvent({ scope: 'almanac' })
+    await flushPromises()
+
+    expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
+    expect(mocked.fetchGuestTrip).not.toHaveBeenCalled()
+
+    /**
+     * Секция «Фото похода» (12.12.2026): кадр `scope = 'photos'` — чужое
+     * предложение обложки — тоже перечитывает только альманах.
+     */
+    mockedDiary.getTripAlmanac.mockClear()
+    onEvent({ scope: 'photos', actorId: 'u-boris' })
     await flushPromises()
 
     expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
