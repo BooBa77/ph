@@ -1,0 +1,70 @@
+/**
+ * Треки похода (12.12.2026, решение заказчика 07.12.2026).
+ *
+ * У похода их несколько: пешая часть, сплав, только водная часть без
+ * заброски. Трек — ссылка на nakarte.me; сам трек у нас не хранится.
+ * Оставляемый автором похода трек считается одобренным, и только его
+ * видят гости.
+ */
+export type TrackMovementType = 'walk' | 'raft' | 'bike' | 'ski' | 'car' | 'other'
+
+/** Подписи способа перемещения — те же, что в решении заказчика. */
+export const TRACK_MOVEMENT_LABELS: Record<TrackMovementType, string> = {
+  walk: 'пешком',
+  raft: 'сплав',
+  bike: 'велосипед',
+  ski: 'лыжи',
+  car: 'авто',
+  other: 'другое',
+}
+
+/** Варианты для выпадающего списка автора похода. */
+export const TRACK_MOVEMENT_OPTIONS = (
+  Object.keys(TRACK_MOVEMENT_LABELS) as TrackMovementType[]
+).map((value) => ({ value, label: TRACK_MOVEMENT_LABELS[value] }))
+
+export interface TripTrackAuthor {
+  userId: string
+  displayName: string
+  avatarUrl: string | null
+}
+
+export interface TripTrack {
+  id: string
+  name: string
+  /** Ссылка на карту nakarte.me, которую вставил участник. */
+  nakarteUrl: string
+  /** Способ перемещения; `null` — автор похода ещё не выбрал. */
+  movementType: TrackMovementType | null
+  /** Описание от автора похода: текст с объектами, без дат и картинок. */
+  description: string | null
+  author: TripTrackAuthor
+  createdAt: string
+  /** `null` — трек ждёт решения автора похода. */
+  approvedAt: string | null
+  approvedBy: string | null
+  /** Смотрящий — автор похода: одобряет, правит и удаляет. */
+  canManage: boolean
+}
+
+/** Секция «Треки»: права смотрящего, карта и видимые строки. */
+export interface TripTracks {
+  tripId: string
+  canAdd: boolean
+  canManage: boolean
+  /** Ссылка nakarte со всеми одобренными треками; `null` — треков нет. */
+  mapUrl: string | null
+  tracks: TripTrack[]
+}
+
+/** Тело добавления: имя и ссылка, остальное ставит автор похода. */
+export interface NewTripTrack {
+  name: string
+  nakarteUrl: string
+}
+
+/** Правка автором похода: `null` — убрать описание / способ не выбран. */
+export interface TripTrackPatch {
+  description?: string | null
+  movementType?: TrackMovementType | null
+}

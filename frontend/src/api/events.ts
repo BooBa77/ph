@@ -36,7 +36,7 @@ import { useAuthStore } from '@/stores/auth'
 
 /**
  * Что изменилось: снаряжение, чек-листы, деньги, питание, дневник, ночёвки,
- * трансфер, альманах, фото похода или свойства самого похода.
+ * трансфер, альманах, фото похода, треки похода или свойства самого похода.
  */
 export type TripEventScope =
   | 'gear'
@@ -48,6 +48,7 @@ export type TripEventScope =
   | 'transfer'
   | 'almanac'
   | 'photos'
+  | 'tracks'
   | 'trip'
 
 /** Адрес потока: у «Снаряжения», «Бухгалтерии», «Питания» и «Дневника» свои контроллеры. */
@@ -245,7 +246,8 @@ export function parseAnnouncesFrame(frame: string): AnnouncesEvent | null {
  * `scope` не было ни в типе, ни в подписке. `almanac` — общий текст
  * «Гостевой» (11.12.2026): правка в одном окне не появлялась у другого
  * участника без перезагрузки. `photos` — секция «Фото похода»
- * (12.12.2026): предложения обложки и её выбор.
+ * (12.12.2026): предложения обложки и её выбор. `tracks` — секция «Треки»
+ * (12.12.2026): участник добавил трек или автор похода его оставил.
  */
 const TRIP_EVENT_SCOPES: readonly TripEventScope[] = [
   'gear',
@@ -257,6 +259,7 @@ const TRIP_EVENT_SCOPES: readonly TripEventScope[] = [
   'transfer',
   'almanac',
   'photos',
+  'tracks',
   'trip',
 ]
 

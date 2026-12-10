@@ -47,14 +47,19 @@ vi.mock('@/api/diary', () => ({
   updateAlmanacEntry: vi.fn(),
   deleteAlmanacEntry: vi.fn(),
 }))
+vi.mock('@/api/tracks', () => ({
+  getTripTracks: vi.fn(),
+}))
 
 import * as api from '@/api/trips'
 import * as objects from '@/api/objects'
 import * as diary from '@/api/diary'
+import * as tracks from '@/api/tracks'
 
 const mocked = vi.mocked(api)
 const mockedObjects = vi.mocked(objects)
 const mockedDiary = vi.mocked(diary)
+const mockedTracks = vi.mocked(tracks)
 
 function makeGuest(overrides: Partial<GuestTrip> = {}): GuestTrip {
   return {
@@ -118,6 +123,13 @@ describe('GuestTripView', () => {
       photoLimit: 10,
       canPropose: false,
       coverProposals: [],
+    })
+    mockedTracks.getTripTracks.mockResolvedValue({
+      tripId: '7',
+      canAdd: false,
+      canManage: false,
+      mapUrl: null,
+      tracks: [],
     })
   })
 
@@ -367,6 +379,7 @@ describe('GuestTripView', () => {
   it('альманах — секция «Гостевой» у завершённого и отменённого похода', async () => {
     const planned = await mountView()
     expect(planned.find('[data-test="trip-almanac"]').exists()).toBe(false)
+    expect(planned.find('[data-test="tracks-section"]').exists()).toBe(false)
 
     mocked.fetchGuestTrip.mockResolvedValue(
       makeGuest({ completedAt: '2026-11-18T10:00:00.000Z' }),
@@ -374,7 +387,9 @@ describe('GuestTripView', () => {
 
     const completed = await mountView()
     expect(completed.find('[data-test="trip-almanac"]').exists()).toBe(true)
+    expect(completed.find('[data-test="tracks-section"]').exists()).toBe(true)
     expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
+    expect(mockedTracks.getTripTracks).toHaveBeenCalledWith('7')
 
     /**
      * Живая правка альманаха (11.12.2026): кадр `scope = 'almanac'`
@@ -405,6 +420,27 @@ describe('GuestTripView', () => {
     expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
     expect(mocked.fetchGuestTrip).not.toHaveBeenCalled()
 
+    /**
+     * Секция «Треки» (12.12.2026): кадр `scope = 'tracks'` перечитывает
+     * только треки — альманах и шапка похода остаются при своих событиях.
+     */
+    mockedDiary.getTripAlmanac.mockClear()
+    mockedTracks.getTripTracks.mockClear()
+    onEvent({ scope: 'tracks', actorId: 'u-boris' })
+    await flushPromises()
+
+    expect(mockedTracks.getTripTracks).toHaveBeenCalledWith('7')
+    expect(mockedDiary.getTripAlmanac).not.toHaveBeenCalled()
+    expect(mocked.fetchGuestTrip).not.toHaveBeenCalled()
+
+    // Своё действие трек не перечитывает: ответ ручки уже применён.
+    auth.user = { id: 'u-anna', displayName: 'Анна' }
+    mockedTracks.getTripTracks.mockClear()
+    onEvent({ scope: 'tracks', actorId: 'u-anna' })
+    await flushPromises()
+
+    expect(mockedTracks.getTripTracks).not.toHaveBeenCalled()
+
     // Отменённый поход открывает альманах с 26.11.2026 (§4.6): «альманах
     // подготовки» без требования завершения.
     mocked.fetchGuestTrip.mockResolvedValue(
@@ -413,6 +449,7 @@ describe('GuestTripView', () => {
 
     const cancelled = await mountView()
     expect(cancelled.find('[data-test="trip-almanac"]').exists()).toBe(true)
+    expect(cancelled.find('[data-test="tracks-section"]').exists()).toBe(true)
   })
 
   /**

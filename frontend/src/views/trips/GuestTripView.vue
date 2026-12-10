@@ -25,6 +25,7 @@ import {
 } from '@/types/trips'
 import TripAlmanac from '@/views/trips/TripAlmanac.vue'
 import TripChat from '@/views/trips/TripChat.vue'
+import TripTracks from '@/views/trips/TripTracks.vue'
 
 /**
  * «Гостевая» вкладка — обзор похода, один для всех.
@@ -338,6 +339,15 @@ const almanacVersion = ref(0)
  */
 const photosVersion = ref(0)
 
+/**
+ * Счётчик живых обновлений секции «Треки» (12.12.2026).
+ *
+ * Кадр `scope = 'tracks'`: участник добавил трек, либо автор похода его
+ * оставил, поправил описание или удалил. Своё действие не перечитываем —
+ * ответ ручки уже вернул свежую секцию.
+ */
+const tracksVersion = ref(0)
+
 async function refreshGuest(): Promise<void> {
   if (isLoading.value) return
 
@@ -369,6 +379,13 @@ watch(
           // Предложения обложки: чужое действие — повод перечитать секцию,
           // своё уже применено ответом ручки (12.12.2026).
           if (event.actorId !== auth.user?.id) photosVersion.value += 1
+          return
+        }
+
+        if (event.scope === 'tracks') {
+          // Треки: участник добавил или автор похода оставил/поправил.
+          // Своё действие секция уже применила ответом ручки (12.12.2026).
+          if (event.actorId !== auth.user?.id) tracksVersion.value += 1
           return
         }
 
@@ -574,6 +591,18 @@ onUnmounted(() => {
         :trip="trip"
         :live-version="almanacVersion"
         :photos-version="photosVersion"
+      />
+
+      <!--
+        Треки похода (12.12.2026) — отдельная секция «Гостевой», рядом
+        с альманахом и по тем же правилам видимости: показывается после
+        завершения или отмены похода. Гость видит только одобренные
+        треки, участник — ещё и свои до решения автора.
+      -->
+      <TripTracks
+        v-if="trip.completedAt || trip.cancelledAt"
+        :trip-id="trip.id"
+        :live-version="tracksVersion"
       />
     </template>
   </section>
