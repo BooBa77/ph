@@ -4898,6 +4898,8 @@ describe('Походы (e2e)', () => {
         approvedBy: null,
         author: { userId: applicantId },
         canManage: false,
+        // Объекты на своём треке участник указывает сам (12.12.2026).
+        canEdit: true,
       });
       // Неодобренный трек на карту не попадает.
       expect(added.body.mapUrl).toBeNull();
@@ -4959,6 +4961,7 @@ describe('Походы (e2e)', () => {
       expect(author.body.canManage).toBe(true);
       expect(author.body.tracks).toHaveLength(1);
       expect(author.body.tracks[0].canManage).toBe(true);
+      expect(author.body.tracks[0].canEdit).toBe(true);
     });
 
     it('автор оставляет трек — гость видит его и карту; участнику одобрять нельзя', async () => {
@@ -4996,25 +4999,38 @@ describe('Походы (e2e)', () => {
       expect(guest.body.mapUrl).toContain('nktl=walk_KEY');
     });
 
-    it('автор пишет описание и ставит способ перемещения, участнику — 403', async () => {
+    it('объекты на треке указывает автор трека, способ — автор похода', async () => {
       const edited = await request(app.getHttpServer())
         .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
-          description: '  Пешая часть маршрута, сплав отдельно.  ',
+          description: '[[object:49]]',
           movementType: 'walk',
         })
         .expect(200);
 
       expect(edited.body.tracks[0]).toMatchObject({
-        description: 'Пешая часть маршрута, сплав отдельно.',
+        description: '[[object:49]]',
         movementType: 'walk',
       });
 
+      // Автор трека (участник) теперь сам указывает объекты — это его
+      // часть маршрута (решение 12.12.2026).
+      const byAuthor = await request(app.getHttpServer())
+        .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ description: '[[object:49]] [[object:50]]' })
+        .expect(200);
+
+      expect(byAuthor.body.tracks[0].description).toBe(
+        '[[object:49]] [[object:50]]',
+      );
+
+      // А способ перемещения остаётся решением автора похода.
       await request(app.getHttpServer())
         .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
         .set('Authorization', `Bearer ${applicantToken}`)
-        .send({ description: 'Моё описание' })
+        .send({ movementType: 'raft' })
         .expect(403);
 
       await request(app.getHttpServer())
@@ -5023,14 +5039,14 @@ describe('Походы (e2e)', () => {
         .send({ movementType: 'plane' })
         .expect(400);
 
-      // Гость видит описание и способ: это часть итогового трека.
+      // Гость видит объекты и способ: это часть итогового трека.
       const guest = await request(app.getHttpServer())
         .get(`/api/trips/${trackTripId}/tracks`)
         .set('Authorization', `Bearer ${strangerToken}`)
         .expect(200);
 
       expect(guest.body.tracks[0]).toMatchObject({
-        description: 'Пешая часть маршрута, сплав отдельно.',
+        description: '[[object:49]] [[object:50]]',
         movementType: 'walk',
       });
     });
@@ -5059,6 +5075,38 @@ describe('Походы (e2e)', () => {
 
       expect(guest.body.tracks).toEqual([]);
       expect(guest.body.mapUrl).toBeNull();
+    });
+
+    it('трек автора похода принимается сразу и попадает на карту', async () => {
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          name: 'Сплав',
+          nakarteUrl: 'https://nakarte.me/#m=13/52.1/104.2&nktl=raft_KEY',
+        })
+        .expect(200);
+
+      // Решение 12.12.2026: автор похода сам решает, поэтому его трек
+      // не висит «на рассмотрении», а сразу принят и виден гостю.
+      expect(added.body.tracks[0]).toMatchObject({
+        name: 'Сплав',
+        approvedBy: userId,
+        canEdit: true,
+      });
+      expect(added.body.tracks[0].approvedAt).toEqual(expect.any(String));
+      expect(added.body.mapUrl).toContain('nktl=raft_KEY');
+      // Панель «Select layers» свёрнута: список треков открыт (2),
+      // слои и печать свёрнуты (1/1).
+      expect(added.body.mapUrl).toContain('min=2/1/1/1');
+
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.tracks).toHaveLength(1);
+      expect(guest.body.tracks[0].id).toBe(added.body.tracks[0].id);
     });
   });
 });

@@ -107,6 +107,8 @@ describe('TripTracksService', () => {
     expect(tracks.canAdd).toBe(false);
     expect(tracks.canManage).toBe(false);
     expect(tracks.tracks.map((item) => item.id)).toEqual(['1']);
+    // Гость объекты не правит: это дело автора трека и автора похода.
+    expect(tracks.tracks[0]?.canEdit).toBe(false);
     expect(tracks.mapUrl).toContain('nktl=walk_KEY');
     expect(tracks.mapUrl).not.toContain('pending');
   });
@@ -114,7 +116,12 @@ describe('TripTracksService', () => {
   it('участник видит свои неодобренные и все одобренные, но не чужие неодобренные', async () => {
     participant('going');
     rows([
-      row({ id: '1', approvedAt: '2026-12-12T09:00:00.000Z', approvedBy: AUTHOR }),
+      row({
+        id: '1',
+        authorUserId: OTHER,
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+      }),
       row({ id: '2', authorUserId: MEMBER }),
       row({ id: '3', authorUserId: OTHER }),
     ]);
@@ -125,6 +132,10 @@ describe('TripTracksService', () => {
     expect(tracks.canManage).toBe(false);
     expect(tracks.tracks.map((item) => item.id)).toEqual(['1', '2']);
     expect(tracks.tracks.every((item) => item.canManage === false)).toBe(true);
+    // Объекты на своём треке участник указывает сам (12.12.2026),
+    // на чужом принятом — нет: это дело автора того трека и автора похода.
+    expect(tracks.tracks.find((item) => item.id === '2')?.canEdit).toBe(true);
+    expect(tracks.tracks.find((item) => item.id === '1')?.canEdit).toBe(false);
   });
 
   it('автор похода видит все треки и управляет ими', async () => {
@@ -157,10 +168,47 @@ describe('TripTracksService', () => {
 
     expect(dataSource.query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO trip_tracks'),
-      [TRIP_ID, MEMBER, 'Пешая часть', 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY'],
+      [
+        TRIP_ID,
+        MEMBER,
+        'Пешая часть',
+        'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        // Трек участника ждёт решения автора похода.
+        false,
+      ],
     );
     expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, MEMBER);
     expect(tracks.tracks).toHaveLength(1);
+  });
+
+  it('трек автора похода принимается сразу — без «на рассмотрении»', async () => {
+    participant(null);
+    rows([
+      row({
+        id: '9',
+        authorUserId: AUTHOR,
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+      }),
+    ]);
+
+    const tracks = await service.addTrack(AUTHOR, Number(TRIP_ID), {
+      name: 'Пешая часть',
+      nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+    });
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      [
+        TRIP_ID,
+        AUTHOR,
+        'Пешая часть',
+        'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        // Автор похода сам решает — трек сразу принят и попадает на карту.
+        true,
+      ],
+    );
+    expect(tracks.mapUrl).not.toBeNull();
   });
 
   it('приглашённый, отказавшийся и посторонний трек не добавляют — 403', async () => {
@@ -204,7 +252,7 @@ describe('TripTracksService', () => {
   it('автор одобряет трек, повтор не сдвигает дату', async () => {
     participant(null);
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('FROM trip_tracks t')) return [row({ id: '5' })];
       return [];
     });
@@ -232,8 +280,8 @@ describe('TripTracksService', () => {
   it('автор пишет описание и способ перемещения; null убирает', async () => {
     participant(null);
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT id FROM trip_tracks')) return [{ id: '5' }];
-      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('SELECT id, author_user_id')) return [{ id: '5', authorUserId: MEMBER }];
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('FROM trip_tracks t')) {
         return [
           row({
@@ -262,8 +310,8 @@ describe('TripTracksService', () => {
     // Пустая строка — это «убрать описание», а не пустой текст в карточке.
     dataSource.query.mockClear();
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT id FROM trip_tracks')) return [{ id: '5' }];
-      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('SELECT id, author_user_id')) return [{ id: '5', authorUserId: MEMBER }];
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('FROM trip_tracks t')) return [row({ id: '5' })];
       return [];
     });
@@ -279,15 +327,57 @@ describe('TripTracksService', () => {
     expect(cleared?.[1]).toEqual([5, TRIP_ID, null, null]);
   });
 
-  it('участник описание не правит — 403; чужой поход — 404 от getVisibleTrip', async () => {
+  it('объекты на своём треке правит его автор; способ — только автор похода', async () => {
     participant('going');
 
+    // MEMBER — автор строки по умолчанию (`row()`), поэтому объекты
+    // на своём треке он указывает сам (решение 12.12.2026).
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id, author_user_id')) {
+        return [{ id: '5', authorUserId: MEMBER }];
+      }
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
+      if (sql.includes('FROM trip_tracks t')) {
+        return [row({ id: '5', description: '[[object:49]]' })];
+      }
+      return [];
+    });
+
+    const tracks = await service.updateTrack(MEMBER, Number(TRIP_ID), 5, {
+      description: '[[object:49]]',
+    });
+
+    const update = dataSource.query.mock.calls.find((call) =>
+      String(call[0]).includes('UPDATE trip_tracks'),
+    );
+    expect(update?.[1]).toEqual([5, TRIP_ID, '[[object:49]]']);
+    expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, MEMBER);
+    expect(tracks.tracks[0]?.canEdit).toBe(true);
+
+    // Способ перемещения остаётся решением автора похода.
     await expect(
-      service.updateTrack(MEMBER, Number(TRIP_ID), 5, { description: 'Моё' }),
+      service.updateTrack(MEMBER, Number(TRIP_ID), 5, {
+        movementType: 'raft',
+      }),
+    ).rejects.toThrow('Способ перемещения ставит автор похода');
+
+    // Чужой трек участник не правит.
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('SELECT id, author_user_id')
+        ? [{ id: '5', authorUserId: OTHER }]
+        : [],
+    );
+    await expect(
+      service.updateTrack(MEMBER, Number(TRIP_ID), 5, {
+        description: '[[object:50]]',
+      }),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('чужой поход — 404 от getVisibleTrip; несуществующий трек — 404', async () => {
+    participant('going');
 
     trips.getVisibleTrip.mockRejectedValueOnce(new NotFoundException());
-    participant(null);
 
     await expect(
       service.getTracks(OTHER, Number(TRIP_ID)),
@@ -297,7 +387,7 @@ describe('TripTracksService', () => {
   it('автор правит несуществующий трек — 404', async () => {
     participant(null);
     dataSource.query.mockImplementation(async (sql: string) =>
-      sql.includes('SELECT id FROM trip_tracks') ? [] : [],
+      sql.includes('SELECT id, author_user_id') ? [] : [],
     );
 
     await expect(

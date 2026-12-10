@@ -52,13 +52,17 @@ describe('normalizeTrackUrl', () => {
 });
 
 describe('buildTracksMapUrl', () => {
-  it('собирает все треки в один nktl и берёт положение карты', () => {
+  it('собирает все треки в один nktl, берёт положение последнего и сворачивает панели', () => {
     const url = buildTracksMapUrl([
       'https://nakarte.me/#m=12/51.5/103.6&nktl=first_KEY',
       'https://nakarte.me/#m=13/52.1/104.2&nktl=second_KEY',
     ]);
 
-    expect(url).toBe('https://nakarte.me/#m=12/51.5/103.6&nktl=first_KEY/second_KEY');
+    // «Последний» — только что принятый трек: после принятия автор видит
+    // именно его, а не первый в списке (12.12.2026).
+    expect(url).toBe(
+      'https://nakarte.me/#m=13/52.1/104.2&min=2/1/1/1&nktl=first_KEY/second_KEY',
+    );
   });
 
   it('понимает ключ из пути tracks.nakarte.me и не дублирует его', () => {
@@ -67,7 +71,7 @@ describe('buildTracksMapUrl', () => {
       'https://nakarte.me/#nktl=abc_DEF',
     ]);
 
-    expect(url).toBe('https://nakarte.me/#nktl=abc_DEF');
+    expect(url).toBe('https://nakarte.me/#min=2/1/1/1&nktl=abc_DEF');
   });
 
   it('без ключей карты нет', () => {

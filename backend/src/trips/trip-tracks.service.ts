@@ -33,12 +33,14 @@ import { TripsService } from './trips.service';
  * Права повторяют «Фото похода» там, где решение то же самое:
  *
  * - **добавляет** участник, кроме отказавшегося и приглашённого гостя
- *   (автор похода — всегда);
- * - **одобряет, удаляет, пишет описание и ставит способ перемещения**
- *   только автор похода (`organizer_user_id`); соорганизатору — `403`;
- * - **видимость:** гость — только одобренные; участник — одобренные
- *   и **свои**, пока они ждут решения (ответ заказчика 12.12.2026);
- *   автор похода — все.
+ *   (автор похода — всегда, и его трек принимается сразу);
+ * - **принимает, удаляет и ставит способ перемещения** только автор похода
+ *   (`organizer_user_id`); соорганизатору — `403`;
+ * - **объекты на треке** с 12.12.2026 указывает и автор трека, и автор
+ *   похода: тот, кто прошёл часть маршрута, знает её объекты;
+ * - **видимость:** гость — только принятые; участник — принятые и **свои**,
+ *   пока они на рассмотрении (ответ заказчика 12.12.2026); автор похода —
+ *   все.
  *
  * Ссылку проверяем на сервере, а не только в форме: домен и схему можно
  * прислать мимо экрана. Имя трека и описание не пустые — иначе строка
@@ -84,10 +86,20 @@ export class TripTracksService {
     const name = normalizeName(dto.name);
     const nakarteUrl = normalizeTrackUrl(dto.nakarteUrl);
 
+    /**
+     * Трек автора похода принимается сразу (12.12.2026): он и есть тот,
+     * кто решает, — «на рассмотрении» у собственной строки выглядело бы
+     * издевательством. Заодно карта появляется сразу после добавления.
+     */
+    const autoApprove = trip.organizerUserId === userId;
+
     await this.dataSource.query(
-      `INSERT INTO trip_tracks (trip_id, author_user_id, name, nakarte_url)
-       VALUES ($1, $2, $3, $4)`,
-      [trip.id, userId, name, nakarteUrl],
+      `INSERT INTO trip_tracks
+         (trip_id, author_user_id, name, nakarte_url, approved_at, approved_by)
+       VALUES ($1, $2, $3, $4,
+               CASE WHEN $5::boolean THEN now() END,
+               CASE WHEN $5::boolean THEN $2::uuid END)`,
+      [trip.id, userId, name, nakarteUrl, autoApprove],
     );
 
     this.events.emitTracks(String(trip.id), userId);
@@ -96,7 +108,7 @@ export class TripTracksService {
   }
 
   /**
-   * Оставить трек — одобрить. Право автора похода, повтор идемпотентен:
+   * Принять трек — одобрить. Право автора похода, повтор идемпотентен:
    * `approved_at` не сдвигается второй раз, `approved_by` остаётся первым.
    */
   async approve(
@@ -129,7 +141,12 @@ export class TripTracksService {
   }
 
   /**
-   * Правка автором похода: описание и способ перемещения.
+   * Правка трека: объекты на треке и способ перемещения.
+   *
+   * С 12.12.2026 объекты указывает **и автор трека**, и автор похода:
+   * человек, который прошёл часть маршрута, знает её объекты лучше.
+   * Способ перемещения остаётся за автором похода — это итоговая
+   * характеристика похода, а не рассказ участника.
    *
    * Имя и ссылку не правим: ссылку человек может заменить, удалив трек
    * и добавив новый, а «тихо переписать чужую ссылку» — не то, что просили.
@@ -144,20 +161,38 @@ export class TripTracksService {
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    this.assertOrganizer(trip, userId);
+    const track = await this.findTrack(trip.id, trackId);
 
-    await this.findTrack(trip.id, trackId);
+    const isOrganizer = trip.organizerUserId === userId;
+    const isAuthor = track.authorUserId === userId;
+
+    if (!isOrganizer && !isAuthor) {
+      throw new ForbiddenException(
+        'Объекты трека указывает его автор или автор похода',
+      );
+    }
+
+    /**
+     * `undefined` — поле не прислали, `null` — осознанно очистить.
+     * Проверка через `in` здесь не работает: DTO — класс, и объявленные
+     * поля есть в объекте даже без значения.
+     */
+    if (dto.movementType !== undefined && !isOrganizer) {
+      throw new ForbiddenException(
+        'Способ перемещения ставит автор похода',
+      );
+    }
 
     const sets: string[] = [];
     const values: unknown[] = [trackId, trip.id];
 
-    if ('description' in dto) {
+    if (dto.description !== undefined) {
       values.push(normalizeDescription(dto.description));
       sets.push(`description = $${values.length}`);
     }
 
-    if ('movementType' in dto) {
-      values.push(dto.movementType ?? null);
+    if (dto.movementType !== undefined) {
+      values.push(dto.movementType);
       sets.push(`movement_type = $${values.length}`);
     }
 
@@ -178,7 +213,7 @@ export class TripTracksService {
   /**
    * Удалить трек — право автора похода, `204` и на повтор.
    *
-   * Участник своё предложение убрать не может: решение «оставить или
+   * Участник своё предложение убрать не может: решение «принять или
    * удалить» принадлежит автору похода, а не тому, кто принёс ссылку.
    */
   async remove(
@@ -235,13 +270,14 @@ export class TripTracksService {
       canAdd,
       canManage: isOrganizer,
       mapUrl: buildTracksMapUrl(approved.map((row) => row.nakarteUrl)),
-      tracks: visible.map((row) => this.toDto(row, isOrganizer)),
+      tracks: visible.map((row) => this.toDto(row, isOrganizer, userId)),
     };
   }
 
   private toDto(
     row: TrackRow,
     canManage: boolean,
+    viewerId: string,
   ): TripTrackDto {
     return {
       id: String(row.id),
@@ -258,6 +294,9 @@ export class TripTracksService {
       approvedAt: row.approvedAt === null ? null : toIso(row.approvedAt),
       approvedBy: row.approvedBy ?? null,
       canManage,
+      // Объекты на треке указывает и его автор (12.12.2026): он знает
+      // часть маршрута лучше, чем кто-либо. Способ перемещения — отдельно.
+      canEdit: canManage || row.authorUserId === viewerId,
     };
   }
 
@@ -285,10 +324,12 @@ export class TripTracksService {
   private async findTrack(
     tripId: string,
     trackId: number,
-  ): Promise<{ id: string }> {
-    const rows = returningRows<{ id: string }>(
+  ): Promise<{ id: string; authorUserId: string }> {
+    const rows = returningRows<{ id: string; authorUserId: string }>(
       await this.dataSource.query(
-        `SELECT id FROM trip_tracks WHERE id = $1 AND trip_id = $2`,
+        `SELECT id, author_user_id AS "authorUserId"
+           FROM trip_tracks
+          WHERE id = $1 AND trip_id = $2`,
         [trackId, tripId],
       ),
     );
@@ -319,12 +360,12 @@ export class TripTracksService {
     }
   }
 
-  /** Одобряет, правит и удаляет только автор похода. */
+  /** Одобряет, ставит способ перемещения и удаляет только автор похода. */
   private assertOrganizer(trip: Trip, userId: string): void {
     if (trip.organizerUserId === userId) return;
 
     throw new ForbiddenException(
-      'Оставлять, править и удалять треки может только автор похода',
+      'Принимать, ставить способ и удалять треки может только автор похода',
     );
   }
 }

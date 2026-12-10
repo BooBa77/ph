@@ -55,7 +55,7 @@ export class TripTrackDto {
   movementType: TrackMovementType | null;
 
   @ApiProperty({
-    description: 'Описание от автора похода; null — ещё не написано',
+    description: 'Объекты на треке, токенами [[object:N]]; null — пусто',
     nullable: true,
   })
   description: string | null;
@@ -67,19 +67,33 @@ export class TripTrackDto {
   createdAt: string;
 
   @ApiProperty({
-    description: 'Когда автор похода оставил трек; null — ждёт решения',
+    description: 'Когда автор похода принял трек; null — на рассмотрении',
     nullable: true,
   })
   approvedAt: string | null;
 
   @ApiProperty({
-    description: 'Кто одобрил; null — ещё не одобрен',
+    description: 'Кто принял; null — ещё не принят',
     nullable: true,
   })
   approvedBy: string | null;
 
-  @ApiProperty({ description: 'Смотрящий — автор похода: правит и удаляет' })
+  @ApiProperty({
+    description: 'Смотрящий — автор похода: принимает, ставит способ, удаляет',
+  })
   canManage: boolean;
+
+  /**
+   * Может ли смотрящий указать объекты на треке (12.12.2026).
+   *
+   * Да — автору трека и автору похода: тот, кто прошёл часть маршрута,
+   * знает её объекты. Это отдельный флаг, а не `canManage`: способ
+   * перемещения по-прежнему ставит только автор похода.
+   */
+  @ApiProperty({
+    description: 'Смотрящий может указать объекты на треке',
+  })
+  canEdit: boolean;
 }
 
 /** Секция «Треки»: права смотрящего, карта и список. */
@@ -121,23 +135,27 @@ export class CreateTripTrackDto {
 }
 
 /**
- * Правка трека автором похода: описание и способ перемещения.
+ * Правка трека: объекты на треке и способ перемещения.
  *
- * Поля необязательны, и `null` — законное значение: «убрать описание» или
+ * `description` шлёт автор трека или автор похода — это только токены
+ * объектов, без свободного текста. `movementType` — только автор похода;
+ * сервис отвечает `403`, если его пришлёт кто-то другой.
+ *
+ * Поля необязательны, и `null` — законное значение: «убрать объекты» или
  * «способ ещё не выбран». Поэтому проверка на `null` в сервисе смотрит
  * на наличие ключа, а не на истинность: `"description": null` — это
  * осознанное действие.
  */
 export class UpdateTripTrackDto {
   @ApiProperty({
-    description: 'Описание: текст с объектами; null — убрать',
+    description: 'Объекты на треке токенами [[object:N]]; null — убрать',
     nullable: true,
     required: false,
   })
   @IsOptional()
-  @IsString({ message: 'Описание — строка' })
+  @IsString({ message: 'Объекты — строка' })
   @MaxLength(TRACK_DESCRIPTION_MAX, {
-    message: `Описание — не длиннее ${TRACK_DESCRIPTION_MAX} символов`,
+    message: `Объекты — не длиннее ${TRACK_DESCRIPTION_MAX} символов`,
   })
   description?: string | null;
 
@@ -149,7 +167,8 @@ export class UpdateTripTrackDto {
   })
   @IsOptional()
   @IsIn(TRACK_MOVEMENT_TYPES, {
-    message: 'Способ перемещения — пешком, сплав, велосипед, лыжи, авто или другое',
+    message:
+      'Способ перемещения — пешком, сплав, велосипед, лыжи, внедорожник или другое',
   })
   movementType?: TrackMovementType | null;
 }
