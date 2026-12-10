@@ -10,7 +10,7 @@ import {
   getTripTracks,
   updateTripTrack,
 } from '@/api/tracks'
-import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import {
   extractObjectIds,
@@ -19,6 +19,7 @@ import {
   type MentionLinks,
   type MentionNames,
 } from '@/utils/markdown'
+import type { GeoObject } from '@/types/trips'
 import {
   TRACK_MOVEMENT_LABELS,
   TRACK_MOVEMENT_OPTIONS,
@@ -32,16 +33,26 @@ import {
  *
  * Заказчик 07.12.2026: треков у похода несколько (пешая часть, сплав),
  * добавляет любой участник формой «имя + ссылка nakarte.me», а автор
- * похода удаляет трек или оставляет его. Оставленный — одобрен.
+ * похода принимает трек или удаляет его. Принятый — на карте.
+ *
+ * Уточнения владельца 12.12.2026:
+ *
+ * - секция **сворачиваемая**, как «Альманах», и без счётчика в заголовке;
+ * - статусы: «на рассмотрении» и «принят», кнопка — «Принимаем»;
+ * - **трек автора похода принимается сразу**: он сам решает;
+ * - **объекты на треке** — не рассказ, а список объектов: поле добавления
+ *   и крестик удаления, без свободного текста. Указывает и автор трека,
+ *   и автор похода; способ перемещения ставит только автор похода;
+ * - карта открывается со свёрнутой панелью слоёв (`min` в ссылке).
  *
  * Права приходят с сервера: `canAdd` — участник может добавить (кроме
  * приглашённого и отказавшегося), `canManage` — смотрящий автор похода,
- * он же одобряет, пишет описание и ставит способ перемещения. Экран
- * правила не повторяет: кнопку, которая ответит 403, не показываем.
+ * `canEdit` у строки — можно указать объекты (автор трека или автор похода).
+ * Экран правила не повторяет: кнопку, которая ответит 403, не показываем.
  *
- * Карта — один фрейм nakarte со всеми одобренными треками: `mapUrl`
- * собирает сервер, потому что разбор `nktl` и склейка списка — его работа,
- * а не шаблона. Неодобренные треки на карту не попадают.
+ * Карта — один фрейм nakarte со всеми принятыми треками: `mapUrl` собирает
+ * сервер, потому что разбор `nktl` и склейка списка — его работа, а не
+ * шаблона. Непринятые треки на карту не попадают.
  */
 const props = defineProps<{
   tripId: string
@@ -68,11 +79,20 @@ const url = ref('')
 const isSaving = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
 
-/** Правка описания и способа перемещения — только автор похода. */
+/** Правка объектов на треке и способа перемещения. */
 const editingId = ref<string | null>(null)
-const draftDescription = ref('')
+const draftObjects = ref<string[]>([])
 const draftMovement = ref<TrackMovementType | ''>('')
 const isTrackSaving = ref(false)
+
+/**
+ * Секция сворачиваемая (12.12.2026). Состояние — в том же ключе
+ * `localStorage`, что у «Гостевого чата» и «Альманаха»; пишем только своё
+ * значение `tracks`, объединяя с прочитанным, — секции не затирают
+ * состояние друг друга.
+ */
+const isOpen = ref(false)
+const storageKey = `ph.tripGuestView.open.${props.tripId}`
 
 /** Удаление в два шага: первый клик спрашивает, второй удаляет. */
 const confirmingDeleteId = ref<string | null>(null)
@@ -83,8 +103,15 @@ const links = ref<MentionLinks>({})
 
 const tracks = computed<TripTrack[]>(() => data.value?.tracks ?? [])
 
-const approvedCount = computed(
-  () => tracks.value.filter((track) => track.approvedAt !== null).length,
+/**
+ * Принятые треки — по ним же собирается карта.
+ *
+ * Имена подписываем под фреймом: в самом nakarte слой называется так, как
+ * он назван в GPX-файле («New track» у файла без имени), и переименовать
+ * его через `nktl` нельзя. Наши имена живут в списке и в этой подписи.
+ */
+const approvedTracks = computed(() =>
+  tracks.value.filter((track) => track.approvedAt !== null),
 )
 
 async function load(): Promise<void> {
@@ -185,7 +212,7 @@ async function addTrack(): Promise<void> {
   }
 }
 
-/** Оставить трек — одобрить. Сервер идемпотентен, повтор безопасен. */
+/** Принять трек — одобрить. Сервер идемпотентен, повтор безопасен. */
 async function approveTrack(track: TripTrack): Promise<void> {
   actionError.value = null
 
@@ -195,7 +222,7 @@ async function approveTrack(track: TripTrack): Promise<void> {
     actionError.value =
       problem instanceof ApiError
         ? problem.message
-        : 'Не удалось оставить трек. Попробуй ещё раз.'
+        : 'Не удалось принять трек. Попробуй ещё раз.'
   }
 }
 
@@ -220,21 +247,52 @@ async function removeTrack(track: TripTrack): Promise<void> {
   }
 }
 
-/** Открыть правку: черновик с текущими значениями трека. */
+/** Открыть правку объектов: черновик из токенов текущего трека. */
 function startEdit(track: TripTrack): void {
   editingId.value = track.id
-  draftDescription.value = track.description ?? ''
+  draftObjects.value = extractObjectIds(track.description ?? '')
   draftMovement.value = track.movementType ?? ''
   actionError.value = null
 }
 
 function cancelEdit(): void {
   editingId.value = null
-  draftDescription.value = ''
+  draftObjects.value = []
   draftMovement.value = ''
 }
 
-/** Сохранить описание и способ перемещения. Пустое описание — убрать. */
+/**
+ * Добавить объект в черновик: тот же токен, что у остальных описаний
+ * в проекте. Имя запоминаем сразу — иначе чип показывал бы «объект 49»
+ * до следующего чтения справочника.
+ */
+function addDraftObject(object: GeoObject): void {
+  if (draftObjects.value.includes(object.id)) return
+
+  draftObjects.value = [...draftObjects.value, object.id]
+  names.value = { ...names.value, [objectToken(object.id)]: object.name }
+  if (object.url) {
+    links.value = { ...links.value, [objectToken(object.id)]: object.url }
+  }
+}
+
+/** Убрать объект из черновика: крестик на чипе. */
+function removeDraftObject(id: string): void {
+  draftObjects.value = draftObjects.value.filter((item) => item !== id)
+}
+
+/** Подпись объекта в редакторе: из справочника, а не «объект 49». */
+function objectLabel(id: string): string {
+  return names.value[objectToken(id)] ?? `объект ${id}`
+}
+
+/**
+ * Сохранить объекты на треке.
+ *
+ * Текст не пишем вовсе: описание — это только список объектов, как решил
+ * владелец 12.12.2026. Пустой список — `null`. Способ перемещения
+ * отправляем только автор похода: участнику сервер ответит 403.
+ */
 async function saveEdit(track: TripTrack): Promise<void> {
   if (isTrackSaving.value) return
 
@@ -242,12 +300,18 @@ async function saveEdit(track: TripTrack): Promise<void> {
   isTrackSaving.value = true
 
   try {
-    const description = draftDescription.value.trim()
+    const description = draftObjects.value.map(objectToken).join(' ')
+    const patch: {
+      description: string | null
+      movementType?: TrackMovementType | null
+    } = { description: description === '' ? null : description }
 
-    data.value = await updateTripTrack(props.tripId, track.id, {
-      description: description === '' ? null : description,
-      movementType: draftMovement.value === '' ? null : draftMovement.value,
-    })
+    if (data.value?.canManage) {
+      patch.movementType =
+        draftMovement.value === '' ? null : draftMovement.value
+    }
+
+    data.value = await updateTripTrack(props.tripId, track.id, patch)
     cancelEdit()
     await resolveObjects()
   } catch (problem) {
@@ -260,7 +324,42 @@ async function saveEdit(track: TripTrack): Promise<void> {
   }
 }
 
+/** Панель «Load, edit and save track» открыта: `min=2/1/1/1`. */
+const NAKARTE_LOAD_URL = 'https://nakarte.me/#min=2/1/1/1'
+
+function readOpenState(): boolean {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return false
+
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return parsed.tracks === true
+  } catch {
+    return false
+  }
+}
+
+function writeOpenState(open: boolean): void {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({ ...parsed, tracks: open }),
+    )
+  } catch {
+    // Приватный режим или переполненное хранилище: свёрнутость — удобство.
+  }
+}
+
+function onToggle(event: Event): void {
+  const details = event.target as HTMLDetailsElement
+  isOpen.value = details.open
+  writeOpenState(details.open)
+}
+
 onMounted(() => {
+  isOpen.value = readOpenState()
   void load()
 })
 
@@ -282,16 +381,17 @@ watch(
 </script>
 
 <template>
-  <section
-    class="flex flex-col gap-4 rounded-2xl border border-border bg-surface px-4 py-4"
+  <details
+    :open="isOpen"
+    class="rounded-2xl border border-border bg-surface"
     data-test="tracks-section"
+    @toggle="onToggle"
   >
-    <div class="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 class="text-sm font-medium text-text">Треки</h2>
-      <span class="text-[11px] text-muted" data-test="tracks-count">
-        {{ approvedCount }} {{ approvedCount === 1 ? 'одобрен' : 'одобрено' }}
-      </span>
-    </div>
+    <summary class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-text">
+      Треки
+    </summary>
+
+    <div class="flex flex-col gap-4 border-t border-border px-4 py-4">
 
     <p v-if="isLoading && data === null" class="text-sm text-muted" data-test="tracks-loading">
       Открываем треки…
@@ -301,9 +401,10 @@ watch(
 
     <template v-else-if="data">
       <!--
-        Карта похода: один фрейм nakarte со всеми одобренными треками.
-        Неодобренные на карту не попадают, поэтому у участника карта
-        появляется после решения автора похода.
+        Карта похода: один фрейм nakarte со всеми принятыми треками.
+        Непринятые на карту не попадают, поэтому у участника карта
+        появляется после решения автора похода; панель слоёв свёрнута
+        параметром `min` в ссылке.
       -->
       <div v-if="data.mapUrl" class="flex flex-col gap-2" data-test="tracks-map">
         <div class="overflow-hidden rounded-xl border border-border bg-white">
@@ -327,14 +428,23 @@ watch(
             Открыть треки на nakarte.me
           </a>
         </p>
+
+        <p
+          v-if="approvedTracks.length > 0"
+          class="text-[11px] text-muted"
+          data-test="tracks-map-names"
+        >
+          На карте:
+          {{ approvedTracks.map((track) => track.name).join(', ') }}
+        </p>
       </div>
 
       <p
-        v-else-if="approvedCount === 0 && !data.canAdd"
+        v-else-if="!data.canAdd"
         class="text-sm text-muted"
         data-test="tracks-map-empty"
       >
-        Автор похода ещё не оставил треки.
+        Автор похода ещё не принял треки.
       </p>
 
       <!--
@@ -376,10 +486,30 @@ watch(
           </button>
         </div>
 
-        <p class="text-[11px] text-muted">
-          Ссылка — «Copy link for tracks» из nakarte.me. После добавления
-          можно сразу добавить ещё: автор похода оставит нужные.
-        </p>
+        <div
+          class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3 text-[11px] text-muted"
+          data-test="tracks-hint"
+        >
+          <a
+            :href="NAKARTE_LOAD_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white"
+            data-test="tracks-nakarte"
+          >
+            Открыть nakarte.me
+          </a>
+          <p>
+            На панели в правом нижнем углу выбери «Open file» (значок папки),
+            загрузи файл с треком. Далее через Menu (гамбургер) «Copy link for
+            visible track» — ссылка скопирована в буфер обмена. Возвращайся
+            на сайт и вставляй ссылку в поле для ссылки (Ctrl+V).
+          </p>
+          <p>
+            Перед загрузкой нового трека удали старые из списка: иначе они
+            попадут в ссылку, и на общей карте трек задвоится.
+          </p>
+        </div>
 
         <p v-if="actionError" class="text-sm text-red-600" data-test="tracks-add-error">
           {{ actionError }}
@@ -435,14 +565,14 @@ watch(
                   class="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-800"
                   data-test="track-pending"
                 >
-                  ждёт решения автора
+                  на рассмотрении
                 </span>
                 <span
                   v-else
                   class="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-emerald-800"
                   data-test="track-approved"
                 >
-                  оставлен
+                  принят
                 </span>
 
                 <span class="inline-flex items-center gap-1" data-test="track-author">
@@ -456,27 +586,32 @@ watch(
               </div>
             </div>
 
-            <div v-if="data.canManage" class="flex flex-wrap items-center gap-2">
+            <div
+              v-if="data.canManage || track.canEdit"
+              class="flex flex-wrap items-center gap-2"
+            >
               <button
-                v-if="track.approvedAt === null"
+                v-if="data.canManage && track.approvedAt === null"
                 type="button"
                 class="cursor-pointer rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity"
                 data-test="track-approve"
                 @click="approveTrack(track)"
               >
-                Оставить
+                Принимаем
               </button>
 
               <button
+                v-if="track.canEdit"
                 type="button"
                 class="cursor-pointer rounded-xl border border-border bg-surface px-3 py-1.5 text-xs text-text transition-colors hover:border-primary"
                 data-test="track-edit"
                 @click="startEdit(track)"
               >
-                {{ track.description === null ? 'Описание' : 'Править' }}
+                {{ track.description === null ? 'Объекты' : 'Править объекты' }}
               </button>
 
               <button
+                v-if="data.canManage"
                 type="button"
                 class="cursor-pointer text-xs text-muted underline transition-colors hover:text-red-600"
                 data-test="track-delete"
@@ -495,24 +630,55 @@ watch(
           />
 
           <!--
-            Правка автора похода: описание — чат с объектами, без дат,
-            изображений и смайликов. Способ перемещения — фиксированный
-            список; пустое значение — «ещё не выбран».
+            Правка объектов на треке (12.12.2026): только список объектов —
+            поле поиска и крестик. Текста здесь нет: описание трека — это
+            «какие объекты на нём», а не рассказ. Способ перемещения видит
+            и меняет только автор похода.
           -->
           <div
-            v-if="data.canManage && editingId === track.id"
+            v-if="track.canEdit && editingId === track.id"
             class="flex flex-col gap-2 border-t border-border pt-2"
             data-test="track-editor"
           >
-            <MarkdownEditor
-              v-model="draftDescription"
-              placeholder="Как прошли: перевалы, броды, объекты"
-              label="Описание трека"
-              :min-height="'7rem'"
-              data-test="track-editor-body"
-            />
+            <div class="flex flex-wrap items-center gap-1.5" data-test="track-editor-objects">
+              <span
+                v-for="id in draftObjects"
+                :key="id"
+                class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
+                data-test="track-editor-object"
+              >
+                {{ objectLabel(id) }}
+                <button
+                  type="button"
+                  class="cursor-pointer px-0.5 text-muted transition-colors hover:text-red-600"
+                  :aria-label="`Убрать объект ${objectLabel(id)}`"
+                  data-test="track-editor-object-remove"
+                  @click="removeDraftObject(id)"
+                >
+                  ×
+                </button>
+              </span>
 
-            <label class="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span
+                v-if="draftObjects.length === 0"
+                class="text-xs text-muted"
+                data-test="track-editor-empty"
+              >
+                Объектов пока нет.
+              </span>
+            </div>
+
+            <div data-test="track-editor-picker">
+              <GeoObjectPicker
+                placeholder="Укажи объекты на треке"
+                @select="addDraftObject"
+              />
+            </div>
+
+            <label
+              v-if="data.canManage"
+              class="flex flex-wrap items-center gap-2 text-xs text-muted"
+            >
               Способ перемещения
               <select
                 v-model="draftMovement"
@@ -553,5 +719,6 @@ watch(
         </li>
       </ul>
     </template>
-  </section>
+    </div>
+  </details>
 </template>

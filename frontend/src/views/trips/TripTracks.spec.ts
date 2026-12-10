@@ -6,17 +6,17 @@ import { ApiError } from '@/api/errors'
 import TripTracksView from '@/views/trips/TripTracks.vue'
 
 /**
- * Секция «Треки» в «Гостевой» (12.12.2026).
+ * Секция «Треки» в «Гостевой» (12.12.2026; уточнения 12.12.2026).
  *
- * Проверяем решения заказчика, а не вёрстку:
+ * Проверяем решения владельца, а не вёрстку:
  *
- * 1. участник видит форму «имя + ссылка» и свой трек до решения;
- * 2. гость видит только одобренные и карту из них, формы и кнопок нет;
- * 3. после добавления форма очищается — можно сразу добавить ещё;
- * 4. текст 400 от сервера показывается как есть;
- * 5. автор похода оставляет трек, правит описание и способ перемещения,
- *    удаляет в два шага;
- * 6. живое обновление перечитывает секцию.
+ * 1. секция сворачиваемая, без счётчика «0 одобрено»;
+ * 2. статусы «на рассмотрении» и «принят», кнопка «Принимаем»;
+ * 3. участник видит форму и свой трек до решения, гость — только принятые;
+ * 4. объекты на треке — поле добавления и крестик, без текстового поля;
+ * 5. объекты правит и автор трека, способ — только автор похода;
+ * 6. карта и кнопка nakarte с подсказкой, как получить ссылку;
+ * 7. живое обновление перечитывает секцию.
  */
 const mocks = vi.hoisted(() => ({
   getTripTracks: vi.fn(),
@@ -39,20 +39,20 @@ vi.mock('@/api/objects', () => ({
   listObjectsByIds: mocks.listObjectsByIds,
 }))
 
-/** Редактор подменяем: у настоящего contenteditable-механика на Range. */
-const MarkdownEditorStub = defineComponent({
-  name: 'MarkdownEditor',
+/** Поиск объекта подменяем: настоящему нужен справочник и сеть. */
+const GeoObjectPickerStub = defineComponent({
+  name: 'GeoObjectPicker',
   props: {
-    modelValue: { type: String, default: '' },
+    placeholder: { type: String, default: '' },
   },
-  emits: ['update:modelValue'],
+  emits: ['select'],
   setup() {
-    return () => h('div', { 'data-test': 'md-editor' })
+    return () => h('div', { 'data-test': 'geo-picker' })
   },
 })
 
 const mountOptions = {
-  global: { stubs: { MarkdownEditor: MarkdownEditorStub } },
+  global: { stubs: { GeoObjectPicker: GeoObjectPickerStub } },
 }
 
 enableAutoUnmount(afterEach)
@@ -69,6 +69,7 @@ function track(overrides: Record<string, unknown> = {}) {
     approvedAt: null,
     approvedBy: null,
     canManage: false,
+    canEdit: false,
     ...overrides,
   }
 }
@@ -93,29 +94,59 @@ function mountTracks(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.localStorage.clear()
   mocks.listObjectsByIds.mockResolvedValue([])
 })
 
 describe('TripTracks', () => {
-  it('участник видит форму и свой трек, который ждёт решения', async () => {
+  it('секция сворачиваемая: <details>, без счётчика и с подсказкой nakarte', async () => {
     mocks.getTripTracks.mockResolvedValue(section())
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    const root = wrapper.get('[data-test="tracks-section"]')
+    expect(root.element.tagName).toBe('DETAILS')
+    expect(root.get('summary').text()).toBe('Треки')
+    // «0 одобрено» больше не рисуется вовсе.
+    expect(wrapper.find('[data-test="tracks-count"]').exists()).toBe(false)
+
+    // Кнопка открывает nakarte с раскрытой панелью «Load, edit and save
+    // track»: список треков не свёрнут (`min=2/...`).
+    const nakarte = wrapper.get('[data-test="tracks-nakarte"]')
+    expect(nakarte.attributes('href')).toBe('https://nakarte.me/#min=2/1/1/1')
+    expect(nakarte.attributes('target')).toBe('_blank')
+    expect(wrapper.get('[data-test="tracks-hint"]').text()).toContain(
+      'Copy link for visible track',
+    )
+  })
+
+  it('участник видит форму и свой трек «на рассмотрении»', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({ tracks: [track({ canEdit: true })] }),
+    )
 
     const wrapper = mountTracks()
     await flushPromises()
 
     expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-test="track-item"]')).toHaveLength(1)
-    expect(wrapper.find('[data-test="track-pending"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="track-pending"]').text()).toBe(
+      'на рассмотрении',
+    )
     expect(wrapper.find('[data-test="track-approve"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="tracks-map"]').exists()).toBe(false)
+    // Свой трек участник может дополнить объектами.
+    expect(wrapper.find('[data-test="track-edit"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="track-edit"]').text()).toBe('Объекты')
   })
 
-  it('гость видит только одобренные и карту, без формы и кнопок', async () => {
+  it('гость видит только принятые и карту, без формы и кнопок', async () => {
     mocks.getTripTracks.mockResolvedValue(
       section({
         canAdd: false,
         canManage: false,
-        mapUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktl=walk_KEY',
         tracks: [
           track({
             approvedAt: '2026-12-12T09:00:00.000Z',
@@ -129,19 +160,22 @@ describe('TripTracks', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="track-approved"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="track-approved"]').text()).toBe('принят')
 
     const frame = wrapper.find('[data-test="tracks-map-frame"]')
     expect(frame.exists()).toBe(true)
     expect(frame.attributes('src')).toContain('nktl=walk_KEY')
+    // Имя трека сохраняем и показываем: в nakarte слой называется по файлу,
+    // а не по нашему полю.
+    expect(wrapper.get('[data-test="tracks-map-names"]').text()).toContain(
+      'Пешая часть',
+    )
     expect(wrapper.find('[data-test="track-delete"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="track-edit"]').exists()).toBe(false)
   })
 
   it('после добавления форма очищается и можно добавить ещё', async () => {
-    mocks.getTripTracks.mockResolvedValue(
-      section({ tracks: [] }),
-    )
+    mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
     mocks.createTripTrack.mockResolvedValue(section({ tracks: [track()] }))
 
     const wrapper = mountTracks()
@@ -182,9 +216,12 @@ describe('TripTracks', () => {
     )
   })
 
-  it('автор похода оставляет трек и правит описание со способом', async () => {
+  it('автор принимает трек и указывает объекты без текстового поля', async () => {
     mocks.getTripTracks.mockResolvedValue(
-      section({ canManage: true, tracks: [track({ canManage: true })] }),
+      section({
+        canManage: true,
+        tracks: [track({ canManage: true, canEdit: true })],
+      }),
     )
     mocks.approveTripTrack.mockResolvedValue(
       section({
@@ -192,6 +229,7 @@ describe('TripTracks', () => {
         tracks: [
           track({
             canManage: true,
+            canEdit: true,
             approvedAt: '2026-12-12T09:00:00.000Z',
             approvedBy: 'u-author',
           }),
@@ -204,8 +242,10 @@ describe('TripTracks', () => {
         tracks: [
           track({
             canManage: true,
+            canEdit: true,
+            approvedAt: '2026-12-12T09:00:00.000Z',
             movementType: 'raft',
-            description: 'Сплав по Иркуту',
+            description: '[[object:7]]',
           }),
         ],
       }),
@@ -214,47 +254,141 @@ describe('TripTracks', () => {
     const wrapper = mountTracks()
     await flushPromises()
 
-    await wrapper.find('[data-test="track-approve"]').trigger('click')
+    await wrapper.get('[data-test="track-approve"]').trigger('click')
     await flushPromises()
 
     expect(mocks.approveTripTrack).toHaveBeenCalledWith('1674', '5')
     expect(wrapper.find('[data-test="track-approved"]').exists()).toBe(true)
 
-    await wrapper.find('[data-test="track-edit"]').trigger('click')
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
     await flushPromises()
 
-    wrapper
-      .findComponent(MarkdownEditorStub)
-      .vm.$emit('update:modelValue', 'Сплав по Иркуту')
-    await wrapper.find('[data-test="track-editor-movement"]').setValue('raft')
-    await wrapper.find('[data-test="track-editor-save"]').trigger('click')
+    // Текстового поля в описании больше нет — только поиск объекта.
+    expect(wrapper.find('[data-test="md-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-picker"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="track-editor-picker"]').html()).toContain(
+      'geo-picker',
+    )
+    expect(wrapper.get('[data-test="track-editor-empty"]').text()).toContain(
+      'Объектов пока нет',
+    )
+
+    wrapper.findComponent(GeoObjectPickerStub).vm.$emit('select', {
+      id: '7',
+      name: 'Витязь',
+      url: null,
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="track-editor-object"]').text()).toContain(
+      'Витязь',
+    )
+
+    await wrapper.get('[data-test="track-editor-movement"]').setValue('raft')
+    await wrapper.get('[data-test="track-editor-save"]').trigger('click')
     await flushPromises()
 
     expect(mocks.updateTripTrack).toHaveBeenCalledWith('1674', '5', {
-      description: 'Сплав по Иркуту',
+      description: '[[object:7]]',
       movementType: 'raft',
     })
     expect(wrapper.find('[data-test="track-editor"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="track-movement"]').text()).toBe('сплав')
+    expect(wrapper.get('[data-test="track-movement"]').text()).toBe('сплав')
   })
 
-  it('пустой способ перемещения сохраняется как null', async () => {
+  it('автор трека указывает объекты, но способ не отправляет', async () => {
     mocks.getTripTracks.mockResolvedValue(
       section({
-        canManage: true,
-        tracks: [track({ canManage: true, movementType: 'walk' })],
+        canManage: false,
+        tracks: [track({ canEdit: true })],
       }),
     )
     mocks.updateTripTrack.mockResolvedValue(
-      section({ canManage: true, tracks: [track({ canManage: true })] }),
+      section({
+        canManage: false,
+        tracks: [track({ canEdit: true, description: '[[object:7]]' })],
+      }),
     )
 
     const wrapper = mountTracks()
     await flushPromises()
 
-    await wrapper.find('[data-test="track-edit"]').trigger('click')
-    await wrapper.find('[data-test="track-editor-movement"]').setValue('')
-    await wrapper.find('[data-test="track-editor-save"]').trigger('click')
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
+    await flushPromises()
+
+    // Список способа перемещения видит только автор похода.
+    expect(wrapper.find('[data-test="track-editor-movement"]').exists()).toBe(
+      false,
+    )
+
+    wrapper.findComponent(GeoObjectPickerStub).vm.$emit('select', {
+      id: '7',
+      name: 'Витязь',
+      url: null,
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="track-editor-save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateTripTrack).toHaveBeenCalledWith('1674', '5', {
+      description: '[[object:7]]',
+    })
+  })
+
+  it('крестик убирает объект из черновика', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        canManage: true,
+        tracks: [
+          track({
+            canManage: true,
+            canEdit: true,
+            description: '[[object:7]] [[object:8]]',
+          }),
+        ],
+      }),
+    )
+    mocks.listObjectsByIds.mockResolvedValue([
+      { id: '7', name: 'Витязь', url: null },
+      { id: '8', name: 'Иркут', url: null },
+    ])
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="track-editor-object"]')).toHaveLength(2)
+
+    await wrapper
+      .findAll('[data-test="track-editor-object-remove"]')[0]
+      ?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="track-editor-object"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="track-editor-object"]').text()).toContain(
+      'Иркут',
+    )
+  })
+
+  it('пустой список объектов сохраняется как null', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        canManage: true,
+        tracks: [track({ canManage: true, canEdit: true, movementType: 'walk' })],
+      }),
+    )
+    mocks.updateTripTrack.mockResolvedValue(
+      section({ canManage: true, tracks: [track({ canManage: true, canEdit: true })] }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
+    await wrapper.get('[data-test="track-editor-movement"]').setValue('')
+    await wrapper.get('[data-test="track-editor-save"]').trigger('click')
     await flushPromises()
 
     expect(mocks.updateTripTrack).toHaveBeenCalledWith('1674', '5', {
@@ -301,7 +435,7 @@ describe('TripTracks', () => {
     expect(mocks.getTripTracks).toHaveBeenCalledTimes(2)
   })
 
-  it('описание с объектом подписывает ссылку именем из справочника', async () => {
+  it('объект в треке подписан именем из справочника, а не «объект 49»', async () => {
     mocks.listObjectsByIds.mockResolvedValue([
       { id: '7', name: 'Витязь', url: null },
     ])
@@ -311,8 +445,9 @@ describe('TripTracks', () => {
         tracks: [
           track({
             canManage: true,
+            canEdit: true,
             approvedAt: '2026-12-12T09:00:00.000Z',
-            description: 'Ночёвка у [[object:7]]',
+            description: '[[object:7]]',
           }),
         ],
       }),
@@ -322,6 +457,17 @@ describe('TripTracks', () => {
     await flushPromises()
 
     expect(mocks.listObjectsByIds).toHaveBeenCalledWith(['7'])
-    expect(wrapper.find('[data-test="track-description"]').text()).toContain('Витязь')
+    expect(wrapper.get('[data-test="track-description"]').text()).toContain('Витязь')
+
+    // И в редакторе тот же объект подписан именем, а не номером.
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="track-editor-object"]').text()).toContain(
+      'Витязь',
+    )
+    expect(wrapper.get('[data-test="track-editor-object"]').text()).not.toContain(
+      'объект 7',
+    )
   })
 })

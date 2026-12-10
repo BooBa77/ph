@@ -14,7 +14,7 @@ export const TRACK_MOVEMENT_LABELS: Record<TrackMovementType, string> = {
   raft: 'сплав',
   bike: 'велосипед',
   ski: 'лыжи',
-  car: 'авто',
+  car: 'внедорожник',
   other: 'другое',
 }
 
@@ -36,15 +36,20 @@ export interface TripTrack {
   nakarteUrl: string
   /** Способ перемещения; `null` — автор похода ещё не выбрал. */
   movementType: TrackMovementType | null
-  /** Описание от автора похода: текст с объектами, без дат и картинок. */
+  /**
+   * Объекты на треке токенами `[[object:N]]`, без свободного текста
+   * (12.12.2026). `null` — объектов не указали.
+   */
   description: string | null
   author: TripTrackAuthor
   createdAt: string
-  /** `null` — трек ждёт решения автора похода. */
+  /** `null` — трек на рассмотрении у автора похода. */
   approvedAt: string | null
   approvedBy: string | null
-  /** Смотрящий — автор похода: одобряет, правит и удаляет. */
+  /** Смотрящий — автор похода: принимает, ставит способ и удаляет. */
   canManage: boolean
+  /** Смотрящий может указать объекты: автор трека или автор похода. */
+  canEdit: boolean
 }
 
 /** Секция «Треки»: права смотрящего, карта и видимые строки. */
@@ -63,7 +68,7 @@ export interface NewTripTrack {
   nakarteUrl: string
 }
 
-/** Правка автором похода: `null` — убрать описание / способ не выбран. */
+/** Правка трека: `null` — убрать объекты / способ не выбран. */
 export interface TripTrackPatch {
   description?: string | null
   movementType?: TrackMovementType | null

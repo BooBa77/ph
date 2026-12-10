@@ -1282,8 +1282,7 @@ function entryTime(iso: string): string {
             </button>
 
             <span class="text-[11px] text-muted">
-              Квадрат 400×400, по центру. Предложения — отдельно от лимита
-              изображений, автор оставит одну обложку.
+              для обложки похода
             </span>
           </div>
 
