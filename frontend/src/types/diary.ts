@@ -122,6 +122,37 @@ export interface AlmanacEntry {
   canDelete: boolean
 }
 
+/**
+ * Одна строка собранного снимка альманаха (12.12.2026).
+ *
+ * Снимок — копия на момент сборки, а не ссылка на источник: правка
+ * участника в нём не появляется, пока автор похода не пересоберёт.
+ *
+ * `kind = 'impression'` — «впечатления»: они всегда в конце, после
+ * дневников и воспоминаний.
+ */
+export interface AlmanacSnapshotItem {
+  /** `kind:sourceId` — стабильный ключ строки. */
+  id: string
+  kind: 'diary' | 'memory' | 'impression'
+  sourceId: string
+  body: string
+  occurredAt: string
+  author: {
+    userId: string
+    displayName: string
+    avatarUrl: string | null
+  }
+  /** Фото воспоминания, скопированные при сборке; у остальных пусто. */
+  photos: string[]
+}
+
+/** Собранный снимок альманаха: что и когда собрано. */
+export interface AlmanacSnapshot {
+  builtAt: string
+  items: AlmanacSnapshotItem[]
+}
+
 /** Альманах похода: строки вперемешку, порядок расставляет экран. */
 export interface TripAlmanac {
   tripId: string
@@ -138,6 +169,15 @@ export interface TripAlmanac {
    */
   photoUrl?: string | null
   entries: AlmanacEntry[]
+  /**
+   * Собранный снимок (12.12.2026). `null` — автор ещё не собирал.
+   *
+   * Гость видит **только** его: живые строки сервер гостю не отдаёт,
+   * поэтому `entries` у гостя пусты всегда.
+   */
+  snapshot: AlmanacSnapshot | null
+  /** Смотрящий — автор похода: может собрать или пересобрать снимок. */
+  canBuild: boolean
   /**
    * Счётчик изображений смотрящего в походе (12.12.2026): дневник
    * и воспоминания. UI не предлагает одиннадцатое, кнопка гаснет.
@@ -156,4 +196,32 @@ export interface AlmanacEntryPlace {
   placement: AlmanacPlacement
   /** Номер дня похода; нужен только при `placement = 'day'`. */
   dayIndex?: number
+}
+
+/**
+ * «Впечатления» участника (12.12.2026, `almanac.md` §7).
+ *
+ * Одно сообщение на человека за поход: итоги и благодарности. Живёт
+ * в отдельной секции «Гостевой» под альманахом; в сам альманах попадает
+ * только после пересборки автором.
+ */
+export interface Impression {
+  id: string
+  body: string
+  createdAt: string
+  updatedAt: string
+  /** Уже вошло в собранный снимок; `false` — ждёт пересборки. */
+  inSnapshot: boolean
+}
+
+/** Секция «Впечатления»: моё сообщение и права смотрящего. */
+export interface TripImpressions {
+  tripId: string
+  /** Участник или автор похода: может писать. */
+  canWrite: boolean
+  /** Автор похода: собирает снимок. */
+  canManage: boolean
+  /** Когда альманах собран последний раз; `null` — ещё не собирали. */
+  snapshotBuiltAt: string | null
+  mine: Impression | null
 }

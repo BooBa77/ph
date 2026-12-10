@@ -46,6 +46,16 @@ vi.mock('@/api/diary', () => ({
   createAlmanacEntry: vi.fn(),
   updateAlmanacEntry: vi.fn(),
   deleteAlmanacEntry: vi.fn(),
+  // «Впечатления» (12.12.2026): секция под альманахом.
+  getTripImpressions: vi.fn(async () => ({
+    tripId: '7',
+    canWrite: false,
+    canManage: false,
+    snapshotBuiltAt: null,
+    mine: null,
+  })),
+  saveTripImpression: vi.fn(),
+  buildTripAlmanac: vi.fn(),
 }))
 vi.mock('@/api/tracks', () => ({
   getTripTracks: vi.fn(),
@@ -123,6 +133,8 @@ describe('GuestTripView', () => {
       photoLimit: 10,
       canPropose: false,
       coverProposals: [],
+      snapshot: null,
+      canBuild: false,
     })
     mockedTracks.getTripTracks.mockResolvedValue({
       tripId: '7',

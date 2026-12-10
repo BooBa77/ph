@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
+  buildTripAlmanac,
   createAlmanacEntry,
   deleteAlmanacEntry,
   getTripAlmanac,
@@ -25,6 +26,7 @@ import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
 import type {
   AlmanacEntry,
   AlmanacEntryPlace,
+  AlmanacSnapshotItem,
   TripAlmanac,
 } from '@/types/diary'
 import type { CoverProposal, TripParticipant } from '@/types/trips'
@@ -523,6 +525,73 @@ const canWrite = computed(() => almanac.value?.canWrite ?? false)
 const canManage = computed(() => almanac.value?.canManage ?? false)
 
 /**
+ * Живой список видят участник и автор: они правят воспоминания и помечают
+ * дневники. Гость получает только снимок (решение 07.12.2026), и сервер
+ * ему `entries` не отдаёт вовсе.
+ */
+const showDrafts = computed(() => canWrite.value || canManage.value)
+
+/**
+ * Снимок альманаха (12.12.2026): собранный автором текст, который читают
+ * все. Отдельного запроса нет — он приходит в `GET /almanac`.
+ */
+const snapshot = computed(() => almanac.value?.snapshot ?? null)
+
+const snapshotBuiltAt = computed(() => {
+  const builtAt = snapshot.value?.builtAt
+  if (!builtAt) return ''
+
+  return new Date(builtAt).toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+})
+
+const isBuilding = ref(false)
+const buildError = ref<string | null>(null)
+
+/**
+ * Собрать или пересобрать снимок — кнопка автора похода.
+ *
+ * Правки участников попадают в общий текст только здесь: до нажатия гость
+ * видит прежний снимок, а участник — свой живой черновик.
+ */
+async function buildSnapshot(): Promise<void> {
+  if (isBuilding.value) return
+
+  isBuilding.value = true
+  buildError.value = null
+
+  try {
+    almanac.value = await buildTripAlmanac(props.trip.id)
+  } catch (problem) {
+    buildError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось собрать альманах. Попробуй ещё раз.'
+  } finally {
+    isBuilding.value = false
+  }
+}
+
+/** Строка снимка — дата и время, автор ссылкой, текст. */
+function snapshotTime(iso: string): string {
+  return new Date(iso).toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function openPerson(userId: string): void {
+  void router.push({ name: 'person', params: { id: userId } })
+}
+
+/**
  * Кого можно вставить в воспоминание.
  *
  * Один список на все места вставки — «до похода», дни и «и подводя итоги»:
@@ -690,7 +759,8 @@ function dayTitle(day: number): string {
 
 const mentionNames = computed<Record<string, string>>(() => ({
   // Сначала состав: упомянуть можно любого, даже если он ещё не написал
-  // ни строки. Авторы записей добавляются следом и уточняют подпись.
+  // ни строки. Авторы записей добавляются следом и уточняют подпись;
+  // авторы строк снимка — тоже: гость живых записей не получает вовсе.
   ...Object.fromEntries(
     people.value.map((person) => [userToken(person.userId), person.displayName]),
   ),
@@ -700,19 +770,36 @@ const mentionNames = computed<Record<string, string>>(() => ({
       entry.author.displayName,
     ]),
   ),
+  ...Object.fromEntries(
+    (snapshot.value?.items ?? []).map((item) => [
+      userToken(item.author.userId),
+      item.author.displayName,
+    ]),
+  ),
 }))
 
-const mentionLinks = computed<Record<string, string>>(() =>
-  Object.fromEntries(
+const mentionLinks = computed<Record<string, string>>(() => ({
+  ...Object.fromEntries(
     (almanac.value?.entries ?? []).map((entry) => [
       userToken(entry.author.userId),
       `/people/${entry.author.userId}`,
     ]),
   ),
-)
+  ...Object.fromEntries(
+    (snapshot.value?.items ?? []).map((item) => [
+      userToken(item.author.userId),
+      `/people/${item.author.userId}`,
+    ]),
+  ),
+}))
 
 function bodyHtml(entry: AlmanacEntry): string {
   return markdownToHtml(entry.body, mentionNames.value, mentionLinks.value)
+}
+
+/** Текст строки снимка: разметка и упоминания те же, что у живых строк. */
+function snapshotBodyHtml(item: AlmanacSnapshotItem): string {
+  return markdownToHtml(item.body, mentionNames.value, mentionLinks.value)
 }
 
 /**
@@ -730,6 +817,18 @@ function photosHtml(entry: AlmanacEntry): string {
 
   return markdownToHtml(
     photos.map((photo) => `![](${photo.url})`).join('\n'),
+    {},
+    {},
+    { thumbnails: true },
+  )
+}
+
+/** Фото воспоминания в снимке: ссылки, скопированные при сборке. */
+function snapshotPhotosHtml(item: AlmanacSnapshotItem): string {
+  if (item.photos.length === 0) return ''
+
+  return markdownToHtml(
+    item.photos.map((url) => `![](${url})`).join('\n'),
     {},
     {},
     { thumbnails: true },
@@ -1194,6 +1293,124 @@ function entryTime(iso: string): string {
         </section>
 
         <!--
+          Собранный снимок (12.12.2026, `almanac.md` §7). Его читают все,
+          включая гостя: строки — копия на момент сборки, поэтому правка
+          участника в снимке не появляется, пока автор не пересоберёт.
+          Строка — дата и время, автор ссылкой, текст; впечатления в конце.
+        -->
+        <section
+          v-if="snapshot"
+          class="flex flex-col gap-4"
+          data-test="almanac-snapshot"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 class="text-sm font-medium text-text">Альманах похода</h3>
+            <span class="text-[11px] text-muted" data-test="almanac-snapshot-built">
+              собран {{ snapshotBuiltAt }}
+            </span>
+          </div>
+
+          <div class="flex flex-col gap-4" @click="onEntryClick">
+            <article
+              v-for="item in snapshot.items"
+              :key="item.id"
+              class="flex min-w-0 flex-col gap-1"
+              data-test="almanac-snapshot-item"
+            >
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <UserAvatar
+                  :src="item.author.avatarUrl"
+                  :alt="item.author.displayName"
+                  :size="24"
+                />
+                <button
+                  type="button"
+                  class="min-w-0 max-w-full cursor-pointer truncate text-sm font-medium text-text underline-offset-2 transition-colors hover:text-primary hover:underline"
+                  data-test="almanac-snapshot-author"
+                  @click="openPerson(item.author.userId)"
+                >
+                  {{ item.author.displayName }}
+                </button>
+                <span class="text-[11px] text-muted" data-test="almanac-snapshot-time">
+                  {{ snapshotTime(item.occurredAt) }}
+                </span>
+                <span
+                  v-if="item.kind === 'impression'"
+                  class="ml-auto shrink-0 rounded-full bg-field px-2 py-0.5 text-[10px] text-muted"
+                  data-test="almanac-snapshot-impression"
+                >
+                  впечатления
+                </span>
+              </div>
+
+              <div
+                class="min-w-0 break-words text-sm leading-relaxed text-text"
+                data-test="almanac-snapshot-body"
+                v-html="snapshotBodyHtml(item)"
+              />
+
+              <div
+                v-if="item.photos.length > 0"
+                class="almanac-entry-photos mt-1 flex flex-wrap gap-2"
+                data-test="almanac-snapshot-photos"
+                v-html="snapshotPhotosHtml(item)"
+              />
+            </article>
+          </div>
+        </section>
+
+        <p
+          v-else-if="!showDrafts"
+          class="py-6 text-center text-sm text-muted"
+          data-test="almanac-snapshot-empty"
+        >
+          Альманах ещё не собран. Его собирает автор похода — тогда здесь
+          появится общий текст.
+        </p>
+
+        <!--
+          Сборка — кнопка автора похода (решение 07.12.2026). Правки
+          участников попадают в общий текст только после неё.
+        -->
+        <div
+          v-if="almanac.canBuild"
+          class="flex flex-col gap-2 rounded-2xl border border-border bg-field/40 p-3 sm:flex-row sm:items-center sm:justify-between"
+          data-test="almanac-build-block"
+        >
+          <div class="flex flex-col gap-0.5">
+            <span class="text-sm font-medium text-text">
+              {{ snapshot ? 'Альманах собран' : 'Альманах не собран' }}
+            </span>
+            <span class="text-[11px] text-muted">
+              Правки участников попадут в общий текст после пересборки.
+            </span>
+          </div>
+
+          <button
+            type="button"
+            class="cursor-pointer self-start rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+            :disabled="isBuilding"
+            data-test="almanac-build"
+            @click="buildSnapshot"
+          >
+            {{ isBuilding ? 'Собираем…' : snapshot ? 'Пересобрать альманах' : 'Собрать альманах' }}
+          </button>
+        </div>
+
+        <p v-if="buildError" class="text-sm text-red-600" data-test="almanac-build-error">
+          {{ buildError }}
+        </p>
+
+        <template v-if="showDrafts">
+          <p
+            v-if="snapshot && entryCount > 0"
+            class="text-xs text-muted"
+            data-test="almanac-drafts-title"
+          >
+            Черновики к следующей сборке
+          </p>
+
+        <!--
           Инструменты: выбор места и кнопка «Написать». Скрываются «⋯» —
           читать альманах приятнее без кнопок.
         -->
@@ -1235,8 +1452,9 @@ function entryTime(iso: string): string {
           class="py-6 text-center text-sm text-muted"
           data-test="almanac-empty"
         >
-          Пока пусто. Сюда попадают записи дневников с пометкой «в альманах»
-          и воспоминания участников.
+          {{ snapshot
+            ? 'Новых записей к сборке пока нет.'
+            : 'Пока пусто. Сюда попадают записи дневников с пометкой «в альманах» и воспоминания участников.' }}
         </p>
 
         <div
@@ -1343,6 +1561,7 @@ function entryTime(iso: string): string {
             </article>
           </section>
         </div>
+        </template>
       </template>
     </div>
 

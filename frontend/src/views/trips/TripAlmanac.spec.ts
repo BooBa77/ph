@@ -20,6 +20,7 @@ import TripAlmanacView from '@/views/trips/TripAlmanac.vue'
  */
 const mocks = vi.hoisted(() => ({
   getTripAlmanac: vi.fn(),
+  buildTripAlmanac: vi.fn(),
   createAlmanacEntry: vi.fn(),
   updateAlmanacEntry: vi.fn(),
   deleteAlmanacEntry: vi.fn(),
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/api/diary', () => ({
   getTripAlmanac: mocks.getTripAlmanac,
+  buildTripAlmanac: mocks.buildTripAlmanac,
   createAlmanacEntry: mocks.createAlmanacEntry,
   updateAlmanacEntry: mocks.updateAlmanacEntry,
   deleteAlmanacEntry: mocks.deleteAlmanacEntry,
@@ -125,6 +127,19 @@ function memoryEntry(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function snapshotItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'diary:d-1',
+    kind: 'diary',
+    sourceId: 'd-1',
+    body: 'Дошли до озера.',
+    occurredAt: local(16, 12),
+    author: { userId: 'u-1', displayName: 'Анна', avatarUrl: null },
+    photos: [],
+    ...overrides,
+  }
+}
+
 function makeAlmanac(overrides: Record<string, unknown> = {}) {
   return {
     tripId: '679',
@@ -132,6 +147,8 @@ function makeAlmanac(overrides: Record<string, unknown> = {}) {
     canWrite: true,
     canManage: false,
     entries: [],
+    snapshot: null,
+    canBuild: false,
     photoCount: 0,
     photoLimit: 10,
     canPropose: true,
@@ -333,12 +350,18 @@ describe('секция «Альманах»', () => {
     expect(wrapper.find('[data-test="almanac-entry-body"]').exists()).toBe(true)
   })
 
-  it('гостю инструментов нет: только чтение', async () => {
+  it('гостю инструментов нет: только чтение собранного снимка', async () => {
     const wrapper = await mountAlmanac(
       makeAlmanac({
         canWrite: false,
         canManage: false,
-        entries: [memoryEntry({ canDelete: false })],
+        // Живые строки гостю сервер не отдаёт вовсе (12.12.2026):
+        // он читает снимок, а не текущий список с черновиками.
+        entries: [],
+        snapshot: {
+          builtAt: '2026-12-12T09:00:00.000Z',
+          items: [snapshotItem({ body: 'Вечером был самый красивый закат.' })],
+        },
       }),
     )
 
@@ -347,7 +370,10 @@ describe('секция «Альманах»', () => {
     expect(wrapper.find('[data-test="almanac-tools-toggle"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="almanac-compose"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="almanac-delete"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="almanac-entry-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="almanac-entry-body"]').exists()).toBe(false)
+    expect(
+      wrapper.get('[data-test="almanac-snapshot-body"]').text(),
+    ).toContain('самый красивый закат')
   })
 
   it('организатор удаляет строку в два нажатия', async () => {
@@ -694,6 +720,115 @@ describe('секция «Альманах»', () => {
     expect(wrapper.find('[data-test="almanac-proposal"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="almanac-proposals-empty"]').text()).toContain(
       'Пока никто не предложил',
+    )
+  })
+
+  /**
+   * Снимок альманаха (12.12.2026, `almanac.md` §7).
+   *
+   * Заказчик: альманах — не живая сборка на чтении, а снимок, который
+   * автор собирает кнопкой. Гости видят только снимок; правки участников
+   * попадают в него после пересборки.
+   */
+  it('гость видит только снимок: строк с датой и автором, без черновиков и инструментов', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canWrite: false,
+        canManage: false,
+        canBuild: false,
+        canPropose: false,
+        entries: [],
+        snapshot: {
+          builtAt: '2026-12-12T09:00:00.000Z',
+          items: [
+            snapshotItem(),
+            snapshotItem({
+              id: 'impression:i-1',
+              kind: 'impression',
+              sourceId: 'i-1',
+              body: 'Спасибо всем за поход!',
+              occurredAt: local(19, 18),
+              author: { userId: 'u-2', displayName: 'Борис', avatarUrl: null },
+            }),
+          ],
+        },
+      }),
+    )
+
+    await toggle(wrapper)
+
+    const items = wrapper.findAll('[data-test="almanac-snapshot-item"]')
+    expect(items).toHaveLength(2)
+    // Дата и время строки — у снимка они есть у всех.
+    expect(items[0]?.get('[data-test="almanac-snapshot-time"]').text()).toContain(
+      '16 ноября',
+    )
+    expect(items[0]?.get('[data-test="almanac-snapshot-author"]').text()).toBe(
+      'Анна',
+    )
+    // Впечатления помечены и стоят в конце — как их кладёт сервер.
+    expect(items[1]?.get('[data-test="almanac-snapshot-impression"]').text()).toBe(
+      'впечатления',
+    )
+
+    // Черновиков, инструментов и формы у гостя нет.
+    expect(wrapper.find('[data-test="almanac-days"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-compose"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-build"]').exists()).toBe(false)
+  })
+
+  it('автор собирает снимок кнопкой: ответ сервера заменяет альманах', async () => {
+    mocks.buildTripAlmanac.mockResolvedValue(
+      makeAlmanac({
+        canManage: true,
+        canBuild: true,
+        entries: [memoryEntry()],
+        snapshot: {
+          builtAt: '2026-12-12T09:00:00.000Z',
+          items: [snapshotItem({ body: 'Второй день: собрано.' })],
+        },
+      }),
+    )
+
+    const wrapper = await mountAlmanac(
+      makeAlmanac({ canManage: true, canBuild: true, entries: [diaryEntry()] }),
+    )
+
+    await toggle(wrapper)
+
+    // До сборки — «не собран» и кнопка «Собрать».
+    expect(wrapper.find('[data-test="almanac-snapshot"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="almanac-build"]').text()).toContain('Собрать')
+
+    await wrapper.get('[data-test="almanac-build"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.buildTripAlmanac).toHaveBeenCalledWith('679')
+    expect(
+      wrapper.get('[data-test="almanac-snapshot-body"]').text(),
+    ).toContain('Второй день: собрано.')
+    // После сборки кнопка предлагает пересобрать, а живые строки
+    // помечены как черновики.
+    expect(wrapper.get('[data-test="almanac-build"]').text()).toContain(
+      'Пересобрать',
+    )
+    expect(wrapper.get('[data-test="almanac-drafts-title"]').text()).toContain(
+      'Черновики',
+    )
+  })
+
+  it('участнику без снимка показывается пустое состояние, а не ошибка', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({ canWrite: true, canManage: false, entries: [] }),
+    )
+
+    await toggle(wrapper)
+
+    expect(wrapper.get('[data-test="almanac-empty"]').text()).toContain(
+      'Пока пусто',
+    )
+    expect(wrapper.find('[data-test="almanac-snapshot-empty"]').exists()).toBe(
+      false,
     )
   })
 })

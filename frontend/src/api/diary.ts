@@ -6,6 +6,7 @@ import type {
   DiarySyncEntry,
   TripAlmanac,
   TripDiary,
+  TripImpressions,
 } from '@/types/diary'
 
 /**
@@ -92,6 +93,38 @@ export function deleteAlmanacEntry(
 ): Promise<TripAlmanac> {
   return apiFetch<TripAlmanac>(`/trips/${tripId}/almanac/entries/${entryId}`, {
     method: 'DELETE',
+  })
+}
+
+/**
+ * Собрать или пересобрать снимок альманаха (12.12.2026).
+ *
+ * Только автор похода: он решает, что увидят гости. Ответ — альманах
+ * целиком, с новым снимком; отдельного `GET` не нужно.
+ */
+export function buildTripAlmanac(tripId: string): Promise<TripAlmanac> {
+  return apiFetch<TripAlmanac>(`/trips/${tripId}/almanac/build`, {
+    method: 'POST',
+  })
+}
+
+/** «Впечатления»: моё сообщение и права. Ответ — секция целиком. */
+export function getTripImpressions(tripId: string): Promise<TripImpressions> {
+  return apiFetch<TripImpressions>(`/trips/${tripId}/impressions`)
+}
+
+/**
+ * Сохранить своё впечатление: одно на человека, повтор дописывает то же.
+ *
+ * `PUT`, а не `POST`: ленты здесь нет, есть одна итоговая реплика.
+ */
+export function saveTripImpression(
+  tripId: string,
+  body: string,
+): Promise<TripImpressions> {
+  return apiFetch<TripImpressions>(`/trips/${tripId}/impressions/mine`, {
+    method: 'PUT',
+    body: JSON.stringify({ body }),
   })
 }
 
