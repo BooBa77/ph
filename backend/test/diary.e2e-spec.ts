@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import sharp from 'sharp';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from './../src/app.module';
@@ -140,6 +141,38 @@ describe('Дневник похода (e2e)', () => {
       `/api/trips/${almanacTripId}/almanac/entries/${entryId}`,
       token,
     );
+  }
+
+  /** Настоящая картинка: sharp на сервере должен её прочитать. */
+  async function makeJpeg(): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 600,
+        height: 400,
+        channels: 3,
+        background: '#aa6633',
+      },
+    })
+      .jpeg()
+      .toBuffer();
+  }
+
+  /** Загрузить фото воспоминания: `photoId` — UUID с устройства. */
+  function uploadMemoryPhoto(
+    token: string,
+    entryId: string,
+    photoId: string,
+    image: Buffer,
+  ) {
+    return request(app.getHttpServer())
+      .put(
+        `/api/trips/${almanacTripId}/almanac/entries/${entryId}/photos/${photoId}`,
+      )
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', image, {
+        filename: 'memory.jpg',
+        contentType: 'image/jpeg',
+      });
   }
 
   /**
@@ -640,6 +673,106 @@ describe('Дневник похода (e2e)', () => {
       placement: 'day',
       dayIndex: 2,
     });
+  });
+
+  it('фото воспоминания: автор грузит, чужой — 403, одиннадцатое — 400', async () => {
+    const created = await createMemory(
+      memberToken,
+      { placement: 'day', dayIndex: 5 },
+      'Пятый день: фото у озера.',
+    ).expect(200);
+    const memory = created.body.entries.find(
+      (row: { kind: string; placement: string | null; dayIndex: number | null }) =>
+        row.kind === 'memory' && row.placement === 'day' && row.dayIndex === 5,
+    );
+
+    const photoId = randomUUID();
+    const uploaded = await uploadMemoryPhoto(
+      memberToken,
+      memory.id,
+      photoId,
+      await makeJpeg(),
+    ).expect(200);
+
+    expect(uploaded.body).toMatchObject({ id: photoId, position: 0 });
+    expect(uploaded.body.url).toMatch(
+      new RegExp(
+        `^/api/uploads/photos/almanac/${almanacTripId}/${memory.id}/${photoId}\\.webp$`,
+      ),
+    );
+
+    // Файл отдаётся статикой и действительно картинка.
+    const file = await request(app.getHttpServer())
+      .get(uploaded.body.url as string)
+      .expect(200);
+    expect(file.headers['content-type']).toContain('image/webp');
+
+    // В выдаче альманаха фото есть у воспоминания и нет у дневниковой строки.
+    const almanacResponse = await almanac(memberToken).expect(200);
+    const withPhotos = almanacResponse.body.entries.find(
+      (row: { id: string }) => row.id === memory.id,
+    );
+    expect(withPhotos.photos).toHaveLength(1);
+    expect(withPhotos.photos[0]).toMatchObject({ id: photoId, position: 0 });
+    expect(
+      almanacResponse.body.entries
+        .filter((row: { kind: string }) => row.kind === 'diary')
+        .every((row: Record<string, unknown>) => !('photos' in row)),
+    ).toBe(true);
+
+    // Чужое воспоминание: фото добавляет только автор.
+    await uploadMemoryPhoto(
+      organizerToken,
+      memory.id,
+      randomUUID(),
+      await makeJpeg(),
+    ).expect(403);
+
+    // Лимит человека на поход: 10 строк в таблице — одиннадцатая 400.
+    const limitMemory = (
+      await createMemory(
+        organizerToken,
+        { placement: 'day', dayIndex: 30 },
+        'Тридцатый день: проверяем лимит.',
+      ).expect(200)
+    ).body.entries.find(
+      (row: { kind: string; placement: string | null; dayIndex: number | null }) =>
+        row.kind === 'memory' && row.placement === 'day' && row.dayIndex === 30,
+    );
+
+    for (let slot = 0; slot < 10; slot += 1) {
+      await dataSource.query(
+        `INSERT INTO trip_almanac_photos
+           (id, trip_id, entry_id, user_id, url, position)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          randomUUID(),
+          almanacTripId,
+          limitMemory.id,
+          organizerId,
+          `/api/uploads/photos/almanac/${almanacTripId}/${limitMemory.id}/fake-${slot}.webp`,
+          slot,
+        ],
+      );
+    }
+
+    const eleventh = await uploadMemoryPhoto(
+      organizerToken,
+      limitMemory.id,
+      randomUUID(),
+      await makeJpeg(),
+    ).expect(400);
+
+    expect(eleventh.body.message).toBe(
+      'Пока у нас ограничение сервера 10 изображений на поход. ' +
+        'В этом походе больше добавить нельзя',
+    );
+
+    // Уборка: удалённое воспоминание уносит и файл.
+    await deleteMemory(organizerToken, memory.id).expect(200);
+    await request(app.getHttpServer())
+      .get(uploaded.body.url as string)
+      .expect(404);
   });
 
   it('удаляет строки только организатор, и слот освобождается', async () => {

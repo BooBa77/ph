@@ -24,6 +24,7 @@ import { memoryStorage } from 'multer';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { MAX_UPLOAD_BYTES } from '../config/uploads.config';
+import { AlmanacPhotoDto } from './dto/almanac-photo.dto';
 import { DiaryPhotoDto } from './dto/diary-photo.dto';
 import { TripResponseDto } from './dto/trip-response.dto';
 import { TripPhotosService } from './trip-photos.service';
@@ -130,5 +131,47 @@ export class TripPhotosController {
     @Param('photoId', ParseUUIDPipe) photoId: string,
   ): Promise<void> {
     return this.photos.removeDiaryPhoto(authUser.id, id, photoId);
+  }
+
+  /**
+   * Фото воспоминания Альманаха (12.12.2026).
+   *
+   * `entryId` здесь — **id воспоминания** (`trip_almanac_entries`), а не
+   * записи дневника: файл лежит по адресу
+   * `/photos/almanac/<tripId>/<entryId>/<photoId>.webp`. Повтор с тем же
+   * `photoId` идемпотентен, позицию сервер выдаёт первым свободным слотом.
+   */
+  @Put(':id/almanac/entries/:entryId/photos/:photoId')
+  @ApiOperation({ summary: 'Загрузить фото воспоминания Альманаха' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(photoBody)
+  @ApiOkResponse({ type: AlmanacPhotoDto })
+  @UseInterceptors(FileInterceptor('file', photoUploadOptions))
+  async uploadAlmanacPhoto(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('entryId', ParseUUIDPipe) entryId: string,
+    @Param('photoId', ParseUUIDPipe) photoId: string,
+    @UploadedFile() file: Express.Multer.File,
+  ): Promise<AlmanacPhotoDto> {
+    return this.photos.uploadAlmanacPhoto(
+      authUser.id,
+      id,
+      entryId,
+      photoId,
+      file,
+    );
+  }
+
+  @Delete(':id/almanac/photos/:photoId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Убрать своё фото воспоминания' })
+  @ApiNoContentResponse({ description: 'Фото убрано' })
+  async removeAlmanacPhoto(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('photoId', ParseUUIDPipe) photoId: string,
+  ): Promise<void> {
+    return this.photos.removeAlmanacPhoto(authUser.id, id, photoId);
   }
 }

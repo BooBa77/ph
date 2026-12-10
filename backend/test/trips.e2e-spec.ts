@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import sharp from 'sharp';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from './../src/app.module';
@@ -56,6 +58,20 @@ describe('Походы (e2e)', () => {
 
   /** Id походов, созданных тестом, — чтобы убрать их за собой. */
   const createdTripIds: string[] = [];
+
+  /** Настоящая картинка: sharp на сервере должен её прочитать. */
+  async function makeJpeg(): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 600,
+        height: 400,
+        channels: 3,
+        background: '#3366aa',
+      },
+    })
+      .jpeg()
+      .toBuffer();
+  }
 
   /** Вход по коду из письма: код перехватывается у EmailCodeService. */
   async function login(mail: string): Promise<{ token: string; id: string }> {
@@ -4663,6 +4679,164 @@ describe('Походы (e2e)', () => {
         .get('/api/trips?sort=свежие')
         .set('Authorization', `Bearer ${accessToken}`)
         .expect(400);
+    });
+  });
+
+  /**
+   * Предложения обложки (12.12.2026).
+   *
+   * Владелец: любой участник, кроме отказавшегося и приглашённого гостя,
+   * предлагает фото; автор похода выбирает одно, остальные предложения
+   * и файлы удаляются. Гость видит только итоговую обложку.
+   */
+  describe('предложения обложки (12.12.2026)', () => {
+    let coverTripId: string;
+
+    beforeAll(async () => {
+      const created = await createTrip({ announcement: 'Фото похода' });
+      coverTripId = created.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: applicantId })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+
+      // Альманах открывается после завершения: гость должен получить 200,
+      // а не 409, и увидеть только итоговую обложку.
+      await dataSource.query(
+        `UPDATE trips SET completed_at = now() WHERE id = $1`,
+        [coverTripId],
+      );
+    });
+
+    it('участник предлагает фото, повтор идемпотентен, гость предложений не видит', async () => {
+      const proposalId = randomUUID();
+      const image = await makeJpeg();
+
+      const created = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .field('id', proposalId)
+        .attach('file', image, {
+          filename: 'cover.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200);
+
+      expect(created.body.canPropose).toBe(true);
+      expect(created.body.canChoose).toBe(false);
+      expect(created.body.proposals).toHaveLength(1);
+      expect(created.body.proposals[0]).toMatchObject({
+        id: proposalId,
+        author: { userId: applicantId },
+      });
+
+      // Повтор с тем же id ничего не дублирует.
+      const repeated = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .field('id', proposalId)
+        .attach('file', image, {
+          filename: 'cover.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200);
+      expect(repeated.body.proposals).toHaveLength(1);
+
+      // Гость: только итоговая обложка, без предложений; предлагать — 403.
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${coverTripId}/almanac`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+      expect(guest.body.photoUrl).toBeNull();
+      expect(guest.body.canPropose).toBe(false);
+      expect(guest.body.coverProposals).toEqual([]);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .field('id', randomUUID())
+        .attach('file', image, {
+          filename: 'cover.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(403);
+    });
+
+    it('автор выбирает обложку, остальные удаляются, соорганизатору — 403', async () => {
+      const list = await request(app.getHttpServer())
+        .get(`/api/trips/${coverTripId}/almanac`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const proposed = list.body.coverProposals[0] as {
+        id: string;
+        url: string;
+      };
+
+      // Соорганизатор — не автор похода: выбрать не может.
+      await request(app.getHttpServer())
+        .post(
+          `/api/trips/${coverTripId}/cover-proposals/${proposed.id}/choose`,
+        )
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .expect(403);
+
+      const chosen = await request(app.getHttpServer())
+        .post(
+          `/api/trips/${coverTripId}/cover-proposals/${proposed.id}/choose`,
+        )
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(chosen.body.photoUrl).toBe(proposed.url);
+      expect(chosen.body.proposals).toHaveLength(1);
+      expect(chosen.body.proposals[0]).toMatchObject({
+        id: proposed.id,
+        chosenAt: expect.any(String),
+      });
+
+      // Новое предложение и повторный выбор: прежняя обложка и файл уходят.
+      const secondId = randomUUID();
+      const second = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .field('id', secondId)
+        .attach('file', await makeJpeg(), {
+          filename: 'second.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200);
+
+      expect(second.body.proposals).toHaveLength(2);
+
+      const secondUrl = (
+        second.body.proposals as Array<{ id: string; url: string }>
+      ).find((item) => item.id === secondId)?.url;
+
+      const rechosen = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals/${secondId}/choose`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(rechosen.body.photoUrl).toBe(secondUrl);
+      expect(rechosen.body.proposals).toHaveLength(1);
+      expect(rechosen.body.proposals[0]?.id).toBe(secondId);
+
+      // Гость видит новую обложку и не видит предложений.
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${coverTripId}/almanac`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+      expect(guest.body.photoUrl).toBe(secondUrl);
+      expect(guest.body.coverProposals).toEqual([]);
     });
   });
 });

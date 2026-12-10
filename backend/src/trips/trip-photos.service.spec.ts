@@ -3,10 +3,13 @@ import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TripPhotosService } from './trip-photos.service';
+import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
+import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
 import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { StorageService } from '../storage/storage.service';
+import type { TripEventsService } from './trip-events.service';
 import type { TripsService } from './trips.service';
 
 /**
@@ -63,10 +66,12 @@ describe('TripPhotosService', () => {
   let storage: {
     saveTripPhoto: ReturnType<typeof vi.fn>;
     saveDiaryPhoto: ReturnType<typeof vi.fn>;
+    saveAlmanacPhoto: ReturnType<typeof vi.fn>;
     deletePhotoByUrl: ReturnType<typeof vi.fn>;
     isPhotoUrl: ReturnType<typeof vi.fn>;
     parseDiaryPhotoUrl: ReturnType<typeof vi.fn>;
   };
+  let events: { emitAlmanac: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     manager = { findOne: vi.fn(), query: vi.fn() };
@@ -92,6 +97,10 @@ describe('TripPhotosService', () => {
         url: `/api/uploads/photos/diary/1674/${ENTRY_ID}/${PHOTO_ID}.webp`,
         filePath: 'photo.webp',
       }),
+      saveAlmanacPhoto: vi.fn().mockResolvedValue({
+        url: `/api/uploads/photos/almanac/1674/${ENTRY_ID}/${PHOTO_ID}.webp`,
+        filePath: 'almanac.webp',
+      }),
       deletePhotoByUrl: vi.fn().mockResolvedValue(true),
       isPhotoUrl: vi.fn().mockReturnValue(true),
       // Разбор адреса — как у настоящего хранилища: фото дневника лежит
@@ -113,10 +122,13 @@ describe('TripPhotosService', () => {
       }),
     };
 
+    events = { emitAlmanac: vi.fn() };
+
     service = new TripPhotosService(
       dataSource as unknown as DataSource,
       trips as unknown as TripsService,
       storage as unknown as StorageService,
+      events as unknown as TripEventsService,
     );
   });
 
@@ -293,11 +305,11 @@ describe('TripPhotosService', () => {
           PHOTO_ID,
           await jpeg(),
         ),
-      ).rejects.toThrow('10 фото');
+      ).rejects.toThrow('ограничение сервера 10 изображений на поход');
       expect(storage.saveDiaryPhoto).not.toHaveBeenCalled();
     });
 
-    it('лимит считается по походу, а не по записи', async () => {
+    it('лимит считается по походу и по обеим таблицам, а не по записи', async () => {
       answers({ used: 9 });
 
       await service.uploadDiaryPhoto(
@@ -308,11 +320,14 @@ describe('TripPhotosService', () => {
         await jpeg(),
       );
 
-      // Запрос лимита — по походу и автору, без привязки к записи.
-      expect(dataSource.query).toHaveBeenCalledWith(
-        expect.stringContaining('count(*)'),
-        [TRIP_ID, AUTHOR],
+      // Запрос лимита — по походу и автору, без привязки к записи;
+      // в нём обе таблицы: дневник и воспоминания Альманаха.
+      const countCall = dataSource.query.mock.calls.find(([sql]) =>
+        String(sql).includes('count(*)'),
       );
+      expect(String(countCall?.[0])).toContain('trip_diary_photos');
+      expect(String(countCall?.[0])).toContain('trip_almanac_photos');
+      expect(countCall?.[1]).toEqual([TRIP_ID, AUTHOR]);
     });
 
     it('повторный PUT с тем же id идемпотентен: файл не пишется', async () => {
@@ -436,6 +451,164 @@ describe('TripPhotosService', () => {
         expect.stringContaining('SET entry_id = $1, position = $2'),
         expect.anything(),
       );
+    });
+  });
+
+  describe('фото воспоминания Альманаха (12.12.2026)', () => {
+    const URL = `/api/uploads/photos/almanac/1674/${ENTRY_ID}/${PHOTO_ID}.webp`;
+
+    /** Общие ответы базы: воспоминание, лимит, свободный слот, вставка. */
+    function almanacAnswers(options: { used?: number; slot?: number | null } = {}) {
+      const { used = 0, slot = 0 } = options;
+
+      dataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('count(*)')) return [{ count: String(used) }];
+        if (sql.includes('generate_series')) {
+          return slot === null ? [] : [{ slot }];
+        }
+        if (sql.includes('INSERT INTO trip_almanac_photos')) {
+          return [{ id: PHOTO_ID, url: URL, position: slot ?? 0 }];
+        }
+        return [];
+      });
+    }
+
+    beforeEach(() => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripAlmanacEntry) {
+          return { id: ENTRY_ID, userId: AUTHOR };
+        }
+        return null;
+      });
+      almanacAnswers();
+    });
+
+    it('автор загружает фото: первый свободный слот и событие альманаха', async () => {
+      const photo = await service.uploadAlmanacPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        ENTRY_ID,
+        PHOTO_ID,
+        await jpeg(),
+      );
+
+      expect(photo).toEqual({ id: PHOTO_ID, url: URL, position: 0 });
+      expect(storage.saveAlmanacPhoto).toHaveBeenCalledWith(
+        TRIP_ID,
+        ENTRY_ID,
+        PHOTO_ID,
+        expect.any(Buffer),
+      );
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO trip_almanac_photos'),
+        [PHOTO_ID, TRIP_ID, ENTRY_ID, AUTHOR, URL, 0],
+      );
+      expect(events.emitAlmanac).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+    });
+
+    it('фото в чужое воспоминание — 403', async () => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripAlmanacEntry) {
+          return { id: ENTRY_ID, userId: OTHER };
+        }
+        return null;
+      });
+
+      await expect(
+        service.uploadAlmanacPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          file(),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(storage.saveAlmanacPhoto).not.toHaveBeenCalled();
+    });
+
+    it('фото с чужим id — 403', async () => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripAlmanacEntry) {
+          return { id: ENTRY_ID, userId: AUTHOR };
+        }
+        if (entity === TripAlmanacPhoto) {
+          return { id: PHOTO_ID, url: URL, userId: OTHER };
+        }
+        return null;
+      });
+
+      await expect(
+        service.uploadAlmanacPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          file(),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(storage.saveAlmanacPhoto).not.toHaveBeenCalled();
+    });
+
+    it('одиннадцатое изображение человека — 400, файл не пишется', async () => {
+      almanacAnswers({ used: 10 });
+
+      await expect(
+        service.uploadAlmanacPhoto(
+          AUTHOR,
+          Number(TRIP_ID),
+          ENTRY_ID,
+          PHOTO_ID,
+          await jpeg(),
+        ),
+      ).rejects.toThrow('ограничение сервера 10 изображений на поход');
+      expect(storage.saveAlmanacPhoto).not.toHaveBeenCalled();
+    });
+
+    it('повтор с тем же id идемпотентен: файл и событие не повторяются', async () => {
+      manager.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === TripAlmanacEntry) {
+          return { id: ENTRY_ID, userId: AUTHOR };
+        }
+        if (entity === TripAlmanacPhoto) {
+          return { id: PHOTO_ID, url: URL, position: 2, userId: AUTHOR };
+        }
+        return null;
+      });
+
+      const photo = await service.uploadAlmanacPhoto(
+        AUTHOR,
+        Number(TRIP_ID),
+        ENTRY_ID,
+        PHOTO_ID,
+        file(),
+      );
+
+      expect(photo).toEqual({ id: PHOTO_ID, url: URL, position: 2 });
+      expect(storage.saveAlmanacPhoto).not.toHaveBeenCalled();
+      expect(events.emitAlmanac).not.toHaveBeenCalled();
+    });
+
+    it('удаление убирает строку, файл и шлёт событие; повтор — 204 без события', async () => {
+      dataSource.query.mockResolvedValueOnce([{ url: URL }]);
+
+      await service.removeAlmanacPhoto(AUTHOR, Number(TRIP_ID), PHOTO_ID);
+
+      expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(URL);
+      expect(events.emitAlmanac).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+
+      events.emitAlmanac.mockClear();
+      dataSource.query.mockResolvedValueOnce([undefined, 0]);
+      await service.removeAlmanacPhoto(AUTHOR, Number(TRIP_ID), PHOTO_ID);
+
+      expect(events.emitAlmanac).not.toHaveBeenCalled();
+    });
+
+    it('отдаёт URL фото воспоминания для уборки файлов', async () => {
+      dataSource.query.mockResolvedValueOnce([{ url: URL }]);
+
+      await expect(
+        service.listAlmanacPhotoUrls(TRIP_ID, ENTRY_ID),
+      ).resolves.toEqual([URL]);
     });
   });
 });

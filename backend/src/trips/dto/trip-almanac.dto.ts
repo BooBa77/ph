@@ -10,8 +10,12 @@ import {
 } from 'class-validator';
 
 import { MAX_DIARY_BODY_LENGTH } from '../trip-diary.types';
+import { MAX_TRIP_PHOTOS } from '../trip-photos.types';
 import type { AlmanacPlacement } from '../entities/trip-almanac-entry.entity';
 import type { Trip } from '../entities/trip.entity';
+import { AlmanacPhotoDto } from './almanac-photo.dto';
+import { CoverProposalDto } from './trip-cover.dto';
+import type { TripCoverDto } from './trip-cover.dto';
 
 /**
  * Альманах похода — общий текст из помеченных записей дневников
@@ -87,6 +91,20 @@ export class AlmanacEntryDto {
   @ApiProperty({ description: 'Автор записи', type: () => AlmanacAuthorDto })
   author: AlmanacAuthorDto;
 
+  /**
+   * Фото воспоминания (12.12.2026), по `position`.
+   *
+   * Есть **только у `kind = 'memory'`**. У дневниковой строки фото остаются
+   * личными (`trip_diary_photos`, решение 06.12.2026 для дневника
+   * не отменялось), и поля у неё нет вовсе — не пустой массив, а отсутствие.
+   */
+  @ApiProperty({
+    description: 'Фото воспоминания; у дневниковой строки поля нет',
+    type: () => [AlmanacPhotoDto],
+    required: false,
+  })
+  photos?: AlmanacPhotoDto[];
+
   @ApiProperty({ description: 'Можно ли править текст этому смотрящему' })
   canEdit: boolean;
 
@@ -99,8 +117,11 @@ export class TripAlmanacDto {
   @ApiProperty({ description: 'Id похода', example: '679' })
   tripId: string;
 
-  @ApiProperty({ description: 'Когда поход завершён (ISO)' })
-  completedAt: string;
+  @ApiProperty({
+    description: 'Когда поход завершён (ISO); у отменённого — null',
+    nullable: true,
+  })
+  completedAt: string | null;
 
   @ApiProperty({
     description: 'Смотрящий — участник похода и может писать воспоминания',
@@ -129,18 +150,46 @@ export class TripAlmanacDto {
   })
   entries: AlmanacEntryDto[];
 
+  /**
+   * Счётчик изображений смотрящего в этом походе (12.12.2026).
+   *
+   * UI не предлагает одиннадцатое: кнопка гаснет, а текст лимита виден.
+   * Считаются дневник и воспоминания; предложения обложки — отдельно.
+   */
+  @ApiProperty({ description: 'Сколько изображений у смотрящего на поход' })
+  photoCount: number;
+
+  @ApiProperty({ description: 'Лимит изображений человека на поход' })
+  photoLimit: number;
+
+  @ApiProperty({ description: 'Смотрящий может предложить обложку' })
+  canPropose: boolean;
+
+  @ApiProperty({
+    description: 'Предложения обложки; гостю — пустой список',
+    type: () => [CoverProposalDto],
+  })
+  coverProposals: CoverProposalDto[];
+
   static from(
     trip: Trip,
     entries: AlmanacEntryDto[],
     rights: { canWrite: boolean; canManage: boolean },
+    photos: { photoCount: number; cover: TripCoverDto },
   ): TripAlmanacDto {
     return {
       tripId: trip.id,
-      completedAt: (trip.completedAt as Date).toISOString(),
+      completedAt: trip.completedAt
+        ? trip.completedAt.toISOString()
+        : null,
       canWrite: rights.canWrite,
       canManage: rights.canManage,
-      photoUrl: trip.photoUrl ?? null,
+      photoUrl: photos.cover.photoUrl,
       entries,
+      photoCount: photos.photoCount,
+      photoLimit: MAX_TRIP_PHOTOS,
+      canPropose: photos.cover.canPropose,
+      coverProposals: photos.cover.proposals,
     };
   }
 }

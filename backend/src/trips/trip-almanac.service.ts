@@ -13,12 +13,15 @@ import {
   type CreateAlmanacEntryDto,
   type UpdateAlmanacEntryDto,
 } from './dto/trip-almanac.dto';
+import { AlmanacPhotoDto } from './dto/almanac-photo.dto';
 import type { AlmanacPlacement } from './entities/trip-almanac-entry.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
 import { NotificationsService } from './notifications.service';
 import { notifyAlmanacUpdated } from './trip-almanac-notify';
+import { TripCoverService } from './trip-cover.service';
 import { TripEventsService } from './trip-events.service';
+import { TripPhotosService } from './trip-photos.service';
 import type { Trip } from './entities/trip.entity';
 import { TripsService } from './trips.service';
 
@@ -71,6 +74,13 @@ export class TripAlmanacService {
      * `TripEventsService`, `scope = 'almanac'`.
      */
     private readonly events: TripEventsService,
+    /**
+     * Фото воспоминаний (12.12.2026): выдача `photos` у строк и счётчик
+     * изображений человека на поход.
+     */
+    private readonly photos: TripPhotosService,
+    /** Предложения обложки — секция «Фото похода» в том же Альманахе. */
+    private readonly cover: TripCoverService,
   ) {}
 
   /**
@@ -99,7 +109,20 @@ export class TripAlmanacService {
 
     const entries = await this.loadEntries(manager, trip.id, userId, canManage);
 
-    return TripAlmanacDto.from(trip, entries, { canWrite, canManage });
+    /**
+     * Фото и обложки (12.12.2026): счётчик человека на поход, список
+     * предложений и итоговая обложка. Гостю предложения не отдаются —
+     * он видит только `photoUrl` (решение владельца).
+     */
+    const [photoCount, cover] = await Promise.all([
+      this.photos.countPersonPhotos(trip.id, userId),
+      this.cover.getCover(userId, tripId),
+    ]);
+
+    return TripAlmanacDto.from(trip, entries, { canWrite, canManage }, {
+      photoCount,
+      cover,
+    });
   }
 
   /**
@@ -241,6 +264,10 @@ export class TripAlmanacService {
       throw new ForbiddenException('Удалять записи альманаха может только организатор');
     }
 
+    // Файлы фото воспоминания уходят после коммита: строки снимет каскад,
+    // а на диске надо убрать то, что уже никто не откроет.
+    const photoUrls = await this.photos.listAlmanacPhotoUrls(trip.id, entryId);
+
     const removed = returningRows<{ id: string }>(
       await this.dataSource.query(
         `DELETE FROM trip_almanac_entries
@@ -264,6 +291,10 @@ export class TripAlmanacService {
       if (unmarked.length === 0) {
         throw new NotFoundException('Запись альманаха не найдена');
       }
+    } else if (photoUrls.length > 0) {
+      // Воспоминание удалено — его фото тоже. Файлы убираем после того,
+      // как база приняла удаление.
+      await this.photos.removePhotoFiles(photoUrls);
     }
 
     // Удаление и снятие пометки тоже меняют общий текст — «Гостевая»
@@ -362,6 +393,43 @@ export class TripAlmanacService {
       [tripId],
     )) as Array<Record<string, unknown>>;
 
+    /**
+     * Фото воспоминаний одним чтением (12.12.2026), без N+1: строк
+     * в походе немного, а фото у каждой — до десяти. У дневниковых строк
+     * поля `photos` нет вовсе: их фото остаются личными.
+     */
+    const photoRows = (await manager.query(
+      `SELECT id, entry_id AS "entryId", url, position
+         FROM trip_almanac_photos
+        WHERE trip_id = $1
+        ORDER BY position ASC, id ASC`,
+      [tripId],
+    )) as Array<{
+      id: string;
+      entryId: string;
+      url: string;
+      position: number;
+    }>;
+
+    const photosByEntry = new Map<string, AlmanacPhotoDto[]>();
+    for (const row of photoRows) {
+      const list = photosByEntry.get(row.entryId) ?? [];
+      list.push(
+        AlmanacPhotoDto.from({
+          id: row.id,
+          url: row.url,
+          position: row.position,
+        }),
+      );
+      photosByEntry.set(row.entryId, list);
+    }
+
+    // SQL уже сортирует, но ответ не должен зависеть от порядка строк:
+    // сетка на экране рисуется по `position`.
+    for (const list of photosByEntry.values()) {
+      list.sort((left, right) => left.position - right.position);
+    }
+
     const author = (row: Record<string, unknown>) => ({
       userId: row.userId as string,
       displayName: (row.displayName as string | null) ?? 'Неизвестный',
@@ -390,6 +458,8 @@ export class TripAlmanacService {
       placement: row.placement as AlmanacPlacement,
       dayIndex: Number(row.dayIndex ?? 0) || null,
       author: author(row),
+      // У воспоминания фото есть всегда — пустым списком, если их нет.
+      photos: photosByEntry.get(row.id as string) ?? [],
       canEdit: row.userId === viewerId,
       canDelete: canManage,
     }));

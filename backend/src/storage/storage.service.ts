@@ -33,6 +33,12 @@ const TRIP_PHOTOS_ROOT = join(PHOTOS_ROOT, 'trips');
 /** Фото дневников: <uploads>/photos/diary. */
 const DIARY_PHOTOS_ROOT = join(PHOTOS_ROOT, 'diary');
 
+/** Фото воспоминаний Альманаха: <uploads>/photos/almanac. */
+const ALMANAC_PHOTOS_ROOT = join(PHOTOS_ROOT, 'almanac');
+
+/** Предложения обложки: <uploads>/photos/covers. */
+const COVER_PROPOSALS_ROOT = join(PHOTOS_ROOT, 'covers');
+
 /**
  * Имя файла, которое мы генерируем сами: <uuid>.webp.
  *
@@ -81,6 +87,8 @@ export class StorageService {
     await mkdir(AVATARS_ROOT, { recursive: true });
     await mkdir(TRIP_PHOTOS_ROOT, { recursive: true });
     await mkdir(DIARY_PHOTOS_ROOT, { recursive: true });
+    await mkdir(ALMANAC_PHOTOS_ROOT, { recursive: true });
+    await mkdir(COVER_PROPOSALS_ROOT, { recursive: true });
   }
 
   /**
@@ -235,6 +243,72 @@ export class StorageService {
   }
 
   /**
+   * Сохранить фото воспоминания Альманаха:
+   * `<uploads>/photos/almanac/<tripId>/<entryId>/<photoId>.webp`.
+   *
+   * Имя файла — клиентский UUID фото, как у дневника: повторная отправка
+   * того же фото попадает в тот же файл, а сервер тем же ключом узнаёт,
+   * что строка уже есть.
+   */
+  async saveAlmanacPhoto(
+    tripId: string,
+    entryId: string,
+    photoId: string,
+    data: Buffer,
+  ): Promise<SavedFile> {
+    if (!TRIP_ID_RE.test(tripId)) {
+      throw new Error(`Некорректный id похода: ${tripId}`);
+    }
+    if (!USER_ID_RE.test(entryId) || !USER_ID_RE.test(photoId)) {
+      throw new Error(
+        `Некорректный id воспоминания или фото: ${entryId}/${photoId}`,
+      );
+    }
+
+    const entryDir = join(ALMANAC_PHOTOS_ROOT, tripId, entryId);
+    await mkdir(entryDir, { recursive: true });
+
+    const filePath = join(entryDir, `${photoId}.webp`);
+    await writeFile(filePath, data);
+
+    return {
+      url: `${PHOTO_URL_PREFIX}/almanac/${tripId}/${entryId}/${photoId}.webp`,
+      filePath,
+    };
+  }
+
+  /**
+   * Сохранить предложение обложки:
+   * `<uploads>/photos/covers/<tripId>/<proposalId>.webp`.
+   *
+   * Имя — клиентский UUID предложения: повтор идемпотентен, а после выбора
+   * файл становится обложкой похода (`trips.photo_url`).
+   */
+  async saveCoverProposal(
+    tripId: string,
+    proposalId: string,
+    data: Buffer,
+  ): Promise<SavedFile> {
+    if (!TRIP_ID_RE.test(tripId)) {
+      throw new Error(`Некорректный id похода: ${tripId}`);
+    }
+    if (!USER_ID_RE.test(proposalId)) {
+      throw new Error(`Некорректный id предложения: ${proposalId}`);
+    }
+
+    const tripDir = join(COVER_PROPOSALS_ROOT, tripId);
+    await mkdir(tripDir, { recursive: true });
+
+    const filePath = join(tripDir, `${proposalId}.webp`);
+    await writeFile(filePath, data);
+
+    return {
+      url: `${PHOTO_URL_PREFIX}/covers/${tripId}/${proposalId}.webp`,
+      filePath,
+    };
+  }
+
+  /**
    * Удалить фотографию по публичному URL.
    *
    * Как и у аватарок: «лучше не удалить, чем удалить не то». Путь
@@ -243,6 +317,29 @@ export class StorageService {
    * дневника — вызывающему не нужно помнить, какой это домен.
    */
   async deletePhotoByUrl(url: string): Promise<boolean> {
+    const almanacPhoto = this.parseAlmanacPhotoUrl(url);
+    if (almanacPhoto) {
+      return this.unlinkIfExists(
+        join(
+          ALMANAC_PHOTOS_ROOT,
+          almanacPhoto.tripId,
+          almanacPhoto.entryId,
+          almanacPhoto.fileName,
+        ),
+      );
+    }
+
+    const coverProposal = this.parseCoverProposalUrl(url);
+    if (coverProposal) {
+      return this.unlinkIfExists(
+        join(
+          COVER_PROPOSALS_ROOT,
+          coverProposal.tripId,
+          coverProposal.fileName,
+        ),
+      );
+    }
+
     const tripPhoto = this.parseTripPhotoUrl(url);
     if (tripPhoto) {
       return this.unlinkIfExists(
@@ -322,8 +419,71 @@ export class StorageService {
   isPhotoUrl(url: string): boolean {
     return (
       this.parseTripPhotoUrl(url) !== null ||
-      this.parseDiaryPhotoUrl(url) !== null
+      this.parseDiaryPhotoUrl(url) !== null ||
+      this.parseAlmanacPhotoUrl(url) !== null ||
+      this.parseCoverProposalUrl(url) !== null
     );
+  }
+
+  /**
+   * Разобрать URL фото воспоминания:
+   * `<prefix>/almanac/<tripId>/<entryId>/<photoId>.webp`.
+   *
+   * `photoId` нужен, чтобы ответить на повтор идемпотентно и не плодить
+   * строки: имя файла и есть клиентский id.
+   */
+  parseAlmanacPhotoUrl(url: string): {
+    tripId: string;
+    entryId: string;
+    fileName: string;
+    photoId: string;
+  } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/almanac/`;
+    if (!url.startsWith(prefix)) return null;
+
+    const rest = url.slice(prefix.length).split('/');
+    if (rest.length !== 3) return null;
+
+    const [tripId, entryId, fileName] = rest as [string, string, string];
+    if (
+      !TRIP_ID_RE.test(tripId) ||
+      !USER_ID_RE.test(entryId) ||
+      !FILE_NAME_RE.test(fileName)
+    ) {
+      return null;
+    }
+
+    return {
+      tripId,
+      entryId,
+      fileName,
+      photoId: fileName.replace(/\.webp$/, ''),
+    };
+  }
+
+  /**
+   * Разобрать URL предложения обложки:
+   * `<prefix>/covers/<tripId>/<proposalId>.webp`.
+   */
+  parseCoverProposalUrl(url: string): {
+    tripId: string;
+    fileName: string;
+    proposalId: string;
+  } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/covers/`;
+    if (!url.startsWith(prefix)) return null;
+
+    const rest = url.slice(prefix.length).split('/');
+    if (rest.length !== 2) return null;
+
+    const [tripId, fileName] = rest as [string, string];
+    if (!TRIP_ID_RE.test(tripId) || !FILE_NAME_RE.test(fileName)) return null;
+
+    return {
+      tripId,
+      fileName,
+      proposalId: fileName.replace(/\.webp$/, ''),
+    };
   }
 
   /** Удалить файл, если он есть: `ENOENT` — не ошибка. */

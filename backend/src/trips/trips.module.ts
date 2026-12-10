@@ -19,6 +19,8 @@ import { Role } from './entities/role.entity';
 import { RoleTabPermission } from './entities/role-tab-permission.entity';
 import { TripDateVariant } from './entities/trip-date-variant.entity';
 import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
+import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
+import { TripCoverProposal } from './entities/trip-cover-proposal.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
 import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import { TripMealAllocation } from './entities/trip-meal-allocation.entity';
@@ -62,6 +64,8 @@ import { TripDiaryController } from './trip-diary.controller';
 import { TripDiaryEventsController } from './trip-diary-events.controller';
 import { TripPhotosController } from './trip-photos.controller';
 import { TripPhotosService } from './trip-photos.service';
+import { TripCoverController } from './trip-cover.controller';
+import { TripCoverService } from './trip-cover.service';
 import { TripAlmanacService } from './trip-almanac.service';
 import { TripDiaryService } from './trip-diary.service';
 import { TripMyMealsController } from './trip-my-meals.controller';
@@ -114,6 +118,8 @@ import { ObjectsService } from './objects.service';
       TripDiaryEntry,
       TripDiaryPhoto,
       TripAlmanacEntry,
+      TripAlmanacPhoto,
+      TripCoverProposal,
       TripMeal,
       TripMealDish,
       TripMealLine,
@@ -166,6 +172,8 @@ import { ObjectsService } from './objects.service';
     TripDiaryEventsController,
     // Фото похода и дневника (06.12.2026).
     TripPhotosController,
+    // Предложения обложки (12.12.2026).
+    TripCoverController,
     TripMyMealsController,
     TripRouteController,
     TripTransferController,
@@ -192,6 +200,7 @@ import { ObjectsService } from './objects.service';
     TripDiaryService,
     TripAlmanacService,
     TripPhotosService,
+    TripCoverService,
     TripMealsService,
     TripRouteService,
     TripTransferService,
@@ -219,6 +228,7 @@ import { ObjectsService } from './objects.service';
     TripDiaryService,
     TripAlmanacService,
     TripPhotosService,
+    TripCoverService,
     TripMealsService,
     TripRouteService,
     TripTransferService,

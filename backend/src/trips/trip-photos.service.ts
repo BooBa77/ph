@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import sharp from 'sharp';
@@ -15,12 +16,21 @@ import {
   MAX_UPLOAD_BYTES,
 } from '../config/uploads.config';
 import { StorageService } from '../storage/storage.service';
+import { AlmanacPhotoDto } from './dto/almanac-photo.dto';
 import { DiaryPhotoDto } from './dto/diary-photo.dto';
 import type { TripResponseDto } from './dto/trip-response.dto';
+import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
+import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
 import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import { returningRows } from './query-rows';
-import { MAX_DIARY_PHOTOS, PHOTO_SIZE } from './trip-photos.types';
+import {
+  MAX_DIARY_PHOTOS,
+  MAX_TRIP_PHOTOS,
+  PHOTO_LIMIT_MESSAGE,
+  PHOTO_SIZE,
+} from './trip-photos.types';
+import { TripEventsService } from './trip-events.service';
 import { TripsService } from './trips.service';
 
 /**
@@ -76,6 +86,11 @@ export class TripPhotosService {
     private readonly dataSource: DataSource,
     private readonly trips: TripsService,
     private readonly storage: StorageService,
+    /**
+     * Живые события похода (12.12.2026): фото воспоминания — изменение
+     * Альманаха, и «Гостевая» у других участников перечитывает `GET /almanac`.
+     */
+    private readonly events: TripEventsService,
   ) {}
 
   /**
@@ -97,7 +112,7 @@ export class TripPhotosService {
       throw new ForbiddenException('Фото похода может менять только автор похода');
     }
 
-    const processed = await this.processFile(file);
+    const processed = await this.processPhotoFile(file);
     const saved = await this.storage.saveTripPhoto(trip.id, processed);
 
     try {
@@ -206,17 +221,15 @@ export class TripPhotosService {
       );
     }
 
-    const used = await this.countDiaryPhotos(trip.id, userId);
-    if (used >= MAX_DIARY_PHOTOS) {
-      throw new BadRequestException(
-        `У вас уже ${MAX_DIARY_PHOTOS} фото в этом походе — больше добавить нельзя`,
-      );
+    const used = await this.countPersonPhotos(trip.id, userId);
+    if (used >= MAX_TRIP_PHOTOS) {
+      throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
     }
 
     // Заодно убираем брошенные черновики: они занимают место и лимит.
     await this.sweepAbandonedDiaryPhotos(trip.id, userId);
 
-    const processed = await this.processFile(file);
+    const processed = await this.processPhotoFile(file);
     const saved = await this.storage.saveDiaryPhoto(
       trip.id,
       entryId,
@@ -415,6 +428,171 @@ export class TripPhotosService {
   }
 
   /**
+   * Добавить фото воспоминания Альманаха (12.12.2026).
+   *
+   * Заказчик вернул фото в воспоминания: у дневниковых строк они остаются
+   * личными, а у воспоминания — свои. Права — **только автор воспоминания**
+   * (чужое — 403). `photoId` приходит с устройства, поэтому повтор
+   * идемпотентен; позиция — первый свободный слот 0…9, слоты держит
+   * `UNIQUE (entry_id, position)`.
+   *
+   * Лимит общий с дневником: 10 изображений на человека на поход.
+   */
+  async uploadAlmanacPhoto(
+    userId: string,
+    tripId: number,
+    entryId: string,
+    photoId: string,
+    file: Express.Multer.File | undefined,
+  ): Promise<AlmanacPhotoDto> {
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    const entry = await this.dataSource.manager.findOne(TripAlmanacEntry, {
+      where: { id: entryId, tripId: trip.id },
+    });
+    if (!entry) {
+      throw new NotFoundException('Воспоминание не найдено');
+    }
+    if (entry.userId !== userId) {
+      throw new ForbiddenException(
+        'Фото может добавлять только автор воспоминания',
+      );
+    }
+
+    // Быстрый путь для повтора: файл не читаем и sharp не зовём.
+    const existing = await this.dataSource.manager.findOne(TripAlmanacPhoto, {
+      where: { id: photoId, tripId: trip.id },
+    });
+    if (existing) {
+      if (existing.userId !== userId) {
+        throw new ForbiddenException('Это фото добавил другой участник');
+      }
+
+      return AlmanacPhotoDto.from(existing);
+    }
+
+    const used = await this.countPersonPhotos(trip.id, userId);
+    if (used >= MAX_TRIP_PHOTOS) {
+      throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
+    }
+
+    const processed = await this.processPhotoFile(file);
+    const saved = await this.storage.saveAlmanacPhoto(
+      trip.id,
+      entryId,
+      photoId,
+      processed,
+    );
+
+    try {
+      // «Первый свободный слот» — чтение плюс вставка; гонка двух вкладок
+      // упирается в UNIQUE, и тогда пробуем следующий свободный слот.
+      for (let attempt = 0; attempt < MAX_DIARY_PHOTOS; attempt += 1) {
+        const slot = await this.firstFreeAlmanacSlot(trip.id, entryId);
+        if (slot === null) break;
+
+        const inserted = returningRows<{
+          id: string;
+          url: string;
+          position: number;
+        }>(
+          await this.dataSource.query(
+            `INSERT INTO trip_almanac_photos
+               (id, trip_id, entry_id, user_id, url, position)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT DO NOTHING
+             RETURNING id, url, position`,
+            [photoId, trip.id, entryId, userId, saved.url, slot],
+          ),
+        );
+
+        if (inserted[0]) {
+          // Своё действие вернулось ответом, но у других участников
+          // «Гостевая» должна перечитать альманах без перезагрузки.
+          this.events.emitAlmanac(String(trip.id), userId);
+
+          return AlmanacPhotoDto.from(inserted[0]);
+        }
+      }
+    } catch (e) {
+      await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+      throw e;
+    }
+
+    await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+    throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
+  }
+
+  /**
+   * Убрать фото воспоминания: 204 и на повтор.
+   *
+   * Как у дневника: чужое фото просто не попадает под `user_id` в `DELETE`
+   * и отвечает 204 — очередь удалений не должна зацикливаться на 404.
+   */
+  async removeAlmanacPhoto(
+    userId: string,
+    tripId: number,
+    photoId: string,
+  ): Promise<void> {
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    const rows = returningRows<{ url: string }>(
+      await this.dataSource.query(
+        `DELETE FROM trip_almanac_photos
+          WHERE id = $1 AND trip_id = $2 AND user_id = $3
+        RETURNING url`,
+        [photoId, trip.id, userId],
+      ),
+    );
+
+    if (rows[0]) {
+      await this.removePhotoFile(rows[0].url);
+      this.events.emitAlmanac(String(trip.id), userId);
+    }
+  }
+
+  /**
+   * URL файлов воспоминания — перед удалением строки организатором.
+   *
+   * Строки уходят каскадом, а файлы надо убрать после коммита: сервис
+   * альманаха собирает их этим запросом и зовёт `removePhotoFiles`.
+   */
+  async listAlmanacPhotoUrls(
+    tripId: string,
+    entryId: string,
+  ): Promise<string[]> {
+    const rows = (await this.dataSource.query(
+      `SELECT url FROM trip_almanac_photos
+        WHERE trip_id = $1 AND entry_id = $2
+        ORDER BY position ASC`,
+      [tripId, entryId],
+    )) as Array<{ url: string }>;
+
+    return rows.map((row) => row.url);
+  }
+
+  /** Первый свободный слот сетки воспоминания; `null` — все 0…9 заняты. */
+  private async firstFreeAlmanacSlot(
+    tripId: string,
+    entryId: string,
+  ): Promise<number | null> {
+    const rows = (await this.dataSource.query(
+      `SELECT gs.slot
+         FROM generate_series(0, $3::int) AS gs(slot)
+        WHERE NOT EXISTS (
+                SELECT 1 FROM trip_almanac_photos photo
+                 WHERE photo.entry_id = $1
+                   AND photo.trip_id = $2
+                   AND photo.position = gs.slot)
+        ORDER BY gs.slot ASC
+        LIMIT 1`,
+      [entryId, tripId, MAX_DIARY_PHOTOS - 1],
+    )) as Array<{ slot: number }>;
+
+    return rows[0]?.slot ?? null;
+  }
+
+  /**
    * Удалить строки фото мягко удалённой записи и вернуть URL файлов.
    *
    * Вызывается из синхронизации дневника **внутри транзакции**: строки
@@ -448,19 +626,24 @@ export class TripPhotosService {
   // ─── private ───
 
   /**
-   * Сколько фото у автора в этом походе по всем его записям.
+   * Сколько изображений у человека в этом походе — по всем таблицам.
    *
-   * Считаем строки, а не картинки в тексте: строка появляется в момент
-   * загрузки, то есть одиннадцатое фото не проскочит даже в черновике.
+   * 12.12.2026: лимит владельца — «10 изображений на человека на поход»,
+   * считая дневник и воспоминания Альманаха. Считаем строки, а не картинки
+   * в текстах: строка появляется в момент загрузки, поэтому одиннадцатое
+   * фото не проскочит даже в черновике дневника.
+   *
+   * Предложения обложки сюда **не входят**: они временные, у них свой
+   * счётчик (`TripCoverService`).
    */
-  private async countDiaryPhotos(
-    tripId: string,
-    userId: string,
-  ): Promise<number> {
+  async countPersonPhotos(tripId: string, userId: string): Promise<number> {
     const rows = (await this.dataSource.query(
-      `SELECT count(*)::text AS "count"
-         FROM trip_diary_photos
-        WHERE trip_id = $1 AND user_id = $2`,
+      `SELECT (
+                (SELECT count(*) FROM trip_diary_photos
+                  WHERE trip_id = $1 AND user_id = $2)
+              + (SELECT count(*) FROM trip_almanac_photos
+                  WHERE trip_id = $1 AND user_id = $2)
+              )::text AS "count"`,
       [tripId, userId],
     )) as Array<{ count: string }>;
 
@@ -532,7 +715,7 @@ export class TripPhotosService {
   }
 
   /** Проверить файл и привести его к квадрату 400×400 WebP q85. */
-  private async processFile(
+  async processPhotoFile(
     file: Express.Multer.File | undefined,
   ): Promise<Buffer> {
     if (!file || !file.buffer) {

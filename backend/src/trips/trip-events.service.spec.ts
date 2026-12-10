@@ -117,6 +117,34 @@ describe('TripEventsService', () => {
     subscription.unsubscribe();
   });
 
+  it('событие «Фото похода» несёт свой scope (12.12.2026)', () => {
+    const service = new TripEventsService(new AnnouncesEventsService());
+    const received: TripEvent[] = [];
+
+    const subscription = service.stream('5298').subscribe((event) => received.push(event));
+    service.emitPhotos('5298', 'user-11');
+
+    expect(received).toEqual([
+      { scope: 'photos', actorId: 'user-11', at: expect.any(String) },
+    ]);
+
+    subscription.unsubscribe();
+  });
+
+  it('событие «Альманаха» несёт свой scope (11.12.2026)', () => {
+    const service = new TripEventsService(new AnnouncesEventsService());
+    const received: TripEvent[] = [];
+
+    const subscription = service.stream('5298').subscribe((event) => received.push(event));
+    service.emitAlmanac('5298', 'user-12');
+
+    expect(received).toEqual([
+      { scope: 'almanac', actorId: 'user-12', at: expect.any(String) },
+    ]);
+
+    subscription.unsubscribe();
+  });
+
   it('событие свойств похода идёт своим scope «trip» (19.11.2026)', () => {
     const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
