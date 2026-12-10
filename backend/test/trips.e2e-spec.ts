@@ -3882,40 +3882,31 @@ describe('Походы (e2e)', () => {
         .send({ status })
         .expect(200);
 
-    it('вопрос «поход состоялся?» — только автору и только когда все вернулись', async () => {
+    it('вопрос «поход состоялся?» — только автору, и отметки его не блокируют', async () => {
       const created = await createTrip({
         announcement: 'Пора завершать',
         ...finishedTrip(),
       });
       const tripId = created.body.id as string;
 
-      // Конец прошёл, но я ещё на маршруте: завершать рано.
+      // Конец прошёл — автору уже можно завершать: решение его, а не
+      // переклички (11.12.2026). Каждый, кто не отметился, будет назван
+      // в вопросе, но запретом это не становится.
       await markPresence(tripId, 'route');
-      expect((await readTrip(tripId, accessToken)).body.canComplete).toBe(false);
-
-      // Вернулся — условия выполнены.
-      await markPresence(tripId, 'returned');
       expect((await readTrip(tripId, accessToken)).body.canComplete).toBe(true);
 
       // Флаг личный: посторонний видит поход, но не вопрос.
       expect((await readTrip(tripId, strangerToken)).body.canComplete).toBe(false);
     });
 
-    it('«Да» закрывает поход: правки 409, вкладки — только дневник и деньги', async () => {
+    it('«Да» закрывает поход без отметок: перекличка закрывается вместе ним', async () => {
       const created = await createTrip({
         announcement: 'Закрываем поход',
         ...finishedTrip(),
       });
       const tripId = created.body.id as string;
 
-      // Пока никто не отметил возвращение, завершить нельзя.
-      await request(app.getHttpServer())
-        .post(`/api/trips/${tripId}/complete`)
-        .set('Authorization', `Bearer ${accessToken}`)
-        .expect(409);
-
-      // Чужому завершать нечего: поход его не.
-      await markPresence(tripId, 'returned');
+      // Никто не отмечал возвращение — это больше не запрет.
       await request(app.getHttpServer())
         .post(`/api/trips/${tripId}/complete`)
         .set('Authorization', `Bearer ${strangerToken}`)
@@ -3927,6 +3918,30 @@ describe('Походы (e2e)', () => {
         .expect(200);
 
       expect(completed.body.completedAt).not.toBeNull();
+
+      const completedAt = new Date(completed.body.completedAt as string).getTime();
+      const settled = await dataSource.query(
+        `SELECT status, started_at, returned_at
+           FROM trip_participants
+          WHERE trip_id = $1 AND status = 'going'`,
+        [tripId],
+      );
+      expect(settled.length).toBeGreaterThan(0);
+      for (const row of settled) {
+        // Поход — факт: завершение проставило возвращение каждому идущему,
+        // выход — тем, у кого его ещё не было.
+        expect(row.returned_at).not.toBeNull();
+        expect(row.started_at).not.toBeNull();
+        expect(new Date(row.returned_at).getTime()).toBe(completedAt);
+        expect(new Date(row.started_at).getTime()).toBe(completedAt);
+      }
+
+      // Перекличка закрыта: отметка после завершения — 409.
+      await request(app.getHttpServer())
+        .put(`/api/trips/${tripId}/presence/${userId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ status: 'route' })
+        .expect(409);
 
       // Завершение необратимо и повторять его нечего.
       await request(app.getHttpServer())
@@ -3959,16 +3974,34 @@ describe('Походы (e2e)', () => {
         .sort();
       expect(editable).toEqual(['diary', 'finance']);
 
-      // Присутствие — можно: перекличка не содержимое.
-      await markPresence(tripId, 'route');
-      await markPresence(tripId, 'returned');
-
       // Бухгалтерия принимает новые чеки: расчёты ещё идут.
       await request(app.getHttpServer())
         .post(`/api/trips/${tripId}/finance/expenses`)
         .set('Authorization', `Bearer ${accessToken}`)
         .send({ amountRub: 350, description: 'Заправились на обратном пути', split: 'all' })
         .expect(201);
+    });
+
+    it('отменённый поход отметки присутствия по-прежнему принимает', async () => {
+      const created = await createTrip({
+        announcement: 'Отменяем, но перекличка нужна',
+        ...finishedTrip(),
+      });
+      const tripId = created.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/cancel`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      // Похода не будет, а «кто дома» знать надо: завершение здесь ни при чём.
+      await markPresence(tripId, 'route');
+      await markPresence(tripId, 'returned');
+      const mine = await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(mine.body.cancelledAt).not.toBeNull();
     });
   });
 

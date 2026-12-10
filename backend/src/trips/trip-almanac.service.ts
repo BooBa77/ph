@@ -18,6 +18,7 @@ import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
 import { NotificationsService } from './notifications.service';
 import { notifyAlmanacUpdated } from './trip-almanac-notify';
+import { TripEventsService } from './trip-events.service';
 import type { Trip } from './entities/trip.entity';
 import { TripsService } from './trips.service';
 
@@ -64,6 +65,12 @@ export class TripAlmanacService {
     private readonly trips: TripsService,
     /** Уведомления правой панели: «Альманах» — карточка, а не сообщение. */
     private readonly notifications: NotificationsService,
+    /**
+     * Живые события похода (11.12.2026): «Гостевая» другого человека
+     * перечитывает альманах без перезагрузки. Интерфейс — в
+     * `TripEventsService`, `scope = 'almanac'`.
+     */
+    private readonly events: TripEventsService,
   ) {}
 
   /**
@@ -153,6 +160,7 @@ export class TripAlmanacService {
     }
 
     await this.notifyAlmanac(trip, userId, { created: true });
+    this.events.emitAlmanac(String(trip.id), userId);
 
     return this.getAlmanac(userId, tripId);
   }
@@ -198,6 +206,7 @@ export class TripAlmanacService {
     }
 
     await this.notifyAlmanac(trip, userId);
+    this.events.emitAlmanac(String(trip.id), userId);
 
     return this.getAlmanac(userId, tripId);
   }
@@ -256,6 +265,10 @@ export class TripAlmanacService {
         throw new NotFoundException('Запись альманаха не найдена');
       }
     }
+
+    // Удаление и снятие пометки тоже меняют общий текст — «Гостевая»
+    // у других участников перечитывает альманах, а не ждёт перезагрузки.
+    this.events.emitAlmanac(String(trip.id), userId);
 
     return this.getAlmanac(userId, tripId);
   }

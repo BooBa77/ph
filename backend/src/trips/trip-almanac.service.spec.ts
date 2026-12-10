@@ -4,6 +4,7 @@ import { TripAlmanacService } from './trip-almanac.service';
 import { TripParticipant } from './entities/trip-participant.entity';
 import type { DataSource } from 'typeorm';
 import type { NotificationsService } from './notifications.service';
+import type { TripEventsService } from './trip-events.service';
 import type { TripsService } from './trips.service';
 
 /**
@@ -84,8 +85,9 @@ describe('TripAlmanacService: фото записей', () => {
     } as unknown as TripsService;
 
     const notifications = {} as NotificationsService;
+    const events = { emitAlmanac: vi.fn() } as unknown as TripEventsService;
 
-    service = new TripAlmanacService(dataSource, trips, notifications);
+    service = new TripAlmanacService(dataSource, trips, notifications, events);
   });
 
   it('не отдаёт photos у entries и не читает trip_diary_photos', async () => {

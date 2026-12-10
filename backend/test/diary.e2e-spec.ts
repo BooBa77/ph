@@ -861,4 +861,82 @@ describe('Дневник похода (e2e)', () => {
 
     expect(cards).toHaveLength(1);
   });
+
+  /**
+   * Раскрытый альманах снимает свои карточки (11.12.2026).
+   *
+   * Владелец: человеку, который смотрит раскрытую секцию «Альманах»,
+   * карточки «создан»/«изменён» не нужны — он видит текст своими глазами.
+   * Снятие идёт тем же `dismiss-section`, что и у «Трансфера»; для
+   * «Гостевой» раздел называется `guest`.
+   */
+  it('в раскрытом альманахе карточки снимаются: dismiss-section guest', async () => {
+    const viewer = await login(`diary-e2e-almanac-open-${Date.now()}@example.com`);
+    await dataSource.query(
+      `INSERT INTO trip_participants (trip_id, user_id, status)
+       VALUES ($1, $2, 'going')`,
+      [almanacTripId, viewer.id],
+    );
+
+    await createMemory(
+      organizerToken,
+      { placement: 'day', dayIndex: 21 },
+      'День двадцать первый: карточка для смотрящего.',
+    ).expect(200);
+    expect(await almanacCards(viewer.id)).toBe(1);
+
+    const dismissed = await call(
+      'post',
+      '/api/notifications/dismiss-section',
+      viewer.token,
+      { tripId: almanacTripId, tab: 'guest' },
+    ).expect(200);
+
+    expect((dismissed.body as { removed: number }).removed).toBeGreaterThan(0);
+    expect(await almanacCards(viewer.id)).toBe(0);
+  });
+
+  /**
+   * Воспоминание пишет любой участник, кроме `declined` (11.12.2026).
+   *
+   * Сервер так считал и раньше (`canWrite = participant && status !==
+   * 'declined'`, `assertParticipant`), но это не было закреплено: «помогаю,
+   * но не иду» и «пока не решил» — участники похода, их воспоминание такое
+   * же воспоминание. Отказник и посторонний получают 403.
+   */
+  it('воспоминание пишут maybe и helping, а declined и посторонний — нет', async () => {
+    const maybe = await login(`diary-e2e-maybe-${Date.now()}@example.com`);
+    const helping = await login(`diary-e2e-helping-${Date.now()}@example.com`);
+    await dataSource.query(
+      `INSERT INTO trip_participants (trip_id, user_id, status)
+       VALUES ($1, $2, 'maybe'), ($1, $3, 'helping')`,
+      [almanacTripId, maybe.id, helping.id],
+    );
+
+    const fromMaybe = await createMemory(
+      maybe.token,
+      { placement: 'before' },
+      'Готовился, но не дошёл — всё равно вспоминаю.',
+    ).expect(200);
+    expect(
+      fromMaybe.body.entries.some(
+        (row: { author: { userId: string } }) => row.author.userId === maybe.id,
+      ),
+    ).toBe(true);
+
+    await createMemory(
+      helping.token,
+      { placement: 'after' },
+      'Помогал собирать — спасибо всем.',
+    ).expect(200);
+
+    // Отказавшийся — уже не участник; посторонний поход только видит.
+    await createMemory(declinedToken, { placement: 'after' }, 'Мимо.').expect(403);
+    await createMemory(strangerToken, { placement: 'after' }, 'Мимо.').expect(403);
+
+    // Права в ответе говорят то же самое: у maybe и helping `canWrite`.
+    expect((await almanac(maybe.token).expect(200)).body.canWrite).toBe(true);
+    expect((await almanac(helping.token).expect(200)).body.canWrite).toBe(true);
+    expect((await almanac(declinedToken).expect(200)).body.canWrite).toBe(false);
+  });
 });
