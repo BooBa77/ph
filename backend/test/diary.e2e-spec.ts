@@ -143,6 +143,26 @@ describe('Дневник похода (e2e)', () => {
     );
   }
 
+  /** Собрать (или пересобрать) снимок альманаха — право автора похода. */
+  function buildAlmanac(token: string) {
+    return call('post', `/api/trips/${almanacTripId}/almanac/build`, token);
+  }
+
+  /** Секция «Впечатления»: моё сообщение и права. */
+  function impressions(token: string) {
+    return call('get', `/api/trips/${almanacTripId}/impressions`, token);
+  }
+
+  /** Сохранить своё впечатление: одно на человека, повтор дописывает. */
+  function saveImpression(token: string, body: string) {
+    return call(
+      'put',
+      `/api/trips/${almanacTripId}/impressions/mine`,
+      token,
+      { body },
+    );
+  }
+
   /** Настоящая картинка: sharp на сервере должен её прочитать. */
   async function makeJpeg(): Promise<Buffer> {
     return sharp({
@@ -594,7 +614,11 @@ describe('Дневник похода (e2e)', () => {
     const response = await almanac(strangerToken).expect(200);
 
     expect(response.body.tripId).toBe(String(almanacTripId));
-    expect(response.body.entries.length).toBeGreaterThan(0);
+    // С 12.12.2026 гость видит **только снимок**: живые строки и черновики
+    // ему не отдаются вовсе, а снимка до сборки ещё нет.
+    expect(response.body.entries).toEqual([]);
+    expect(response.body.snapshot).toBeNull();
+    expect(response.body.canBuild).toBe(false);
 
     // Дневник остаётся личным: гость его по-прежнему не читает.
     await call('get', `/api/trips/${almanacTripId}/diary`, strangerToken).expect(
@@ -1071,5 +1095,150 @@ describe('Дневник похода (e2e)', () => {
     expect((await almanac(maybe.token).expect(200)).body.canWrite).toBe(true);
     expect((await almanac(helping.token).expect(200)).body.canWrite).toBe(true);
     expect((await almanac(declinedToken).expect(200)).body.canWrite).toBe(false);
+  });
+
+  // ─────────────────── снимок альманаха и «впечатления» ───────────────────
+
+  it('собирать снимок может только автор похода', async () => {
+    await buildAlmanac(memberToken).expect(403);
+    await buildAlmanac(strangerToken).expect(403);
+    // До завершения похода собирать нечего — 409, как и у чтения альманаха.
+    await call(
+      'post',
+      `/api/trips/${tripId}/almanac/build`,
+      organizerToken,
+    ).expect(409);
+  });
+
+  it('снимок не меняется от правки участника, пока автор не пересоберёт', async () => {
+    const created = await createMemory(
+      memberToken,
+      { placement: 'day', dayIndex: 41 },
+      'Сорок первый день: до сборки.',
+    ).expect(200);
+    const memory = created.body.entries.find(
+      (row: { kind: string; placement: string | null; dayIndex: number | null }) =>
+        row.kind === 'memory' && row.placement === 'day' && row.dayIndex === 41,
+    );
+
+    const built = await buildAlmanac(organizerToken).expect(200);
+    expect(built.body.snapshot).not.toBeNull();
+    expect(
+      built.body.snapshot.items.find(
+        (item: { sourceId: string }) => item.sourceId === memory.id,
+      )?.body,
+    ).toBe('Сорок первый день: до сборки.');
+
+    await editMemory(
+      memberToken,
+      memory.id,
+      'Сорок первый день: после сборки.',
+    ).expect(200);
+
+    // Гость читает снимок — там прежний текст.
+    const guest = await almanac(strangerToken).expect(200);
+    expect(guest.body.entries).toEqual([]);
+    expect(
+      guest.body.snapshot.items.find(
+        (item: { sourceId: string }) => item.sourceId === memory.id,
+      )?.body,
+    ).toBe('Сорок первый день: до сборки.');
+
+    // У участника живой список — уже новый текст: править можно когда угодно.
+    const live = await almanac(memberToken).expect(200);
+    expect(
+      live.body.entries.find((row: { id: string }) => row.id === memory.id)?.body,
+    ).toBe('Сорок первый день: после сборки.');
+
+    // Пересборка забирает правку в снимок.
+    const rebuilt = await buildAlmanac(organizerToken).expect(200);
+    expect(
+      rebuilt.body.snapshot.items.find(
+        (item: { sourceId: string }) => item.sourceId === memory.id,
+      )?.body,
+    ).toBe('Сорок первый день: после сборки.');
+  });
+
+  it('пересборка без правок идемпотентна', async () => {
+    const first = await buildAlmanac(organizerToken).expect(200);
+    const second = await buildAlmanac(organizerToken).expect(200);
+
+    expect(second.body.snapshot.items).toEqual(first.body.snapshot.items);
+    expect(second.body.snapshot.builtAt >= first.body.snapshot.builtAt).toBe(
+      true,
+    );
+  });
+
+  it('впечатления: одно на человека, в конец снимка и только после пересборки', async () => {
+    const saved = await saveImpression(
+      memberToken,
+      'Спасибо всем за поход!',
+    ).expect(200);
+
+    expect(saved.body.canWrite).toBe(true);
+    expect(saved.body.mine.body).toBe('Спасибо всем за поход!');
+    // Снимок уже собран, но впечатления в нём ещё нет.
+    expect(saved.body.mine.inSnapshot).toBe(false);
+    expect(saved.body.snapshotBuiltAt).not.toBeNull();
+
+    // Гость не пишет впечатлений и своих не имеет.
+    const guest = await impressions(strangerToken).expect(200);
+    expect(guest.body.canWrite).toBe(false);
+    expect(guest.body.mine).toBeNull();
+
+    const beforeBuild = await almanac(strangerToken).expect(200);
+    expect(
+      beforeBuild.body.snapshot.items.some(
+        (item: { kind: string; body: string }) =>
+          item.kind === 'impression' && item.body === 'Спасибо всем за поход!',
+      ),
+    ).toBe(false);
+
+    const built = await buildAlmanac(organizerToken).expect(200);
+    const items = built.body.snapshot.items as Array<{
+      kind: string;
+      body: string;
+    }>;
+
+    // Впечатление — в конце: после всех дневников и воспоминаний.
+    expect(items.at(-1)).toMatchObject({
+      kind: 'impression',
+      body: 'Спасибо всем за поход!',
+    });
+    const lastAuthored = items.reduce(
+      (last, item, index) => (item.kind === 'impression' ? last : index),
+      -1,
+    );
+    expect(
+      items.findIndex((item) => item.kind === 'impression'),
+    ).toBeGreaterThan(lastAuthored);
+
+    // После пересборки впечатление честно «в альманахе».
+    expect((await impressions(memberToken).expect(200)).body.mine.inSnapshot).toBe(
+      true,
+    );
+
+    // Правка впечатления снимок не меняет — снова до пересборки.
+    await saveImpression(memberToken, 'Спасибо всем! Уже дома.').expect(200);
+    const guestAfter = await almanac(strangerToken).expect(200);
+    expect(guestAfter.body.snapshot.items.at(-1).body).toBe(
+      'Спасибо всем за поход!',
+    );
+  });
+
+  it('впечатление пишет только участник: гость и отказник — 403', async () => {
+    await saveImpression(strangerToken, 'Мимо.').expect(403);
+    await saveImpression(declinedToken, 'Мимо.').expect(403);
+
+    // Автор похода пишет итоги, даже если строки в составе нет.
+    const saved = await saveImpression(organizerToken, 'Итоги похода.').expect(
+      200,
+    );
+    expect(saved.body.canManage).toBe(true);
+    expect(saved.body.mine.body).toBe('Итоги похода.');
+
+    // Пустое впечатление — 400 словами, как у воспоминания.
+    const empty = await saveImpression(memberToken, '   ').expect(400);
+    expect(empty.body.message).toContain('пустым');
   });
 });

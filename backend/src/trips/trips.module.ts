@@ -19,8 +19,10 @@ import { Role } from './entities/role.entity';
 import { RoleTabPermission } from './entities/role-tab-permission.entity';
 import { TripDateVariant } from './entities/trip-date-variant.entity';
 import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
+import { TripAlmanacSnapshot } from './entities/trip-almanac-snapshot.entity';
 import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
 import { TripCoverProposal } from './entities/trip-cover-proposal.entity';
+import { TripImpression } from './entities/trip-impression.entity';
 import { TripTrack } from './entities/trip-track.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
 import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
@@ -122,6 +124,8 @@ import { ObjectsService } from './objects.service';
       TripDiaryPhoto,
       TripAlmanacEntry,
       TripAlmanacPhoto,
+      TripAlmanacSnapshot,
+      TripImpression,
       TripCoverProposal,
       TripTrack,
       TripMeal,

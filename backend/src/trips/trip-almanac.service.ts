@@ -13,12 +13,20 @@ import {
   type CreateAlmanacEntryDto,
   type UpdateAlmanacEntryDto,
 } from './dto/trip-almanac.dto';
+import {
+  ImpressionDto,
+  TripImpressionsDto,
+  type SaveImpressionDto,
+} from './dto/trip-impressions.dto';
 import { AlmanacPhotoDto } from './dto/almanac-photo.dto';
 import type { AlmanacPlacement } from './entities/trip-almanac-entry.entity';
+import { TripAlmanacSnapshot } from './entities/trip-almanac-snapshot.entity';
+import { TripImpression } from './entities/trip-impression.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
 import { NotificationsService } from './notifications.service';
 import { notifyAlmanacUpdated } from './trip-almanac-notify';
+import { composeAlmanacSnapshot } from './trip-almanac-snapshot';
 import { TripCoverService } from './trip-cover.service';
 import { TripEventsService } from './trip-events.service';
 import { TripPhotosService } from './trip-photos.service';
@@ -49,10 +57,13 @@ import { TripsService } from './trips.service';
  *   «удалить» значит снять пометку «в альманах»: личный текст автора
  *   не стирается, а слот воспоминания освобождается.
  *
- * **Сборка идёт на чтении.** Дневниковые строки берутся из
- * `trip_diary_entries` по пометке автора, воспоминания — из
- * `trip_almanac_entries`. Снимка нет: снятая пометка должна убирать строку
- * сразу, иначе альманах врал бы о согласии.
+ * **Альманах — снимок (12.12.2026, `almanac.md` §7).** Заказчик уточнил
+ * модель 07.12.2026: собранный автором похода текст — это копия на момент
+ * сборки, а не живая выборка. Участник правит свою запись или воспоминание
+ * когда угодно, но в снимок правка попадает только после пересборки.
+ * Гость видит **только снимок**: живые строки и неодобренное ему не
+ * отдаются. Поэтому `entries` — рабочий список участников и автора,
+ * `snapshot` — то, что читают все.
  *
  * **Фото записей в альманах не идут** (уточнение заказчика 06.12.2026).
  * В Альманахе остаётся одно итоговое фото — обложка `trips.photo_url`;
@@ -107,22 +118,207 @@ export class TripAlmanacService {
     const canWrite = participant !== null && participant.status !== 'declined';
     const canManage = trip.organizerUserId === userId;
 
-    const entries = await this.loadEntries(manager, trip.id, userId, canManage);
+    /**
+     * Кто видит черновики (12.12.2026). Участник и автор работают с живым
+     * списком: правят воспоминания и помечают дневники. Гость и человек,
+     * вышедший из похода, получают только снимок — «черновики
+     * и неодобренное гостям не показываем» (решение 07.12.2026).
+     */
+    const seesDrafts = canWrite || canManage;
 
     /**
      * Фото и обложки (12.12.2026): счётчик человека на поход, список
      * предложений и итоговая обложка. Гостю предложения не отдаются —
      * он видит только `photoUrl` (решение владельца).
      */
-    const [photoCount, cover] = await Promise.all([
+    const [snapshot, entries, photoCount, cover] = await Promise.all([
+      manager.findOne(TripAlmanacSnapshot, {
+        where: { tripId: trip.id },
+      }),
+      seesDrafts
+        ? this.loadEntries(manager, trip.id, userId, canManage)
+        : Promise.resolve([] as AlmanacEntryDto[]),
       this.photos.countPersonPhotos(trip.id, userId),
       this.cover.getCover(userId, tripId),
     ]);
 
-    return TripAlmanacDto.from(trip, entries, { canWrite, canManage }, {
-      photoCount,
-      cover,
+    return TripAlmanacDto.from(
+      trip,
+      entries,
+      { canWrite, canManage },
+      { photoCount, cover },
+      snapshot,
+    );
+  }
+
+  /**
+   * Собрать или пересобрать снимок альманаха (12.12.2026).
+   *
+   * Решение заказчика 07.12.2026: собирает **только автор похода**, кнопкой.
+   * Источник — записи дневников с пометкой «в альманах», воспоминания
+   * и впечатления. Строки копируются в `items` со значениями на момент
+   * сборки: правка участника снимок не меняет.
+   *
+   * Повторная сборка без правок даёт **тот же список** (порядок — по дате,
+   * затем по id): меняется только `built_at`. Поэтому уведомление уходит
+   * лишь тогда, когда содержимое снимка действительно изменилось —
+   * иначе «пересобрать» дважды подряд слало бы карточку о том же самом.
+   *
+   * Впечатления, вошедшие в снимок, получают `in_snapshot = true`: с этого
+   * момента они в альманахе, а не «ждут пересборки».
+   */
+  async buildAlmanac(
+    userId: string,
+    tripId: number,
+  ): Promise<TripAlmanacDto> {
+    const manager = this.dataSource.manager;
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    if (String(trip.organizerUserId) !== String(userId)) {
+      throw new ForbiddenException(
+        'Собирать альманах может только автор похода',
+      );
+    }
+
+    if (trip.completedAt === null && trip.cancelledAt === null) {
+      throw new ConflictException(
+        'Альманах собирается после завершения или отмены похода',
+      );
+    }
+
+    const items = await composeAlmanacSnapshot(manager, trip.id);
+    const previous = await manager.findOne(TripAlmanacSnapshot, {
+      where: { tripId: trip.id },
     });
+
+    const changed =
+      previous === null ||
+      JSON.stringify(previous.items ?? []) !== JSON.stringify(items);
+
+    await this.dataSource.transaction(async (transaction) => {
+      await transaction.query(
+        `INSERT INTO trip_almanac_snapshots (trip_id, built_at, built_by, items)
+         VALUES ($1, now(), $2, $3::jsonb)
+         ON CONFLICT (trip_id) DO UPDATE
+            SET built_at = now(),
+                built_by = EXCLUDED.built_by,
+                items = EXCLUDED.items`,
+        [trip.id, userId, JSON.stringify(items)],
+      );
+
+      // Впечатления вошли в снимок — признак нужен секции «Впечатления»:
+      // «в альманахе» против «появится после пересборки».
+      await transaction.query(
+        `UPDATE trip_impressions
+            SET in_snapshot = true
+          WHERE trip_id = $1 AND NOT in_snapshot`,
+        [trip.id],
+      );
+    });
+
+    if (changed) {
+      await this.notifyAlmanac(trip, userId);
+    }
+
+    this.events.emitAlmanac(String(trip.id), userId);
+
+    return this.getAlmanac(userId, tripId);
+  }
+
+  /**
+   * Секция «Впечатления» (12.12.2026).
+   *
+   * Одно сообщение на участника: своё человек видит и правит, чужое —
+   * только в собранном снимке. Гостю секция не нужна, но ручка не врёт:
+   * `canWrite` у него `false`, `mine` — `null`.
+   */
+  async getImpressions(
+    userId: string,
+    tripId: number,
+  ): Promise<TripImpressionsDto> {
+    const manager = this.dataSource.manager;
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    if (trip.completedAt === null && trip.cancelledAt === null) {
+      throw new ConflictException(
+        'Альманах собирается после завершения или отмены похода',
+      );
+    }
+
+    const participant = await manager.findOne(TripParticipant, {
+      where: { tripId: trip.id, userId },
+    });
+
+    /**
+     * Автор похода пишет всегда, даже без строки в составе: у отменённого
+     * похода состава может не быть вовсе (26.11.2026, §4.6), а альманах
+     * подготовки ему открыт — как и воспоминания.
+     */
+    const canWrite =
+      String(trip.organizerUserId) === String(userId) ||
+      (participant !== null && participant.status !== 'declined');
+
+    const [mine, snapshot] = await Promise.all([
+      manager.findOne(TripImpression, {
+        where: { tripId: trip.id, userId },
+      }),
+      manager.findOne(TripAlmanacSnapshot, {
+        where: { tripId: trip.id },
+      }),
+    ]);
+
+    return {
+      tripId: trip.id,
+      canWrite,
+      canManage: String(trip.organizerUserId) === String(userId),
+      snapshotBuiltAt: snapshot ? snapshot.builtAt.toISOString() : null,
+      mine: mine ? ImpressionDto.from(mine) : null,
+    };
+  }
+
+  /**
+   * Сохранить своё впечатление — upsert по `(trip_id, user_id)`.
+   *
+   * Отдельной ручки создания нет: «одно сообщение на участника» значит,
+   * что второе «Отправить» дописывает то же впечатление, а не заводит
+   * ленту. Признак «в снимке» при правке не снимается: текст в снимке
+   * остаётся прежним, и это честно — пока автор не пересоберёт.
+   */
+  async saveImpression(
+    userId: string,
+    tripId: number,
+    dto: SaveImpressionDto,
+  ): Promise<TripImpressionsDto> {
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    if (trip.completedAt === null && trip.cancelledAt === null) {
+      throw new ConflictException(
+        'Альманах собирается после завершения или отмены похода',
+      );
+    }
+
+    if (String(trip.organizerUserId) !== String(userId)) {
+      await this.assertParticipant(trip.id, userId);
+    }
+
+    const body = dto.body.trim();
+    if (body.length === 0) {
+      throw new BadRequestException('Впечатление не может быть пустым');
+    }
+
+    await this.dataSource.query(
+      `INSERT INTO trip_impressions (trip_id, user_id, body, created_at, updated_at)
+       VALUES ($1, $2, $3, now(), now())
+       ON CONFLICT (trip_id, user_id) DO UPDATE
+          SET body = EXCLUDED.body,
+              updated_at = now()`,
+      [trip.id, userId, body],
+    );
+
+    await this.notifyAlmanac(trip, userId);
+    this.events.emitAlmanac(String(trip.id), userId);
+
+    return this.getImpressions(userId, tripId);
   }
 
   /**

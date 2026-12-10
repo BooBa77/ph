@@ -79,10 +79,10 @@ export async function notifyAlmanacUpdated(
 /**
  * Сколько содержимого уже лежит в альманахе похода.
  *
- * Считаются обе половины: помеченные дневниковые записи и воспоминания.
- * Вызывается **после** вставки, поэтому «1» и значит «это содержимое
- * первое». Удалённая дневниковая строка не в счёт — она не показывается
- * в альманахе (`deleted_at IS NULL`).
+ * Считаются все три источника: помеченные дневниковые записи, воспоминания
+ * и «впечатления» (12.12.2026). Вызывается **после** вставки, поэтому «1»
+ * и значит «это содержимое первое». Удалённая дневниковая строка не в счёт —
+ * она не показывается в альманахе (`deleted_at IS NULL`).
  */
 async function almanacContentCount(
   manager: EntityManager,
@@ -92,7 +92,8 @@ async function almanacContentCount(
     `SELECT (
        (SELECT count(*) FROM "trip_almanac_entries" WHERE "trip_id" = $1) +
        (SELECT count(*) FROM "trip_diary_entries"
-         WHERE "trip_id" = $1 AND "shared_with_trip" AND "deleted_at" IS NULL)
+         WHERE "trip_id" = $1 AND "shared_with_trip" AND "deleted_at" IS NULL) +
+       (SELECT count(*) FROM "trip_impressions" WHERE "trip_id" = $1)
      )::int AS "count"`,
     [tripId],
   )) as Array<{ count: number }>;

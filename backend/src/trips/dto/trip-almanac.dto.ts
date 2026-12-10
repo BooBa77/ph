@@ -12,7 +12,9 @@ import {
 import { MAX_DIARY_BODY_LENGTH } from '../trip-diary.types';
 import { MAX_TRIP_PHOTOS } from '../trip-photos.types';
 import type { AlmanacPlacement } from '../entities/trip-almanac-entry.entity';
+import type { TripAlmanacSnapshot } from '../entities/trip-almanac-snapshot.entity';
 import type { Trip } from '../entities/trip.entity';
+import type { AlmanacSnapshotItem } from '../trip-almanac-snapshot';
 import { AlmanacPhotoDto } from './almanac-photo.dto';
 import { CoverProposalDto } from './trip-cover.dto';
 import type { TripCoverDto } from './trip-cover.dto';
@@ -112,6 +114,70 @@ export class AlmanacEntryDto {
   canDelete: boolean;
 }
 
+/**
+ * Одна строка собранного снимка (12.12.2026).
+ *
+ * Это **копия** источника на момент сборки: правка участника снимок
+ * не меняет, пока автор похода не пересоберёт альманах. У строки есть
+ * дата и время, автор и текст; у воспоминания — ещё и фото-ссылки.
+ */
+export class AlmanacSnapshotItemDto {
+  @ApiProperty({ description: 'Ключ строки в снимке: kind:sourceId' })
+  id: string;
+
+  @ApiProperty({
+    description: 'Откуда строка: дневник, воспоминание или впечатление',
+    enum: ['diary', 'memory', 'impression'],
+  })
+  kind: 'diary' | 'memory' | 'impression';
+
+  @ApiProperty({ description: 'Id источника на момент сборки' })
+  sourceId: string;
+
+  @ApiProperty({ description: 'Текст строки в markdown, скопированный при сборке' })
+  body: string;
+
+  @ApiProperty({ description: 'Когда строка написана (ISO)' })
+  occurredAt: string;
+
+  @ApiProperty({ description: 'Автор строки на момент сборки', type: () => AlmanacAuthorDto })
+  author: AlmanacAuthorDto;
+
+  @ApiProperty({ description: 'Фото воспоминания; пустой список у остальных', type: () => [String] })
+  photos: string[];
+
+  static from(item: AlmanacSnapshotItem): AlmanacSnapshotItemDto {
+    return {
+      id: item.id,
+      kind: item.kind,
+      sourceId: item.sourceId,
+      body: item.body,
+      occurredAt: item.occurredAt,
+      author: item.author,
+      photos: item.photos,
+    };
+  }
+}
+
+/** Собранный снимок: когда и из чего собран. */
+export class AlmanacSnapshotDto {
+  @ApiProperty({ description: 'Когда автор похода собрал снимок (ISO)' })
+  builtAt: string;
+
+  @ApiProperty({
+    description: 'Строки снимка по порядку: дневники и воспоминания по датам, впечатления в конце',
+    type: () => [AlmanacSnapshotItemDto],
+  })
+  items: AlmanacSnapshotItemDto[];
+
+  static from(row: TripAlmanacSnapshot): AlmanacSnapshotDto {
+    return {
+      builtAt: row.builtAt.toISOString(),
+      items: (row.items ?? []).map((item) => AlmanacSnapshotItemDto.from(item)),
+    };
+  }
+}
+
 /** Альманах целиком: строки вперемешку, порядок расставляет экран. */
 export class TripAlmanacDto {
   @ApiProperty({ description: 'Id похода', example: '679' })
@@ -151,6 +217,24 @@ export class TripAlmanacDto {
   entries: AlmanacEntryDto[];
 
   /**
+   * Собранный снимок (12.12.2026, `almanac.md` §7).
+   *
+   * `null` — автор ещё не собирал. Гость видит **только** снимок: живые
+   * строки и неодобренное ему не отдаются (решение 07.12.2026).
+   */
+  @ApiProperty({
+    description: 'Собранный снимок альманаха или null',
+    type: () => AlmanacSnapshotDto,
+    nullable: true,
+  })
+  snapshot: AlmanacSnapshotDto | null;
+
+  @ApiProperty({
+    description: 'Смотрящий — автор похода и может собрать снимок',
+  })
+  canBuild: boolean;
+
+  /**
    * Счётчик изображений смотрящего в этом походе (12.12.2026).
    *
    * UI не предлагает одиннадцатое: кнопка гаснет, а текст лимита виден.
@@ -176,6 +260,7 @@ export class TripAlmanacDto {
     entries: AlmanacEntryDto[],
     rights: { canWrite: boolean; canManage: boolean },
     photos: { photoCount: number; cover: TripCoverDto },
+    snapshot: TripAlmanacSnapshot | null = null,
   ): TripAlmanacDto {
     return {
       tripId: trip.id,
@@ -186,6 +271,8 @@ export class TripAlmanacDto {
       canManage: rights.canManage,
       photoUrl: photos.cover.photoUrl,
       entries,
+      snapshot: snapshot ? AlmanacSnapshotDto.from(snapshot) : null,
+      canBuild: rights.canManage,
       photoCount: photos.photoCount,
       photoLimit: MAX_TRIP_PHOTOS,
       canPropose: photos.cover.canPropose,
