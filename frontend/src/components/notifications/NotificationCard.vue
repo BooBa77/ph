@@ -14,12 +14,12 @@ import { conversationTime } from '@/utils/conversations'
 import {
   chatUnreadOf,
   isChatNotification,
+  notificationActionLabel,
   notificationPreview,
   openAlmanacSection,
   plainText,
   previewLine,
   shoppingRoute,
-  tripTabLabel,
   tripTabOf,
 } from '@/utils/notifications'
 
@@ -166,7 +166,7 @@ const genericTabLabel = computed(() => {
   // рядом с «ОК» читались как «зайти или проигнорировать».
   if (isTripInvite.value) return 'Посмотреть'
 
-  return genericTab.value === null ? '' : tripTabLabel(genericTab.value)
+  return notificationActionLabel(item.value.kind, genericTab.value)
 })
 
 /**

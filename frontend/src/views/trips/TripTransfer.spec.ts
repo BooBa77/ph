@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   sendTripMessage: vi.fn(),
   fetchVehicles: vi.fn(),
   createVehicle: vi.fn(),
+  subscribeTripEvents: vi.fn(),
+  dismissTripSection: vi.fn(),
 }))
 
 vi.mock('@/api/trips', () => ({
@@ -51,6 +53,24 @@ vi.mock('@/api/trips', () => ({
 vi.mock('@/api/vehicles', () => ({
   fetchVehicles: mocks.fetchVehicles,
   createVehicle: mocks.createVehicle,
+}))
+
+/**
+ * Живые события и карточки раздела (10.12.2026).
+ *
+ * Подменяем только нужное: `subscribeConversationEvents` остаётся настоящим —
+ * его зовёт чат вкладки, и до этого шага он прекрасно работал в jsdom.
+ * `subscribeTripEvents` открыл бы `fetch`-поток, а `dismissTripSection` —
+ * сетевой запрос; тесты проверяют реакцию экрана, а не транспорт.
+ */
+vi.mock('@/api/events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/events')>()),
+  subscribeTripEvents: mocks.subscribeTripEvents,
+}))
+
+vi.mock('@/api/notifications', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/notifications')>()),
+  dismissTripSection: mocks.dismissTripSection,
 }))
 
 const ME = 'demo-me'
@@ -300,9 +320,48 @@ describe('TripTransfer', () => {
     setActivePinia(createPinia())
     useAuthStore().setAuth(makeUser(), 'token')
     vi.clearAllMocks()
+    // Поток открывается на монтировании: без заглушки он пошёл бы в сеть.
+    mocks.subscribeTripEvents.mockReturnValue(() => undefined)
+    mocks.dismissTripSection.mockResolvedValue({ removed: 0 })
     // Тревога «даты сдвинулись» живёт в localStorage: без сброса она
     // переехала бы из теста в тест.
     clearTransferDatesAlert('1')
+  })
+
+  it('чужая правка «Трансфера» перечитывает план без перезагрузки (10.12.2026)', async () => {
+    const handlers: Array<(event: { scope: string; actorId: string }) => void> = []
+
+    mocks.subscribeTripEvents.mockImplementation(
+      (_tripId: string, onEvent: (event: { scope: string; actorId: string }) => void) => {
+        handlers.push(onEvent)
+        return () => undefined
+      },
+    )
+
+    await mountTransfer()
+
+    // Подписка та же, что у шапки (`/events`): своего канала у вкладки нет.
+    expect(mocks.subscribeTripEvents).toHaveBeenCalledWith(
+      '1',
+      expect.any(Function),
+      'trip',
+    )
+    // Вход в раздел снимает его карточки (10.12.2026).
+    expect(mocks.dismissTripSection).toHaveBeenCalledWith('1', 'transfer')
+
+    const emit = handlers[0] as (event: { scope: string; actorId: string }) => void
+
+    mocks.fetchTripTransfer.mockClear()
+
+    // Чужой scope и своё действие план не перечитывают.
+    emit({ scope: 'gear', actorId: 'demo-anna' })
+    emit({ scope: 'transfer', actorId: ME })
+    await flushPromises()
+    expect(mocks.fetchTripTransfer).not.toHaveBeenCalled()
+
+    emit({ scope: 'transfer', actorId: 'demo-anna' })
+    await flushPromises()
+    expect(mocks.fetchTripTransfer).toHaveBeenCalledWith('1')
   })
 
   it('рисует две области и карточки в них', async () => {

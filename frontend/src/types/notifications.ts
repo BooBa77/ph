@@ -40,6 +40,8 @@ export type NotificationKind =
   | 'invite_declined'
   | 'transfer_seat'
   | 'transfer_lost'
+  // «Трансфер: произошли изменения» — общая карточка раздела (10.12.2026).
+  | 'transfer_changed'
   | 'tent_lost'
   | 'meals_layout'
   | 'meals_purchase'

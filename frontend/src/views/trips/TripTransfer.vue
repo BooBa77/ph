@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/errors'
+import { subscribeTripEvents } from '@/api/events'
+import { dismissTripSection } from '@/api/notifications'
 import {
   acceptTransferPassenger,
   addTransferPassenger,
@@ -197,6 +199,12 @@ async function load() {
   } catch {
     vehicles.value = []
   }
+
+  /**
+   * Вошли в раздел — карточки раздела больше не висят (10.12.2026).
+   * Не ждём и не валим загрузку: уведомления — удобство, а не данные.
+   */
+  void clearSectionNotifications()
 }
 
 watch(() => props.trip.id, load, { immediate: true })
@@ -236,6 +244,73 @@ watch(tripDatesKey, () => {
 
   if (legDraft.value !== null || isSaving.value) return
   void load()
+})
+
+// ───────────────────────── живые изменения вкладки (10.12.2026) ─────────────────────────
+
+/**
+ * «Трансфер» слышит чужие правки без перезагрузки.
+ *
+ * Замечание владельца после живой проверки «Порожистого» (5298): изменение,
+ * сделанное в одном окне, не появлялось в другом. У вкладки не было ни
+ * подписки, ни `scope` на бэкенде, ни эмиттеров в сервисе — теперь есть
+ * всё три: `scope = 'transfer'` в кадре, подписка здесь и `emitTransfer`
+ * после каждой мутации раздела.
+ *
+ * **Своё действие не перечитываем**: ответ на `PATCH`/`POST` уже принёс
+ * вкладку целиком, и второй запрос мог бы перетереть более новое локальное
+ * состояние. **Пока открыт черновик рейса или идёт сохранение**, план
+ * не подменяем — как и у дат: перезагрузка под модалкой стёрла бы
+ * недописанное.
+ *
+ * **Заодно снимаем карточки раздела.** Владелец: уведомление не должно
+ * отображаться тому, кто уже в «Трансфере», — а карточка «Трансфер:
+ * произошли изменения» зовёт именно сюда. Пока раздел открыт, человек видит
+ * изменения своими глазами, поэтому каждая перезагрузка гасит карточки
+ * этого раздела (§`dismissTripSection`).
+ */
+let stopTransferEvents: (() => void) | null = null
+
+async function clearSectionNotifications(): Promise<void> {
+  if (props.trip.id === '') return
+
+  try {
+    await dismissTripSection(props.trip.id, 'transfer')
+  } catch {
+    // Карточки — удобство, а не данные: раздел без них работает.
+  }
+}
+
+function onTransferEvent(event: { scope: string; actorId: string }): void {
+  if (event.scope !== 'transfer') return
+  if (event.actorId === meId.value) return
+  if (legDraft.value !== null || isSaving.value) return
+
+  // `load()` сам снимает карточки раздела: чужая правка и есть повод
+  // убедиться, что уведомление больше не висит у того, кто в разделе.
+  void load()
+}
+
+watch(
+  () => props.trip.id,
+  () => {
+    stopTransferEvents?.()
+    stopTransferEvents = null
+
+    if (props.trip.id === '') return
+
+    stopTransferEvents = subscribeTripEvents(
+      props.trip.id,
+      onTransferEvent,
+      'trip',
+    )
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  stopTransferEvents?.()
+  stopTransferEvents = null
 })
 
 // ───────────────── даты похода и тревога «рейсы проверить» ─────────────────

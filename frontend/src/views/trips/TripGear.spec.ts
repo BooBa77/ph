@@ -832,6 +832,36 @@ describe('вкладка «Снаряжение» похода', () => {
     expect(wrapper.find('[data-test="gear-distribute"]').exists()).toBe(false)
   })
 
+  /**
+   * 10.12.2026, замечание владельца по «Порожистому» (5298): в походе обе
+   * вещи стояли «предложена», автораскладка разложила только пакет еды,
+   * а палатка и топор «остались на земле» — и на экране это не объяснялось.
+   * Сервер прав (в рюкзаки едут только утверждённые вещи), но молчать
+   * об этом нельзя.
+   */
+  it('неутверждённые вещи объяснены в «Распределении», а не выпадают молча', async () => {
+    const wrapper = await mounted(false)
+
+    const pending = wrapper.get('[data-test="gear-distribution-pending"]')
+    expect(pending.text()).toContain('Не участвуют в распределении')
+    expect(pending.text()).toContain('Котёл')
+    expect(pending.text()).toContain('1,2 кг')
+    // Кнопка утверждения — только у права вкладки: «берём / не берём»
+    // это решение по составу.
+    expect(pending.find('[data-test="gear-distribution-approve"]').exists()).toBe(false)
+  })
+
+  it('право вкладки утверждает вещи и сразу раскладывает груз', async () => {
+    mocks.autoDistributeTripGear.mockResolvedValue(tripLoad())
+
+    const wrapper = await mounted(true)
+    await wrapper.get('[data-test="gear-distribution-approve"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateTripGear).toHaveBeenCalledWith('1', 'g3', { status: 'approved' })
+    expect(mocks.autoDistributeTripGear).toHaveBeenCalledWith('1')
+  })
+
   it('в «Распределении» пилюля открывает карточку, а несущий — поле в ней', async () => {
     const wrapper = await mounted()
 

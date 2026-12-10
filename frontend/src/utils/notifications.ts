@@ -138,6 +138,12 @@ const TRIP_TAB_BY_KIND: Partial<Record<NotificationKind, string>> = {
   role_removed: 'members',
   transfer_seat: 'transfer',
   transfer_lost: 'transfer',
+  /**
+   * «Трансфер: произошли изменения» — общая карточка раздела (10.12.2026).
+   * Ведёт туда же, куда «билет» и «проблемы с транспортом»: в раздел, где
+   * видно, что именно изменилось.
+   */
+  transfer_changed: 'transfer',
   meals_layout: 'meals',
   meals_purchase: 'meals',
   trip_expense: 'finance',
@@ -169,6 +175,29 @@ export const TRIP_TAB_LABELS: Record<string, string> = {
 /** Подпись кнопки по коду вкладки; неизвестная вкладка — «Перейти». */
 export function tripTabLabel(tab: string): string {
   return TRIP_TAB_LABELS[tab] ?? 'Перейти'
+}
+
+/**
+ * Подписи кнопок, где заказчик назвал действие, а не вкладку (10.12.2026).
+ *
+ * «Трансфер: произошли изменения» — карточка о правке раздела, а не о месте
+ * в машине: владелец попросил в ней кнопку «Перейти в раздел». Остальные
+ * виды по-прежнему называют вкладку (`tripTabLabel`): «Трансфер» рядом
+ * с «проблемы с транспортом» читается как раздел, куда идти.
+ */
+const NOTIFICATION_ACTION_LABELS: Partial<Record<NotificationKind, string>> = {
+  transfer_changed: 'Перейти в раздел',
+}
+
+/** Подпись кнопки перехода у вида уведомления. */
+export function notificationActionLabel(
+  kind: NotificationKind,
+  tab: string | null,
+): string {
+  const named = NOTIFICATION_ACTION_LABELS[kind]
+  if (named !== undefined) return named
+
+  return tab === null ? '' : tripTabLabel(tab)
 }
 
 /**

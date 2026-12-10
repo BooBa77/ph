@@ -7,6 +7,7 @@ import {
   PERSONAL_SECTION_TITLE,
   canReadAllSection,
   chatTabOf,
+  notificationActionLabel,
   notificationPreview,
   openAlmanacSection,
   previewLine,
@@ -147,6 +148,8 @@ describe('переходы по вкладкам', () => {
   it('вид уведомления ведёт на свою вкладку похода', () => {
     expect(tripTabOf('transfer_seat')).toBe('transfer')
     expect(tripTabOf('transfer_lost')).toBe('transfer')
+    // «Трансфер: произошли изменения» — та же вкладка (10.12.2026).
+    expect(tripTabOf('transfer_changed')).toBe('transfer')
     expect(tripTabOf('tent_lost')).toBe('route')
     expect(tripTabOf('meals_layout')).toBe('meals')
     expect(tripTabOf('participant_joined')).toBe('members')
@@ -178,6 +181,19 @@ describe('переходы по вкладкам', () => {
     expect(tripTabLabel('finance')).toBe('Бухгалтерия')
     expect(tripTabLabel('guest')).toBe('Перейти')
     expect(tripTabLabel('unknown')).toBe('Перейти')
+  })
+
+  /**
+   * 10.12.2026: владелец попросил у «Трансфер: произошли изменения» кнопку
+   * «Перейти в раздел». Остальные виды по-прежнему называют вкладку.
+   */
+  it('у общей карточки «Трансфера» кнопка названа действием', () => {
+    expect(notificationActionLabel('transfer_changed', 'transfer')).toBe(
+      'Перейти в раздел',
+    )
+    expect(notificationActionLabel('transfer_lost', 'transfer')).toBe('Трансфер')
+    expect(notificationActionLabel('meals_layout', 'meals')).toBe('Питание')
+    expect(notificationActionLabel('trip_chat', null)).toBe('')
   })
 
   it('чат похода ведёт на вкладку по виду диалога', () => {

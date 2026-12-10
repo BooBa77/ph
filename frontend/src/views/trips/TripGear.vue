@@ -1384,6 +1384,47 @@ async function distributeLoad(): Promise<void> {
 }
 
 /**
+ * «Утвердить и распределить» — вещи, которые ещё ждут решения (10.12.2026).
+ *
+ * Замечание владельца после живой проверки «Порожистого» (5298): в походе
+ * обе вещи стояли «предложена», автораспределение разложило только пакет
+ * еды, а палатка и топор «остались на земле» — и на экране это никак
+ * не объяснялось. Сервер прав: в рюкзаки идут только утверждённые вещи
+ * (`gear-distribution.md` §3), но человек должен видеть, **почему** вещи
+ * не поехали, и иметь один клик, чтобы это исправить.
+ *
+ * Кнопка только у права вкладки: «берём / не берём» — решение по составу.
+ * После утверждения сразу раскладываем: это и есть ожидаемое действие
+ * владельца — «утвердил и посмотрел, кто что несёт».
+ */
+const isApprovingPending = ref(false)
+
+async function approvePendingAndDistribute(): Promise<void> {
+  if (isApprovingPending.value || isDistributing.value) return
+
+  isApprovingPending.value = true
+  actionError.value = null
+
+  try {
+    for (const item of proposed.value) {
+      const updated = await updateTripGear(props.trip.id, item.id, {
+        status: 'approved',
+      })
+      items.value = items.value.map((row) => (row.id === updated.id ? updated : row))
+    }
+
+    await distributeLoad()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось утвердить вещи'
+  } finally {
+    isApprovingPending.value = false
+  }
+}
+
+/**
  * Перетаскивание пилюли между рюкзаками.
  *
  * Мышь тянет пилюлю, плитка принимает её на `drop`; на телефоне несущего
@@ -2167,6 +2208,55 @@ const excludedIds = computed(() => {
                 тяжёлое — сначала мужчинам, пакеты еды — тем, кто ест со всеми,
                 аптечка — медику.
               </span>
+            </div>
+
+            <!--
+              Неутверждённые вещи (10.12.2026). Раньше они молча выпадали
+              из «Распределения»: в «Не распределено» попадают только
+              утверждённые без несущего, и владелец «Порожистого» видел, что
+              палатка и топор просто исчезли из раскладки. Это не ошибка
+              расчёта — так задумано (§3 `gear-distribution.md`), но экран
+              обязан сказать это словами и дать один клик на исправление.
+            -->
+            <div
+              v-if="proposed.length > 0"
+              class="rounded-xl border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
+              data-test="gear-distribution-pending"
+            >
+              <p class="font-medium">
+                Не участвуют в распределении: вещи ещё не утверждены.
+              </p>
+
+              <ul class="mt-1 flex flex-wrap gap-1.5">
+                <li
+                  v-for="item in proposed"
+                  :key="item.id"
+                  class="rounded-lg border border-amber-300 bg-white px-2 py-0.5"
+                  :data-test="`gear-distribution-pending-${item.id}`"
+                >
+                  <span class="font-medium">{{ item.title }}</span>
+                  <span v-if="item.weightGrams !== null" class="text-muted">
+                    · {{ formatWeight(item.weightGrams) }}
+                  </span>
+                  <span class="text-muted">· {{ personName(item.ownerUserId) }}</span>
+                </li>
+              </ul>
+
+              <p class="mt-1">
+                В рюкзаки едут только утверждённые вещи. Скажи «Берём» в карточке
+                вещи или утверди все сразу.
+              </p>
+
+              <button
+                v-if="canEdit"
+                type="button"
+                class="mt-1 cursor-pointer rounded-lg border border-amber-500 bg-amber-500 px-2 py-1 font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                :disabled="isApprovingPending || isDistributing"
+                data-test="gear-distribution-approve"
+                @click="approvePendingAndDistribute"
+              >
+                {{ isApprovingPending ? 'Утверждаем…' : 'Утвердить и распределить' }}
+              </button>
             </div>
 
             <p

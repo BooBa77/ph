@@ -46,3 +46,25 @@ export function readAllNotifications(tripId: string): Promise<ReadAllResult> {
     body: JSON.stringify({ tripId }),
   })
 }
+
+/**
+ * POST /api/notifications/dismiss-section — «я в разделе, карточки раздела
+ * снимите» (10.12.2026).
+ *
+ * Заказчик: уведомление не должно висеть у того, кто уже в «Трансфере»,
+ * и при переходе в раздел карточки по нему снимаются сами. Какие виды
+ * относятся к разделу, знает **сервер**: клиент присылает код вкладки
+ * и не держит вторую копию списка.
+ *
+ * `removed` — сколько карточек реально ушло: по нему экран решает,
+ * перечитывать ли панель. Ноль — не повод для запроса и лишнего кадра.
+ */
+export function dismissTripSection(
+  tripId: string,
+  tab: string,
+): Promise<{ removed: number }> {
+  return apiFetch<{ removed: number }>('/notifications/dismiss-section', {
+    method: 'POST',
+    body: JSON.stringify({ tripId, tab }),
+  })
+}
