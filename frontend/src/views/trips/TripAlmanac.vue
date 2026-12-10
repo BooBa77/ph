@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
@@ -8,15 +8,18 @@ import {
   getTripAlmanac,
   updateAlmanacEntry,
 } from '@/api/diary'
-import { deleteTripPhoto, uploadTripPhoto } from '@/api/trips'
+import { deleteTripPhoto, listParticipants, uploadTripPhoto } from '@/api/trips'
+import { dismissTripSection } from '@/api/notifications'
 import { ApiError } from '@/api/errors'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
+import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
 import type {
   AlmanacEntry,
   AlmanacEntryPlace,
   TripAlmanac,
 } from '@/types/diary'
+import type { TripParticipant } from '@/types/trips'
 import { markdownToHtml, userToken } from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
 import { tripDayCount, tripDayDate, tripDayNumber } from '@/utils/tripDay'
@@ -57,11 +60,31 @@ const props = defineProps<{
     endsAt: string | null
     cancelledAt: string | null
   }
+  /**
+   * Счётчик живых обновлений (11.12.2026).
+   *
+   * «Гостевая» получает кадры `scope = 'almanac'` и увеличивает его;
+   * секция по нему перечитывает `GET /almanac`. Так правка в одном окне
+   * появляется в другом без перезагрузки, а шапка похода остаётся
+   * при своём событии `trip`.
+   */
+  liveVersion?: number
 }>()
 
 const router = useRouter()
 
 const almanac = ref<TripAlmanac | null>(null)
+
+/**
+ * Состав похода для упоминаний (11.12.2026).
+ *
+ * Воспоминание пишет любой участник, кроме вышедшего, и писать можно
+ * любому из тех, кто едет: `going`, `maybe`, `helping` и даже
+ * приглашённому — упомянуть человека в тексте можно, а вот писать
+ * воспоминание приглашённому ещё нельзя (он гость). Поэтому список —
+ * весь состав без `declined`, включая людей без аккаунта: у них есть имя.
+ */
+const people = ref<TripParticipant[]>([])
 const isLoading = ref(false)
 const error = ref<string | null>(null)
 const actionError = ref<string | null>(null)
@@ -160,6 +183,9 @@ function openStateKey(tripId: string): string {
 
 const isOpen = ref(false)
 
+/** Компонент ещё на экране: `toggle` от удалённого `<details>` игнорируем. */
+let isMounted = false
+
 function readOpenState(tripId: string): Record<string, boolean> {
   try {
     const raw = window.localStorage.getItem(openStateKey(tripId))
@@ -201,9 +227,17 @@ function applyOpenState(tripId: string): void {
 }
 
 function onToggle(event: Event): void {
-  const open = (event.target as HTMLDetailsElement).open
+  // jsdom присылает `toggle` уже удалённому `<details>` при размонтировании:
+  // без проверки он записал бы чужое состояние в localStorage после очистки.
+  if (!isMounted) return
+
+  const section = event.target as HTMLDetailsElement
+  const open = section.open
   isOpen.value = open
   writeOpenState(props.trip.id, 'almanac', open)
+
+  // Раскрыл — значит смотрит: карточки об альманахе больше не нужны.
+  if (open) void dismissCards()
 }
 
 // ───────────────────────────── данные ─────────────────────────────
@@ -216,6 +250,9 @@ async function load(): Promise<void> {
 
   try {
     almanac.value = await getTripAlmanac(props.trip.id)
+    // Смотрящий раскрытый альманах не должен получать карточки о нём же —
+    // ни при входе, ни после живого обновления (11.12.2026).
+    await dismissCards()
   } catch (problem) {
     error.value =
       problem instanceof ApiError
@@ -226,13 +263,76 @@ async function load(): Promise<void> {
   }
 }
 
+/**
+ * «Я в альманахе, карточки об альманахе мне не нужны» (11.12.2026).
+ *
+ * Список видов знает сервер (`SECTION_NOTIFICATION_KINDS`), сюда уходит
+ * только код секции — `guest`. Ошибку не показываем: уведомления —
+ * удобство, а не данные, и без них альманах читается.
+ */
+async function dismissCards(): Promise<void> {
+  if (!isOpen.value) return
+
+  try {
+    await dismissTripSection(props.trip.id, 'guest')
+  } catch {
+    // см. выше: карточки — удобство.
+  }
+}
+
 onMounted(() => {
+  isMounted = true
   applyOpenState(props.trip.id)
   void load()
+  void loadPeople()
 })
+
+onUnmounted(() => {
+  isMounted = false
+})
+
+/** Состав для упоминаний: ошибка не мешает читать альманах. */
+async function loadPeople(): Promise<void> {
+  try {
+    people.value = await listParticipants(props.trip.id)
+  } catch {
+    people.value = []
+  }
+}
+
+/**
+ * Живое обновление: кто-то поправил альманах в другом окне.
+ *
+ * Перечитываем сам альманах, а не всю «Гостевую»: шапка похода живёт
+ * своим событием `trip`, и дёргать её на каждое воспоминание незачем.
+ */
+watch(
+  () => props.liveVersion,
+  (version, previous) => {
+    if (version === previous) return
+    void load()
+  },
+)
 
 const canWrite = computed(() => almanac.value?.canWrite ?? false)
 const canManage = computed(() => almanac.value?.canManage ?? false)
+
+/**
+ * Кого можно вставить в воспоминание.
+ *
+ * Один список на все места вставки — «до похода», дни и «и подводя итоги»:
+ * человек пишет одно воспоминание, и выбор людей не должен зависеть от
+ * того, куда он его поставил.
+ */
+const mentionOptions = computed<MentionOption[]>(() =>
+  people.value
+    .filter((person) => person.status !== 'declined')
+    .map((person) => ({
+      id: person.userId,
+      name: person.displayName,
+      avatarUrl: person.avatarUrl,
+    })),
+)
 
 /**
  * Есть ли что показывать. Число записей в заголовке не выводим: заказчик
@@ -271,14 +371,26 @@ interface AlmanacGroup {
   key: string
   title: string
   entries: AlmanacEntry[]
+  /**
+   * `before`/`after` — заголовок-разделитель, `day` — дата дня.
+   *
+   * Разделитель рисуется, только когда есть что разделять (11.12.2026):
+   * «До похода» без записей — нет ни заголовка, ни линии над первым днём;
+   * без записей после — нет «и подводя итоги». Дата дня остаётся всегда:
+   * это не разделитель, а подпись строк.
+   */
+  kind: 'before' | 'day' | 'after'
 }
 
 /**
- * Группы альманаха: «До похода», дни похода, «После похода».
+ * Группы альманаха: «До похода», дни похода, «и подводя итоги».
  *
  * Порядок внутри группы — как просил заказчик: сначала все дневники
  * на этот день, потом воспоминания. Пустые группы не рисуются: место
  * вставки выбирается кнопкой, а не прокруткой пустых дней.
+ *
+ * «После похода» → «и подводя итоги» (11.12.2026): владелец попросил
+ * формулировку, которая читается как часть рассказа, а не как отчёт.
  */
 const groups = computed<AlmanacGroup[]>(() => {
   const before: AlmanacEntry[] = []
@@ -321,7 +433,12 @@ const groups = computed<AlmanacGroup[]>(() => {
   const result: AlmanacGroup[] = []
 
   if (before.length > 0) {
-    result.push({ key: 'before', title: 'До похода', entries: ordered(before) })
+    result.push({
+      key: 'before',
+      title: 'До похода',
+      entries: ordered(before),
+      kind: 'before',
+    })
   }
 
   for (let day = 1; day <= last; day += 1) {
@@ -332,11 +449,17 @@ const groups = computed<AlmanacGroup[]>(() => {
       key: `day-${day}`,
       title: dayTitle(day),
       entries: ordered(entries),
+      kind: 'day',
     })
   }
 
   if (after.length > 0) {
-    result.push({ key: 'after', title: 'После похода', entries: ordered(after) })
+    result.push({
+      key: 'after',
+      title: 'и подводя итоги',
+      entries: ordered(after),
+      kind: 'after',
+    })
   }
 
   return result
@@ -360,14 +483,19 @@ function dayTitle(day: number): string {
 
 // ───────────────────────────── упоминания ─────────────────────────────
 
-const mentionNames = computed<Record<string, string>>(() =>
-  Object.fromEntries(
+const mentionNames = computed<Record<string, string>>(() => ({
+  // Сначала состав: упомянуть можно любого, даже если он ещё не написал
+  // ни строки. Авторы записей добавляются следом и уточняют подпись.
+  ...Object.fromEntries(
+    people.value.map((person) => [userToken(person.userId), person.displayName]),
+  ),
+  ...Object.fromEntries(
     (almanac.value?.entries ?? []).map((entry) => [
       userToken(entry.author.userId),
       entry.author.displayName,
     ]),
   ),
-)
+}))
 
 const mentionLinks = computed<Record<string, string>>(() =>
   Object.fromEntries(
@@ -701,14 +829,33 @@ function entryTime(iso: string): string {
           @click="onEntryClick"
         >
           <section
-            v-for="group in groups"
+            v-for="(group, index) in groups"
             :key="group.key"
             class="flex min-w-0 flex-col gap-3"
           >
-            <div class="flex items-center gap-2 text-xs text-muted" data-test="almanac-day">
-              <span class="h-px flex-1 bg-border" />
+            <!--
+              Разделитель «До похода» / «и подводя итоги» — только когда есть
+              что разделять (11.12.2026): при единственной группе заголовок
+              и линии были бы рамкой вокруг ничего. У дня линия сверху
+              появляется, только если выше есть записи, а сам день остаётся
+              подписанным всегда.
+            -->
+            <div
+              v-if="group.kind === 'day' || groups.length > 1"
+              class="flex items-center gap-2 text-xs text-muted"
+              data-test="almanac-day"
+            >
+              <span
+                v-if="group.kind !== 'day' || index > 0"
+                class="h-px flex-1 bg-border"
+                data-test="almanac-rule"
+              />
               <span class="shrink-0">{{ group.title }}</span>
-              <span class="h-px flex-1 bg-border" />
+              <span
+                v-if="group.kind !== 'day' || index > 0"
+                class="h-px flex-1 bg-border"
+                data-test="almanac-rule"
+              />
             </div>
 
             <article
@@ -775,6 +922,7 @@ function entryTime(iso: string): string {
       :initial-body="modal.body"
       :busy="isSaving"
       :error="modalError"
+      :participants="mentionOptions"
       @save="saveMemory"
       @close="closeModal"
     />

@@ -372,6 +372,23 @@ describe('GuestTripView', () => {
     expect(completed.find('[data-test="trip-almanac"]').exists()).toBe(true)
     expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
 
+    /**
+     * Живая правка альманаха (11.12.2026): кадр `scope = 'almanac'`
+     * перечитывает только альманах. Шапку похода не трогаем — у неё
+     * своё событие `trip`.
+     */
+    mockedDiary.getTripAlmanac.mockClear()
+    mocked.fetchGuestTrip.mockClear()
+
+    const onEvent = events.subscribeTripEvents.mock.calls.at(-1)?.[1] as (event: {
+      scope: string
+    }) => void
+    onEvent({ scope: 'almanac' })
+    await flushPromises()
+
+    expect(mockedDiary.getTripAlmanac).toHaveBeenCalledWith('7')
+    expect(mocked.fetchGuestTrip).not.toHaveBeenCalled()
+
     // Отменённый поход открывает альманах с 26.11.2026 (§4.6): «альманах
     // подготовки» без требования завершения.
     mocked.fetchGuestTrip.mockResolvedValue(

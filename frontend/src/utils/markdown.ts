@@ -44,12 +44,16 @@ export type PhotoPreviews = Record<string, PhotoPreview>
  * Как рисовать: превью фото и режим редактора.
  *
  * `editable` добавляет в блок фото кнопку «убрать»: в режиме чтения она
- * не нужна и только мешает. Всё остальное — общее, чтобы редактор
- * выглядел ровно как дневник и Альманах.
+ * не нужна и только мешает. `thumbnails` — миниатюра 120×120 вместо
+ * полноширинного блока (11.12.2026): в ленте Дневника фото 400×400
+ * занимало экран целиком. В редакторе блок остаётся большим — иначе
+ * фото неудобно править. Полный размер в ленте открывается кликом
+ * (`PhotoLightbox`), поэтому уменьшается только вид, а не файл.
  */
 export interface RenderOptions {
   previews?: PhotoPreviews
   editable?: boolean
+  thumbnails?: boolean
 }
 
 /**
@@ -121,8 +125,8 @@ function escapeAttr(text: string): string {
  * Один и тот же HTML у редактора, дневника и Альманаха — это и есть
  * требование заказчика: «видно сразу, до публикации, ровно то, что уйдёт
  * в дневник». Полная ширина, скругление, `loading="lazy"` (в ленте
- * дневника фото бывает много), без выезда за 390: `w-full` у картинки
- * и `max-w-full` у блока.
+ * дневника фото бывает много), без выезда за 390. В ленте Дневника
+ * включается `thumbnails`: 120×120, полный размер — кликом.
  *
  * `data-photo-url` — итоговый адрес файла. Он не меняется, когда blob
  * заменяется серверной картинкой: меняется только `src` при перерисовке.
@@ -138,7 +142,7 @@ export function photoBlockHtml(
 
   const badge =
     preview?.pending === true
-      ? '<span data-photo-pending class="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-center text-[11px] text-white">ждёт отправки</span>'
+      ? '<span data-photo-pending class="absolute inset-x-0 bottom-0 bg-black/55 px-1 py-0.5 text-center text-[10px] text-white">ждёт отправки</span>'
       : ''
 
   const remove =
@@ -146,15 +150,26 @@ export function photoBlockHtml(
       ? '<button type="button" data-photo-remove aria-label="Убрать изображение" class="absolute right-2 top-2 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-black/55 text-sm leading-none text-white transition-colors hover:bg-black/75">×</button>'
       : ''
 
+  /** Миниатюра в ленте: квадрат 120×120, полный размер — по клику. */
+  const thumbnail = options.thumbnails === true
+  const size = thumbnail ? 120 : 400
+  const wrapperClass = thumbnail
+    ? 'relative my-2 inline-block h-[120px] w-[120px] align-top overflow-hidden rounded-xl border border-border bg-field'
+    : 'relative my-2 w-full max-w-full overflow-hidden rounded-xl border border-border bg-field'
+  const imageClass = thumbnail
+    ? 'block h-full w-full object-cover'
+    : 'block aspect-square h-auto w-full max-w-full object-cover'
+
   return (
     `<div data-photo-url="${escapeAttr(url)}" contenteditable="false"` +
-    ` class="relative my-2 w-full max-w-full overflow-hidden rounded-xl border border-border bg-field">` +
+    ` class="${wrapperClass}">` +
     // `width`/`height` — не украшение, а размер блока до загрузки файла:
     // без них ленивая картинка имеет нулевую высоту, и браузер может
     // вообще не начать её грузить (видно было на Альманахе: рамка без
-    // фото). Фото у нас всегда квадрат 400×400, поэтому размеры честные.
-    `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" width="400" height="400" loading="lazy"` +
-    ` class="block aspect-square h-auto w-full max-w-full object-cover" data-photo-img>` +
+    // фото). Фото у нас всегда квадрат 400×400, поэтому размеры честные;
+    // у миниатюры честные 120×120 — это её видимый размер.
+    `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" width="${size}" height="${size}" loading="lazy"` +
+    ` class="${imageClass}" data-photo-img>` +
     badge +
     remove +
     '</div>'

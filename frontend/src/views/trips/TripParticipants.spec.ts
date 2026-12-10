@@ -1390,13 +1390,19 @@ describe('TripParticipants', () => {
     expect(row.get('[data-test="presence-updated-by"]').text()).toContain('отметил Сергей')
   })
 
-  it('ошибочную отметку можно снять', async () => {
+  it('ошибочную отметку можно сбросить', async () => {
     signIn(ME)
     mocks.setTripPresence.mockResolvedValue(person({ userId: ME, presenceStatus: 'none' }))
 
     const wrapper = await open([person({ userId: ME, presenceStatus: 'route' })], [], STARTED_TRIP)
 
-    await wrapper.find(`[data-test="presence-reset-${ME}"]`).trigger('click')
+    // «Снять» переименовано в «Сбросить» (11.12.2026): это исправление
+    // ошибочной отметки, а не выход из похода.
+    const reset = wrapper.find(`[data-test="presence-reset-${ME}"]`)
+    expect(reset.text()).toBe('Сбросить')
+    expect(reset.attributes('title')).toBe('Исправить ошибочную отметку')
+
+    await reset.trigger('click')
     await flushPromises()
 
     expect(mocks.setTripPresence).toHaveBeenCalledWith('7', ME, 'none')
@@ -1474,11 +1480,12 @@ describe('TripParticipants', () => {
   })
 
   /**
-   * Завершённый поход (20.11.2026): состав — история. Кнопки, которые
-   * заведомо получат 409, не рисуются, а перекличка остаётся: «это не
-   * содержимое, её собирают и после возвращения».
+   * Завершённый поход (20.11.2026; перекличка закрыта 11.12.2026): состав —
+   * история. Кнопки, которые заведомо получат 409, не рисуются, а отметки
+   * присутствия закрыты вместе с походом: «автор нажал „Поход состоялся“ —
+   * значит всё, люди дома». У отменённого похода они остаются (см. ниже).
    */
-  it('в завершённом походе состав не меняется, а присутствие ставится', async () => {
+  it('в завершённом походе состав не меняется и присутствие закрыто', async () => {
     signIn(ORGANIZER)
 
     const completed = {
@@ -1505,19 +1512,22 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="take-along-u-2"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="invite-panel"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="virtual-panel"]').exists()).toBe(false)
-    // Перекличка остаётся: отметить присутствие можно и после завершения.
-    expect(wrapper.find(`[data-test="presence-mark-${ORGANIZER}"]`).exists()).toBe(true)
+    // Перекличка закрыта: ни статусов, ни кнопок отметки.
+    expect(wrapper.findAll('[data-test="participant-presence"]')).toHaveLength(0)
+    expect(wrapper.find(`[data-test="presence-mark-${ORGANIZER}"]`).exists()).toBe(false)
   })
 
   /**
    * Отменённый поход (26.11.2026, §4.6): состав заморожен так же, как
-   * в завершённом, но подпись другая — похода не будет.
+   * в завершённом, но подпись другая — похода не будет. Отметки
+   * присутствия при этом разрешены (11.12.2026): «кто дома» знать надо,
+   * а завершение здесь ни при чём.
    */
-  it('в отменённом походе состав не меняется', async () => {
+  it('в отменённом походе состав не меняется, а присутствие ставится', async () => {
     signIn(ORGANIZER)
 
     const cancelled = {
-      ...TRIP,
+      ...STARTED_TRIP,
       cancelledAt: '2026-11-26T00:00:00.000Z',
     }
 
@@ -1536,5 +1546,6 @@ describe('TripParticipants', () => {
     expect(wrapper.find('[data-test="my-status"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="remove-u-2"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="invite-panel"]').exists()).toBe(false)
+    expect(wrapper.find(`[data-test="presence-mark-${ORGANIZER}"]`).exists()).toBe(true)
   })
 })

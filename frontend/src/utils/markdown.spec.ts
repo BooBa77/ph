@@ -254,6 +254,19 @@ describe('фото в тексте', () => {
     expect(html).not.toContain('data-photo-remove')
   })
 
+  it('миниатюра 120×120 для ленты Дневника, полный размер — кликом', () => {
+    // 11.12.2026: полноширинный блок 400×400 занимал экран целиком.
+    const html = markdownToHtml(`![](${URL})`, NAMES, {}, { thumbnails: true })
+
+    expect(html).toContain('h-[120px]')
+    expect(html).toContain('w-[120px]')
+    expect(html).toContain('object-cover')
+    expect(html).toContain('width="120"')
+    // Адрес файла тот же: клик открывает полный размер, файл не урезается.
+    expect(html).toContain('src="' + URL + '"')
+    expect(html).toContain('data-photo-img')
+  })
+
   it('img возвращается в ![alt](url), текст до и после цел', () => {
     const markdown = `Дошли до озера.\n\n![Утро](${URL})\n\nСели у воды.`
 

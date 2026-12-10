@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
 
 /**
  * «Воспоминание» — инструмент-чат для записи в альманах (22.11.2026).
@@ -20,6 +21,15 @@ import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 const props = defineProps<{
   /** Начальный текст: пусто — создание, иначе дописывание. */
   initialBody?: string
+  /**
+   * Кого можно упомянуть (11.12.2026).
+   *
+   * Воспоминание — рассказ о людях, и «@Анна» в нём нужнее, чем в чате.
+   * Список приходит один на все места вставки: и «до похода», и дни,
+   * и «и подводя итоги». Кого именно — решает `TripAlmanac` (весь состав
+   * без вышедших, включая людей без аккаунта).
+   */
+  participants?: MentionOption[]
   /** Идёт отправка: кнопка гаснет, закрытие не мешает. */
   busy?: boolean
   error?: string | null
@@ -87,6 +97,7 @@ onBeforeUnmount(() => {
           v-model="draft"
           :objects="false"
           :emoji="true"
+          :participants="participants ?? []"
           min-height="8rem"
           placeholder="Как это было…"
           data-test="almanac-memory-input"

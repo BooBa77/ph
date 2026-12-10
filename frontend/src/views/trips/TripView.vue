@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
@@ -22,7 +22,14 @@ import { useAuthStore } from '@/stores/auth'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
 import { useOfflineStore } from '@/stores/offline'
 import { applyPresence } from '@/utils/presence'
+import {
+  answerPresencePrompt,
+  isPresencePromptDue,
+  presenceDatesKey,
+  snoozePresencePrompt,
+} from '@/utils/presencePrompt'
 import { formatRub } from '@/utils/money'
+import PresenceQuestionModal from '@/components/trips/PresenceQuestionModal.vue'
 import GuestTripView from '@/views/trips/GuestTripView.vue'
 import TripDiary from '@/views/trips/TripDiary.vue'
 import TripFinance from '@/views/trips/TripFinance.vue'
@@ -284,6 +291,43 @@ const isCompleting = ref(false)
 const completionQuestion = computed(() => canComplete.value && !completionDismissed.value)
 
 /**
+ * Кто из идущих не отметил возвращение (11.12.2026).
+ *
+ * Завершать это не мешает — решение автора, — но вопрос обязан называть
+ * людей словами: «Анна не отметила возвращение — завершить всё равно?».
+ * Имена берём из состава, загруженного при входе; если состав не пришёл,
+ * текст остаётся общим.
+ */
+const completionMissing = computed(() =>
+  participants.value
+    .filter(
+      (person) =>
+        person.status === 'going' &&
+        person.presenceStatus !== 'returned' &&
+        person.returnedAt == null,
+    )
+    .map((person) => person.displayName),
+)
+
+/**
+ * Текст вопроса. Русская форма зависит от числа и пола, поэтому не
+ * склеиваем «не отметил(а)»: «не отметили возвращение» — нейтрально
+ * и верно для любого состава.
+ */
+const completionText = computed(() => {
+  const names = completionMissing.value
+
+  if (names.length === 1) {
+    return `${names[0]} не отметил(а) возвращение — завершить поход всё равно?`
+  }
+  if (names.length > 1) {
+    return `Не отметили возвращение: ${names.join(', ')}. Завершить поход всё равно?`
+  }
+
+  return 'Все участники похода благополучно вернулись. Поход состоялся?'
+})
+
+/**
  * «Да» на вопрос и кнопка «Завершить поход» — одно действие.
  *
  * Отмены нет (решение заказчика), поэтому ошибку показываем текстом,
@@ -478,10 +522,12 @@ async function load(id: string) {
   // Своя строка состава — для вопроса о присутствии. Тихо: не загрузилась,
   // значит вопроса не будет, а вкладки похода от него не зависят.
   myParticipant.value = null
-  presenceDismissed.value = false
+  participants.value = []
+  presenceClock.value = Date.now()
   if (trip.value && auth.user) {
     try {
       const people = await listParticipants(trip.value.id)
+      participants.value = people
       myParticipant.value =
         people.find((person) => person.userId === auth.user?.id) ?? null
     } catch {
@@ -673,6 +719,15 @@ async function toggleRecruitment() {
 const myParticipant = ref<TripParticipant | null>(null)
 
 /**
+ * Весь состав — для вопроса «Поход состоялся?» (11.12.2026).
+ *
+ * Владелец: завершению не мешает, если кто-то не отметился, но автор должен
+ * видеть, кого он закрывает. Имена берём из того же ответа, что и свою
+ * строку состава, — второго запроса не нужно.
+ */
+const participants = ref<TripParticipant[]>([])
+
+/**
  * Смотрю поход как приглашённый (09.12.2026).
  *
  * Пока человек не ответил на приглашение, экран — гостевой внутри похода:
@@ -696,11 +751,28 @@ const isTripParticipant = computed(
     myParticipant.value !== null ||
     permissions.value.some((permission) => permission.code !== 'guest'),
 )
-const presenceDismissed = ref(false)
 const isMarkingPresence = ref(false)
 
 /** Отметка легла в очередь: связи нет, отправится, когда появится. */
 const presenceQueued = ref(false)
+
+/**
+ * «Сейчас» для вопроса о присутствии (11.12.2026).
+ *
+ * Пауза после закрытия — 30 минут, а страница может быть открыта часами:
+ * без тикающего времени вопрос не вернулся бы до перезагрузки. Секундная
+ * точность не нужна, минуты хватает.
+ */
+const presenceClock = ref(Date.now())
+let presenceTimer: ReturnType<typeof setInterval> | null = null
+
+/** Даты похода строкой: смена дат возвращает закрытый вопрос. */
+const presenceDates = computed(() =>
+  presenceDatesKey({
+    startsAt: trip.value?.startsAt ?? null,
+    endsAt: trip.value?.endsAt ?? null,
+  }),
+)
 
 /** Мой статус присутствия из строки состава. */
 const myPresence = computed(() => myParticipant.value?.presenceStatus ?? 'none')
@@ -714,25 +786,151 @@ const hasFinished = computed(
 )
 
 /**
- * Какой вопрос задать: `start` — «уже стартанул?», `return` — «вернулся?».
- * `null` — вопрос не нужен: не иду, не начался, уже ответил или отложил.
+ * Какой вопрос задать: `start` — «ты на маршруте?», `return` — «вернулся?»,
+ * `was` — «ты был в походе?» (выход не отметил).
+ *
+ * `null` — вопрос не нужен: не иду, поход не начался/уже завершён, ответил
+ * при этих датах или пауза после закрытия ещё не вышла.
+ *
+ * **Закрыл — не ответил.** Крестик, Escape и клик мимо дают паузу 30 минут
+ * (`utils/presencePrompt`), а ответ закрывает вопрос до смены дат. Раньше
+ * вопрос жил inline-строкой и после «Позже» возвращался только при
+ * следующем входе — владелец попросил повторы, пока человек не ответит.
  *
  * **Вопрос о возвращении — только со связью** (17.11.2026). Заказчик:
  * «для защиты от миссклика не отображать это в оффлайне. Нельзя отметить
  * возвращение без связи». Офлайн-отметка о старте остаётся: она не врёт
  * о возвращении, а «я на маршруте» группа ждёт ещё в поле.
  */
-const presenceQuestion = computed<'start' | 'return' | null>(() => {
-  if (presenceDismissed.value) return null
+const presenceQuestion = computed<'start' | 'return' | 'was' | null>(() => {
+  if (isCompleted.value) return null
   if (myParticipant.value?.status !== 'going') return null
-  if (!hasStarted.value) return null
+  if (!trip.value || !hasStarted.value) return null
 
   if (hasFinished.value) {
     if (!offline.isOnline) return null
-    return myPresence.value === 'returned' ? null : 'return'
+    if (myPresence.value === 'returned') return null
+    if (
+      !isPresencePromptDue(
+        trip.value.id,
+        'return',
+        presenceDates.value,
+        presenceClock.value,
+      )
+    ) {
+      return null
+    }
+
+    return myPresence.value === 'none' ? 'was' : 'return'
   }
 
-  return myPresence.value === 'none' ? 'start' : null
+  if (myPresence.value !== 'none') return null
+  if (
+    !isPresencePromptDue(
+      trip.value.id,
+      'start',
+      presenceDates.value,
+      presenceClock.value,
+    )
+  ) {
+    return null
+  }
+
+  return 'start'
+})
+
+/** Текст вопроса и подписи кнопок — один набор на три случая. */
+const presenceText = computed(() => {
+  const name = goalName.value
+
+  if (presenceQuestion.value === 'start') return `Поход «${name}» начался. Ты на маршруте?`
+  if (presenceQuestion.value === 'was') return `Поход «${name}» закончился. Ты был в походе?`
+
+  return `Поход «${name}» закончился. Ты вернулся?`
+})
+
+const presencePrimaryLabel = computed(() => {
+  if (presenceQuestion.value === 'start') return 'Я на маршруте'
+  if (presenceQuestion.value === 'was') return 'Я был и вернулся'
+
+  return 'Я вернулся'
+})
+
+const presenceSecondaryLabel = computed(() => {
+  if (presenceQuestion.value === 'start') return 'Ещё не вышел'
+  if (presenceQuestion.value === 'was') return 'Меня не было'
+
+  return 'Ещё на маршруте'
+})
+
+/** Закрыли, не ответив: повтор через полчаса, а не при следующем входе. */
+function snoozePresenceQuestion(): void {
+  if (!trip.value || presenceQuestion.value === null) return
+
+  snoozePresencePrompt(
+    trip.value.id,
+    presenceQuestion.value === 'start' ? 'start' : 'return',
+    Date.now(),
+  )
+  presenceClock.value = Date.now()
+}
+
+/**
+ * Ответ: отметить на сервере (или в очереди) и закрыть вопрос до смены дат.
+ *
+ * «Меня не было» и «Ещё на маршруте» на сервер ничего не отправляют:
+ * человек и так `going`, а перекличка — не правка состава. Их обрабатывает
+ * `answerPresenceSecondary` — но ответ всё равно закрывает вопрос.
+ *
+ * «Ты был в походе?» — вопрос **после** окончания, поэтому «был» значит
+ * «был и вернулся»: отдельного «а теперь ты вернулся?» никто не ждёт,
+ * а кнопки «Я вернулся» в шапке после `ends_at` уже нет.
+ */
+async function answerPresenceQuestion(): Promise<void> {
+  const question = presenceQuestion.value
+  if (!trip.value || question === null) return
+
+  if (question === 'start') await markMyPresence('route')
+  else await markMyPresence('returned')
+
+  // Ошибка осталась в шапке — вопрос не закрываем: ответа не было.
+  if (actionError.value !== null) return
+
+  answerPresencePrompt(
+    trip.value.id,
+    question === 'start' ? 'start' : 'return',
+    presenceDates.value,
+  )
+  presenceClock.value = Date.now()
+}
+
+/**
+ * Вторая кнопка: «Ещё не вышел», «Ещё на маршруте», «Меня не было».
+ *
+ * Это тоже ответ — человек сказал, что с ним происходит, — поэтому вопрос
+ * закрывается до смены дат, но состав и перекличку не трогаем: серверу
+ * сказать нечего.
+ */
+function onPresenceSecondary(): void {
+  if (!trip.value || presenceQuestion.value === null) return
+
+  answerPresencePrompt(
+    trip.value.id,
+    presenceQuestion.value === 'start' ? 'start' : 'return',
+    presenceDates.value,
+  )
+  presenceClock.value = Date.now()
+}
+
+onMounted(() => {
+  presenceTimer = setInterval(() => {
+    presenceClock.value = Date.now()
+  }, 30_000)
+})
+
+onUnmounted(() => {
+  if (presenceTimer !== null) clearInterval(presenceTimer)
+  presenceTimer = null
 })
 
 /**
@@ -745,6 +943,7 @@ const showReturnButton = computed(
     myParticipant.value?.status === 'going' &&
     hasStarted.value &&
     !hasFinished.value &&
+    !isCompleted.value &&
     myPresence.value === 'route',
 )
 
@@ -788,7 +987,6 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
       myParticipant.value.userId,
       action,
     )
-    presenceDismissed.value = false
   } catch (problem) {
     actionError.value =
       problem instanceof ApiError
@@ -959,12 +1157,12 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
       </header>
 
       <!--
-        Завершение похода (20.11.2026). Заказчик: «когда `ends_at` прошёл
-        и все идущие отметили „вернулся“, организатору (только автору)
-        приходит вопрос: „Все участники похода … благополучно вернулись.
-        Поход состоялся?“». «Да» завершает поход навсегда, «Ещё остались
-        правки» оставляет его открытым и возвращает вопрос при следующем
-        входе. Условия и авторство проверяет сервер (`canComplete`).
+        Завершение похода (20.11.2026; правило 11.12.2026). Заказчик:
+        решение автора, а не дата. Отметки возвращения больше **не
+        блокируют**: «автор нажал „Поход состоялся“ — значит всё, люди
+        дома». Кто не отметился, вопрос называет словами, но завершить
+        не мешает. «Да» закрывает поход навсегда, «Ещё остались правки»
+        оставляет его открытым и возвращает вопрос при следующем входе.
       -->
       <div
         v-if="completionQuestion"
@@ -973,7 +1171,7 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
       >
         <div class="flex min-w-0 flex-col gap-1">
           <p class="text-sm font-medium text-text" data-test="completion-question-text">
-            Все участники похода «{{ goalName }}» благополучно вернулись. Поход состоялся?
+            {{ completionText }}
           </p>
         </div>
 
@@ -1001,51 +1199,23 @@ async function markMyPresence(action: PresenceAction): Promise<void> {
       </div>
 
       <!--
-        Присутствие (17.11.2026): «поход начался — ты стартанул?» и
-        «ты вернулся?». Вопрос возвращается при каждом входе, пока человек
-        не ответит: связь в Прибайкалье появляется только в населёнке,
-        и «мы за него волнуемся» — слова заказчика. Отложить можно, но
-        не забыть: на следующем входе карточка снова здесь.
+        Присутствие (17.11.2026; модалка — 11.12.2026): «поход начался — ты
+        на маршруте?» и «ты вернулся?». Владелец после живой проверки:
+        вопрос должен появляться сам модалкой в момент старта и окончания,
+        а не строкой в разделе. Закрыл, не ответив, — повторится через
+        полчаса; ответил — закрыт до смены дат. Пауза живёт в localStorage,
+        поэтому перезагрузка её не сбрасывает.
       -->
-      <div
+      <PresenceQuestionModal
         v-if="presenceQuestion"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary bg-surface p-4"
-        data-test="presence-question"
-      >
-        <div class="flex min-w-0 flex-col gap-1">
-          <p class="text-sm font-medium text-text" data-test="presence-question-text">
-            <template v-if="presenceQuestion === 'start'">
-              Поход «{{ goalName }}» начался. Ты уже стартанул?
-            </template>
-            <template v-else>Ты вернулся из похода?</template>
-          </p>
-          <p class="text-xs text-muted">
-            Это перекличка, а не факт похода: даты похода отметка не меняет.
-          </p>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-          <button
-            type="button"
-            class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-            :disabled="isMarkingPresence"
-            :data-test="presenceQuestion === 'start' ? 'presence-start' : 'presence-returned'"
-            @click="markMyPresence(presenceQuestion === 'start' ? 'route' : 'returned')"
-          >
-            {{ presenceQuestion === 'start' ? 'Я на маршруте' : 'Я вернулся' }}
-          </button>
-
-          <button
-            type="button"
-            class="cursor-pointer rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:opacity-50"
-            :disabled="isMarkingPresence"
-            data-test="presence-later"
-            @click="presenceDismissed = true"
-          >
-            {{ presenceQuestion === 'start' ? 'Позже' : 'Ещё на маршруте' }}
-          </button>
-        </div>
-      </div>
+        :text="presenceText"
+        :primary-label="presencePrimaryLabel"
+        :secondary-label="presenceSecondaryLabel"
+        :busy="isMarkingPresence"
+        @primary="answerPresenceQuestion"
+        @secondary="onPresenceSecondary"
+        @close="snoozePresenceQuestion"
+      />
 
       <p
         v-else-if="showReturnButton"

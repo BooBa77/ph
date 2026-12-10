@@ -261,58 +261,23 @@ describe('MarkdownEditor', () => {
     expect(html(wrapper)).not.toContain('Олхинское')
   })
 
-  it('дата выбирается в календаре-модалке и вставляется по «ОК»', async () => {
-    const wrapper = mount(MarkdownEditor, {
-      props: { modelValue: 'Ночёвка,' },
-    })
-    placeCaret(wrapper, 8)
-
-    await wrapper.find('[data-test="md-date"]').trigger('click')
-
-    // Календарь — модалка по центру, а не панель с полем ввода под панелью:
-    // заказчик просил именно так.
-    expect(wrapper.find('[data-test="date-modal"]').exists()).toBe(true)
-
-    await wrapper.find('[data-test="date-day-15"]').trigger('click')
-    // День только подсвечен: вставка — по «ОК», как во всех календарях.
-    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-
-    await wrapper.find('[data-test="date-ok"]').trigger('click')
-
-    const now = new Date()
-    const months = [
-      'января',
-      'февраля',
-      'марта',
-      'апреля',
-      'мая',
-      'июня',
-      'июля',
-      'августа',
-      'сентября',
-      'октября',
-      'ноября',
-      'декабря',
-    ]
-
-    expect(emitted(wrapper)).toBe(`Ночёвка, 15 ${months[now.getMonth()]} ${now.getFullYear()}`)
-    // Модалка закрылась — вставлять второй раз нечего.
-    expect(wrapper.find('[data-test="date-modal"]').exists()).toBe(false)
-  })
-
-  it('дату можно не вставлять: «Отмена» закрывает календарь', async () => {
+  it('кнопок «Дата» и «Ссылка» нет (11.12.2026)', async () => {
+    // Владелец после живой проверки: «убрать кнопку „Ссылка“ — не вижу ей
+    // применения; убрать кнопку „Дата“ — ею вставляли дату только
+    // в Дневнике». Ушли и кнопки, и календарь, и панель вставки ссылки;
+    // разметка в старых текстах при этом читается.
     const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
 
-    await wrapper.find('[data-test="md-date"]').trigger('click')
-    await wrapper.find('[data-test="date-cancel"]').trigger('click')
-
+    expect(wrapper.find('[data-test="md-date"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="md-link"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="date-modal"]').exists()).toBe(false)
-    expect(emitted(wrapper)).toBe('')
+    expect(wrapper.find('[data-test="link-input"]').exists()).toBe(false)
   })
 
   it('две вставки подряд разделяются пробелом (дневник, 16.11.2026)', async () => {
-    // Дневник вставляет «День 3» и «14:35» двумя нажатиями; без пробела
-    // получалось «День 314:35» — это поймала живая проверка.
+    // Правило осталось от кнопок дневника: две вставки без пробела давали
+    // «День 314:35». Кнопок больше нет, но `insertText` по-прежнему
+    // разделяет соседние вставки.
     const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
 
     wrapper.vm.insertText('День 3')
@@ -324,17 +289,6 @@ describe('MarkdownEditor', () => {
     // потому что в конце строки он не нужен), и вторая вставка не
     // приклеивается к первой.
     expect(emitted(wrapper)).toBe('День 3 14:35')
-  })
-
-  it('ссылка вставляется адресом', async () => {
-    const wrapper = mount(MarkdownEditor, { props: { modelValue: '' } })
-
-    await wrapper.find('[data-test="md-link"]').trigger('click')
-    await wrapper.find('[data-test="link-input"]').setValue('https://example.com')
-    await wrapper.find('[data-test="link-insert"]').trigger('click')
-
-    expect(emitted(wrapper)).toBe('[https://example.com](https://example.com)')
-    expect(html(wrapper)).toContain('<a href="https://example.com"')
   })
 
   it('участники вставляются, когда переданы', async () => {

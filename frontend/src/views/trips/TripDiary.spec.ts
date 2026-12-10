@@ -6,14 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OfflineError } from '@/api/errors'
 import type { TripDiaryEntry } from '@/types/diary'
 import type { Trip, TripParticipant } from '@/types/trips'
-import { tripDayNumber } from '@/utils/tripDay'
 import TripDiaryView from '@/views/trips/TripDiary.vue'
 
 /**
  * Вкладка «Дневник» (16.11.2026).
  *
  * Проверяем то, что заказчик назвал словами: личные записи, «большой чат»,
- * кнопки вставки времени, даты и дня похода, упоминание участника и работа
+ * упоминание участника и работа
  * без связи с отправкой при её возврате.
  *
  * Очередь настоящая (`offline/diaryOutbox`), подменены её границы:
@@ -86,6 +85,7 @@ const MarkdownEditorStub = defineComponent({
   props: {
     modelValue: { type: String, default: '' },
     participants: { type: Array, default: () => [] },
+    placeholder: { type: String, default: '' },
   },
   emits: ['update:modelValue'],
   setup(props, { emit, expose }) {
@@ -268,92 +268,20 @@ describe('вкладка «Дневник»', () => {
     )
   })
 
-  it('кнопка «День N» вставляет номер дня похода', async () => {
+  it('кнопок «Время», «Дата», «День» больше нет (11.12.2026)', async () => {
+    // Владелец: «убрать кнопки „Время“, „Дата“, „День“» — дату вставляли
+    // только в Дневнике, а в ленте у записи и так стоят дата и время.
     const wrapper = await mountDiary()
 
-    /**
-     * Номер считаем тем же правилом, что и компонент: тест не должен
-     * ломаться оттого, что сегодня другой день. Сама арифметика покрыта
-     * в `utils/tripDay.spec.ts`, здесь проверяется, что кнопка её
-     * показывает и вставляет в текст.
-     */
-    const day = tripDayNumber(makeTrip())
-    expect(day).not.toBeNull()
+    expect(wrapper.find('[data-test="diary-insert-time"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="diary-insert-date"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="diary-insert-day"]').exists()).toBe(false)
 
-    expect(wrapper.get('[data-test="diary-insert-day"]').text()).toContain(`День ${day}`)
-
-    await wrapper.get('[data-test="diary-insert-day"]').trigger('click')
-    await flushPromises()
-
+    // Вставка фото и кнопка участника остались: их руками не впишешь.
+    expect(wrapper.find('[data-test="diary-insert-image"]').exists()).toBe(true)
     expect(
-      wrapper.findComponent(MarkdownEditorStub).props('modelValue'),
-    ).toContain(`День ${day}`)
-  })
-
-  it('время и дата вставляются в текст записи', async () => {
-    const wrapper = await mountDiary()
-
-    await wrapper.get('[data-test="diary-insert-time"]').trigger('click')
-    await flushPromises()
-    expect(
-      wrapper.findComponent(MarkdownEditorStub).props('modelValue'),
-    ).toMatch(/\d{2}:\d{2}/)
-
-    await wrapper.get('[data-test="diary-insert-date"]').trigger('click')
-    await flushPromises()
-    expect(
-      wrapper.findComponent(MarkdownEditorStub).props('modelValue'),
-    ).toMatch(/\d{2}\.\d{2}\.\d{4}/)
-  })
-
-  it('до старта кнопка дня вставляет обратный отсчёт', async () => {
-    const wrapper = mount(TripDiaryView, {
-      props: {
-        trip: { ...makeTrip(), startsAt: local(12, 20) },
-      },
-      global: {
-        stubs: { MarkdownEditor: MarkdownEditorStub },
-        plugins: [createPinia()],
-      },
-    })
-    await flushPromises()
-
-    const button = wrapper.get('[data-test="diary-insert-day"]')
-    const label = button.text()
-
-    /**
-     * Точное число дней зависит от дня прогона, поэтому здесь проверяется
-     * форма подписи и то, что она попадает в текст. Само правило и
-     * согласование слова «день» — в `utils/tripDay.spec.ts`.
-     */
-    expect(label).toMatch(/^До старта \d+ (день|дня|дней)$/)
-    expect((button.element as HTMLButtonElement).disabled).toBe(false)
-    expect(button.attributes('title')).toBe(`Вставить «${label}»`)
-
-    await button.trigger('click')
-    await flushPromises()
-
-    expect(
-      wrapper.findComponent(MarkdownEditorStub).props('modelValue'),
-    ).toContain(label)
-  })
-
-  it('у отменённого похода кнопка дня выключена', async () => {
-    const wrapper = mount(TripDiaryView, {
-      props: {
-        trip: { ...makeTrip(), cancelledAt: local(11, 20) },
-      },
-      global: {
-        stubs: { MarkdownEditor: MarkdownEditorStub },
-        plugins: [createPinia()],
-      },
-    })
-    await flushPromises()
-
-    const button = wrapper.get('[data-test="diary-insert-day"]')
-
-    expect((button.element as HTMLButtonElement).disabled).toBe(true)
-    expect(button.attributes('title')).toBe('Поход отменён — дня похода нет')
+      wrapper.findComponent(MarkdownEditorStub).props('placeholder'),
+    ).toContain('Участника')
   })
 
   it('упоминание участника показывается именем и ведёт в профиль', async () => {
@@ -543,10 +471,14 @@ describe('вкладка «Дневник»', () => {
 
     expect(image.attributes('src')).toBe(url)
     expect(image.attributes('loading')).toBe('lazy')
-    // Блок на всю ширину, с тем же скруглением, что при чтении.
+    // В ленте фото — миниатюра 120×120 со скруглением (11.12.2026):
+    // полноширинный блок 400×400 занимал экран целиком. Полный размер —
+    // кликом, файл не урезается.
     const block = body.get('[data-photo-url]')
-    expect(block.classes()).toContain('w-full')
+    expect(block.classes()).toContain('h-[120px]')
+    expect(block.classes()).toContain('w-[120px]')
     expect(block.classes()).toContain('rounded-xl')
+    expect(image.classes()).toContain('object-cover')
     expect(body.text()).toContain('Дошли до озера.')
     expect(body.text()).toContain('Сели у воды.')
 

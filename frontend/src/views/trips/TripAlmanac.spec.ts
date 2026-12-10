@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   createAlmanacEntry: vi.fn(),
   updateAlmanacEntry: vi.fn(),
   deleteAlmanacEntry: vi.fn(),
+  dismissTripSection: vi.fn(async () => ({ removed: 0 })),
   push: vi.fn(),
 }))
 
@@ -31,6 +32,17 @@ vi.mock('@/api/diary', () => ({
   createAlmanacEntry: mocks.createAlmanacEntry,
   updateAlmanacEntry: mocks.updateAlmanacEntry,
   deleteAlmanacEntry: mocks.deleteAlmanacEntry,
+}))
+
+/** Состав и уведомления секции: упоминания и снятие карточек не по сети. */
+vi.mock('@/api/trips', () => ({
+  listParticipants: vi.fn(async () => []),
+  deleteTripPhoto: vi.fn(),
+  uploadTripPhoto: vi.fn(),
+}))
+
+vi.mock('@/api/notifications', () => ({
+  dismissTripSection: mocks.dismissTripSection,
 }))
 
 vi.mock('vue-router', () => ({
@@ -161,7 +173,27 @@ describe('секция «Альманах»', () => {
     expect(again.get('[data-test="trip-almanac"]').element.hasAttribute('open')).toBe(true)
   })
 
-  it('группы: «До похода», дни похода и «После похода»', async () => {
+  it('раскрытая секция снимает карточки и перечитывает альманах по живому событию', async () => {
+    // 11.12.2026: тому, кто смотрит раскрытый альманах, карточки «создан»
+    // и «изменён» не нужны — он видит изменения своими глазами. Живое
+    // событие `scope = 'almanac'` приходит из «Гостевой» счётчиком.
+    const wrapper = await mountAlmanac()
+    expect(mocks.dismissTripSection).not.toHaveBeenCalled()
+
+    await toggle(wrapper)
+    expect(mocks.dismissTripSection).toHaveBeenCalledWith('679', 'guest')
+
+    mocks.getTripAlmanac.mockClear()
+    mocks.dismissTripSection.mockClear()
+
+    await wrapper.setProps({ liveVersion: 1 })
+    await flushPromises()
+
+    expect(mocks.getTripAlmanac).toHaveBeenCalledTimes(1)
+    expect(mocks.dismissTripSection).toHaveBeenCalledWith('679', 'guest')
+  })
+
+  it('группы: «До похода», дни похода и «и подводя итоги»', async () => {
     const wrapper = await mountAlmanac(
       makeAlmanac({
         entries: [
@@ -177,7 +209,46 @@ describe('секция «Альманах»', () => {
 
     expect(days[0]).toContain('До похода')
     expect(days[1]).toContain('День 2')
-    expect(days[days.length - 1]).toContain('После похода')
+    // «После похода» → «и подводя итоги» (11.12.2026).
+    expect(days[days.length - 1]).toContain('и подводя итоги')
+  })
+
+  it('разделители рисуются только когда есть что разделять', async () => {
+    // Нет записей «до похода» — нет ни заголовка, ни линии над первым днём:
+    // первая группа начинается прямо с подписи дня.
+    const onlyDays = await mountAlmanac(
+      makeAlmanac({
+        entries: [
+          diaryEntry({ id: 'd-day2', body: 'День на озере.', createdAt: local(15, 12) }),
+          memoryEntry({ id: 'm-after', placement: 'after', dayIndex: null }),
+        ],
+      }),
+    )
+    await toggle(onlyDays)
+
+    const heads = onlyDays.findAll('[data-test="almanac-day"]')
+    expect(heads[0]?.text()).toContain('День 2')
+    expect(heads[0]?.text()).not.toContain('До похода')
+    // Линий над первым днём нет, у «и подводя итоги» — есть.
+    expect(heads[0]?.findAll('[data-test="almanac-rule"]')).toHaveLength(0)
+    expect(heads[1]?.text()).toContain('и подводя итоги')
+    expect(heads[1]?.findAll('[data-test="almanac-rule"]')).toHaveLength(2)
+
+    onlyDays.unmount()
+
+    // Только записи «до похода» — заголовка-разделителя тоже нет: рамка
+    // вокруг единственной группы ничего не разделяет.
+    const onlyBefore = await mountAlmanac(
+      makeAlmanac({
+        entries: [
+          diaryEntry({ id: 'd-before', body: 'Закупили крупу.', createdAt: local(10, 12) }),
+        ],
+      }),
+    )
+    await toggle(onlyBefore)
+
+    expect(onlyBefore.find('[data-test="almanac-day"]').exists()).toBe(false)
+    expect(onlyBefore.find('[data-test="almanac-entry-body"]').exists()).toBe(true)
   })
 
   it('воспоминание — после дневника дня и без времени', async () => {

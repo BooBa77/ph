@@ -174,10 +174,11 @@ const canManagePeople = computed(() => isOrganizer.value || isCoOrganizer.value)
 
 /**
  * Поход завершён (20.11.2026): состав — история, и менять его нельзя даже
- * организатору. Присутствие при этом ставится: перекличка — не содержимое
- * ([lifecycle.md](../../../docs/ph/lifecycle.md) §4.4). Флаги ниже гасят
- * кнопки, которые заведомо получат 409: сам статус, «Взять в поход»,
- * «Убрать», приглашение и людей без аккаунта.
+ * организатору. Присутствие после завершения **закрыто** (11.12.2026):
+ * завершение само проставило возвращение всем идущим, и новая отметка
+ * откатила бы факт. У отменённого похода отметки остаются.
+ * Флаги ниже гасят кнопки, которые заведомо получат 409: сам статус,
+ * «Взять в поход», «Убрать», приглашение и людей без аккаунта.
  */
 const isCompleted = computed(() => Boolean(props.trip.completedAt))
 
@@ -295,9 +296,17 @@ const myStatuses = computed(() =>
  */
 const readinessUndecided = computed(() => me.value?.status === 'maybe')
 
-/** Показывать ли присутствие в строке: до старта «не отметился» — шум. */
+/**
+ * Показывать ли присутствие в строке: до старта «не отметился» — шум.
+ *
+ * Завершённый поход перекличку не показывает (11.12.2026): автор нажал
+ * «Поход состоялся» — значит все дома, и «Сбросить / На маршруте» в истории
+ * были бы приглашением откатить факт. У отменённого похода отметки
+ * остаются: похода не будет, а «кто дома» знать надо.
+ */
 function showPresence(person: TripParticipant): boolean {
   if (person.status === 'declined') return false
+  if (isCompleted.value) return false
 
   return presenceOf(person) !== 'none' || hasStarted.value
 }
@@ -1749,13 +1758,19 @@ async function inviteGroup(): Promise<void> {
               <!--
                 Отметки ставит любой идущий — себе и любому, кроме вышедшего.
                 «На маршруте» ставится всем, «Вернулся» — только себе или
-                человеку без аккаунта и только со связью. «Снять» исправляет
-                ошибочное нажатие. До старта похода кнопок нет (08.12.2026,
-                заказчик): по плановым датам поход ещё не начался, и
-                перекличка «на маршруте» там не о чём.
+                человеку без аккаунта и только со связью. «Сбросить» —
+                не «убрать из похода», а исправить ошибочную отметку
+                (11.12.2026): владелец просил назвать это честно. До старта
+                похода кнопок нет (08.12.2026, заказчик); после завершения —
+                тем более: перекличка закрыта вместе с походом.
               -->
               <template
-                v-if="canMarkPresence && hasStarted && person.status !== 'declined'"
+                v-if="
+                  canMarkPresence &&
+                  hasStarted &&
+                  !isCompleted &&
+                  person.status !== 'declined'
+                "
               >
                 <button
                   v-if="nextPresenceAction(person) !== null"
@@ -1772,11 +1787,12 @@ async function inviteGroup(): Promise<void> {
                   v-if="presenceOf(person) !== 'none'"
                   type="button"
                   class="cursor-pointer rounded-xl border border-border px-2 py-1.5 text-xs text-muted transition-colors hover:border-primary hover:text-text disabled:opacity-60"
+                  title="Исправить ошибочную отметку"
                   :disabled="presenceBusyUserId !== null"
                   :data-test="`presence-reset-${person.userId}`"
                   @click="markPresence(person, 'none')"
                 >
-                  Снять
+                  Сбросить
                 </button>
               </template>
 

@@ -11,7 +11,6 @@ export interface MentionOption {
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import DatePickerModal from '@/components/ui/DatePickerModal.vue'
 import GeoObjectPicker from '@/components/ui/GeoObjectPicker.vue'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -56,11 +55,19 @@ import type { GeoObject } from '@/types/trips'
  * ## Что ещё сделано по замечаниям
  *
  * - нажатая кнопка «жирный» подсвечивается: иначе непонятно, применилось ли;
- * - перед объектом и датой ставится **один** пробел, если его там нет,
+ * - перед объектом ставится **один** пробел, если его там нет,
  *   а после — не ставится: два пробела подряд читаются как ошибка вёрстки;
- * - дата выбирается в календаре-модалке и вставляется сразу;
  * - ссылку можно открыть по Ctrl+клику — обычный клик в редакторе ставит
  *   курсор, иначе править текст рядом со ссылкой было бы невозможно.
+ *
+ * ## Кнопок «Дата» и «Ссылка» нет (11.12.2026)
+ *
+ * Владелец после живой проверки: «убрать кнопку „Ссылка“ — не вижу ей
+ * применения; убрать кнопку „Дата“ — ею вставляли дату только
+ * в Дневнике». Ушли и кнопки, и календарь-модалка, и панель вставки
+ * ссылки. Разметка при этом осталась: старые `[текст](адрес)` и даты
+ * в тексте по-прежнему читаются и показываются. Кнопки «Время», «Дата»
+ * и «День» в Дневнике тоже убраны — дата и время записи видны в ленте.
  *
  * ## Кнопки «список» нет, и это осознанно
  *
@@ -154,13 +161,7 @@ const names = ref<MentionNames>({ ...props.mentions })
 const linkMap = ref<MentionLinks>({ ...props.links })
 
 const editor = ref<HTMLDivElement | null>(null)
-const panel = ref<'none' | 'object' | 'participant' | 'emoji' | 'link'>('none')
-
-/** Открыт ли календарь. Он модалка по центру, а не панель под панелью. */
-const isDateOpen = ref(false)
-
-const linkUrl = ref('')
-const pickedDate = ref(new Date().toISOString().slice(0, 10))
+const panel = ref<'none' | 'object' | 'participant' | 'emoji'>('none')
 
 /**
  * Поиск человека (02.12.2026): строка, найденные, занятость и сбой.
@@ -205,21 +206,6 @@ let lastEmitted: string | null = null
 let savedRange: Range | null = null
 
 const isEmpty = computed(() => (text.value ?? '').trim() === '')
-
-const MONTHS_GENITIVE = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
 
 /** Показать текст в редактируемом виде. */
 function render() {
@@ -517,12 +503,7 @@ function toggleBold() {
   sync()
 }
 
-/** Открыть календарь-модалку. */
-function openDatePicker() {
-  panel.value = 'none'
-  isDateOpen.value = true
-}
-
+/** Открыть панель — или закрыть, если она уже открыта. */
 function togglePanel(next: typeof panel.value) {
   panel.value = panel.value === next ? 'none' : next
 }
@@ -724,34 +705,6 @@ function markPhotoUploaded(photoId: string): void {
 
 defineExpose({ insertText, insertImage, markPhotoUploaded })
 
-/** Дата словами: «12 мая 2027» — так её и пишут в дневнике. */
-function formatDate(iso: string): string {
-  const date = new Date(`${iso}T00:00:00`)
-  if (Number.isNaN(date.getTime())) return iso
-  return `${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]} ${date.getFullYear()}`
-}
-
-/** Дату вставляем сразу после выбора в календаре: отдельной кнопки нет. */
-function insertDate(iso: string) {
-  pickedDate.value = iso
-  isDateOpen.value = false
-
-  // Пробел **после** даты: человек продолжает фразу, и без него пришлось бы
-  // ставить его самому. У объекта наоборот — пробел только мешает.
-  insertHtml(`${escapeHtml(formatDate(iso))} `, true)
-}
-
-function insertLink() {
-  const url = linkUrl.value.trim()
-  if (!url) return
-
-  // Подпись — сам адрес: отдельного поля для текста ссылки пока нет,
-  // а адрес в подписи читается лучше, чем пустые скобки.
-  insertHtml(inlineMarkdownToHtml(`[${url}](${url})`), true)
-  linkUrl.value = ''
-  panel.value = 'none'
-}
-
 /**
  * Открыть ссылку из текста.
  *
@@ -827,64 +780,6 @@ const EMOJI = [
         @click="toggleBold"
       >
         <span class="text-base font-bold leading-none">Ж</span>
-      </button>
-
-      <button
-        type="button"
-        title="Ссылка"
-        aria-label="Ссылка"
-        class="cursor-pointer rounded-lg border p-1.5 transition-colors"
-        :class="
-          panel === 'link'
-            ? 'border-primary text-primary'
-            : 'border-border bg-field text-text hover:border-primary'
-        "
-        data-test="md-link"
-        @mousedown.prevent
-        @click="togglePanel('link')"
-      >
-        <svg
-          class="h-5 w-5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M10 13a4 4 0 0 0 5.7.4l2.6-2.6a4 4 0 0 0-5.7-5.7l-1.5 1.5" />
-          <path d="M14 11a4 4 0 0 0-5.7-.4l-2.6 2.6a4 4 0 0 0 5.7 5.7l1.5-1.5" />
-        </svg>
-      </button>
-
-      <button
-        type="button"
-        title="Дата"
-        aria-label="Дата"
-        class="order-first cursor-pointer rounded-lg border p-1.5 transition-colors"
-        :class="
-          isDateOpen
-            ? 'border-primary text-primary'
-            : 'border-border bg-field text-text hover:border-primary'
-        "
-        data-test="md-date"
-        @mousedown.prevent
-        @click="openDatePicker"
-      >
-        <svg
-          class="h-5 w-5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="5" width="18" height="16" rx="2" />
-          <path d="M3 10h18" />
-          <path d="M8 3v4M16 3v4" />
-        </svg>
       </button>
 
       <span class="mx-1 h-5 w-px bg-border" />
@@ -1027,28 +922,6 @@ const EMOJI = [
       </button>
     </div>
 
-    <div
-      v-else-if="panel === 'link'"
-      class="flex flex-wrap items-center gap-3 border-b border-border p-2"
-    >
-      <input
-        v-model="linkUrl"
-        type="url"
-        placeholder="https://"
-        class="w-full flex-1 rounded-xl border border-border bg-field px-3 py-2 text-base text-text focus:border-primary focus:outline-none"
-        data-test="link-input"
-      />
-
-      <button
-        type="button"
-        class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-2 text-sm text-white transition-opacity hover:opacity-90"
-        data-test="link-insert"
-        @click="insertLink"
-      >
-        Вставить
-      </button>
-    </div>
-
     <!-- Поле. У contenteditable нет placeholder, поэтому подсказка лежит
          поверх и не перехватывает клики -->
     <div class="relative">
@@ -1073,14 +946,5 @@ const EMOJI = [
         {{ placeholder }}
       </span>
     </div>
-
-    <!-- Календарь — модалка по центру, а не панель под панелью: так его
-         видно целиком, и он не толкает текст вниз -->
-    <DatePickerModal
-      v-if="isDateOpen"
-      :value="pickedDate"
-      @select="insertDate"
-      @close="isDateOpen = false"
-    />
   </div>
 </template>

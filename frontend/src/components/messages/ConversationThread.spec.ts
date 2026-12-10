@@ -383,17 +383,18 @@ describe('ConversationThread', () => {
   it('поле отправки — редактор с инструментами', async () => {
     const { wrapper } = await openThread({ conversationId: '7' })
 
-    for (const button of [
-      'md-date',
-      'md-bold',
-      'md-link',
-      'md-emoji',
-      'md-object',
-      'md-participant',
-    ]) {
+    // Кнопок «Дата» и «Ссылка» больше нет и в чатах (11.12.2026): владелец
+    // не видел им применения нигде, а в чате — тем более.
+    for (const button of ['md-bold', 'md-emoji', 'md-object', 'md-participant']) {
       expect(
         wrapper.find(`[data-test="message-input"] [data-test="${button}"]`).exists(),
       ).toBe(true)
+    }
+
+    for (const button of ['md-date', 'md-link']) {
+      expect(
+        wrapper.find(`[data-test="message-input"] [data-test="${button}"]`).exists(),
+      ).toBe(false)
     }
   })
 
@@ -430,8 +431,8 @@ describe('ConversationThread', () => {
     expect(
       wrapper.find('[data-test="message-input"] [data-test="md-participant"]').exists(),
     ).toBe(false)
-    // Оформление и ссылка работают без сети — они остаются.
-    for (const button of ['md-date', 'md-bold', 'md-link', 'md-emoji']) {
+    // Оформление и смайлики работают без сети — они остаются.
+    for (const button of ['md-bold', 'md-emoji']) {
       expect(
         wrapper.find(`[data-test="message-input"] [data-test="${button}"]`).exists(),
       ).toBe(true)
@@ -484,7 +485,6 @@ describe('ConversationThread', () => {
     expect(wrapper.find('[data-test="message-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="message-send"]').exists()).toBe(false)
     expect(form.find('[data-test="md-bold"]').exists()).toBe(true)
-    expect(form.find('[data-test="md-date"]').exists()).toBe(true)
     expect(form.find('[data-test="md-emoji"]').exists()).toBe(true)
     expect(form.find('[data-test="md-object"]').exists()).toBe(true)
     expect(form.find('[data-test="md-editor"]').text()).toContain('Опечатка')

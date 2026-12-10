@@ -318,6 +318,16 @@ onMounted(load)
  */
 let stopLive: (() => void) | null = null
 
+/**
+ * Счётчик правок альманаха (11.12.2026).
+ *
+ * «Гостевая» — оболочка секции: сама она альманах не читает, но получает
+ * кадры `scope = 'almanac'` и передаёт счётчик в `TripAlmanac`, чтобы
+ * секция перечитала `GET /almanac`. Шапку похода не трогаем: у неё своё
+ * событие `trip`.
+ */
+const almanacVersion = ref(0)
+
 async function refreshGuest(): Promise<void> {
   if (isLoading.value) return
 
@@ -338,6 +348,13 @@ watch(
     stopLive = subscribeTripEvents(
       tripId,
       (event) => {
+        if (event.scope === 'almanac') {
+          // Своё же действие секция уже получила ответом на запрос, но
+          // лишний `GET /almanac` дешевле, чем пропущенная чужая правка.
+          almanacVersion.value += 1
+          return
+        }
+
         if (event.scope !== 'trip') return
         void refreshGuest()
       },
@@ -535,7 +552,11 @@ onUnmounted(() => {
         без требования завершения — иначе шаг отмены не дал бы того, что
         заказчик назвал доступным.
       -->
-      <TripAlmanac v-if="trip.completedAt || trip.cancelledAt" :trip="trip" />
+      <TripAlmanac
+        v-if="trip.completedAt || trip.cancelledAt"
+        :trip="trip"
+        :live-version="almanacVersion"
+      />
     </template>
   </section>
 </template>

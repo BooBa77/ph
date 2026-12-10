@@ -117,7 +117,7 @@ function makeRouter(): Router {
   })
 }
 
-async function mountTrip(path = '/trips/1') {
+async function mountTrip(path = '/trips/1', flush: () => Promise<unknown> = flushPromises) {
   const router = makeRouter()
   await router.push(path)
   await router.isReady()
@@ -141,8 +141,8 @@ async function mountTrip(path = '/trips/1') {
     },
   })
 
-  await flushPromises()
-  await flushPromises()
+  await flush()
+  await flush()
 
   return { wrapper, router }
 }
@@ -153,6 +153,9 @@ describe('TripView и мобильное меню', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    // Вопрос о присутствии помнит ответ и паузу в localStorage — иначе
+    // тесты влияли бы друг на друга.
+    window.localStorage.clear()
     mocks.getTrip.mockResolvedValue(TRIP)
     mocks.fetchTripTabs.mockResolvedValue(permissions())
     mocks.listParticipants.mockResolvedValue([])
@@ -449,7 +452,7 @@ describe('TripView и мобильное меню', () => {
   const daysFromNow = (days: number): string =>
     new Date(Date.now() + days * 86_400_000).toISOString()
 
-  it('поход начался — спрашивает, стартанул ли я, и ставит «на маршруте»', async () => {
+  it('поход начался — модалка спрашивает и ставит «на маршруте»', async () => {
     mocks.getTrip.mockResolvedValue({
       ...TRIP,
       startsAt: daysFromNow(-1),
@@ -462,14 +465,118 @@ describe('TripView и мобильное меню', () => {
 
     const { wrapper } = await mountTrip()
 
-    expect(wrapper.get('[data-test="presence-question-text"]').text()).toContain('уже стартанул')
+    // Модалка, а не строка в разделе (11.12.2026).
+    expect(wrapper.get('[data-test="presence-question-text"]').text()).toContain(
+      'Поход «Витязь» начался. Ты на маршруте?',
+    )
 
-    await wrapper.get('[data-test="presence-start"]').trigger('click')
+    await wrapper.get('[data-test="presence-primary"]').trigger('click')
     await flushPromises()
 
     expect(mocks.setTripPresence).toHaveBeenCalledWith('1', 'u-1', 'route')
     // Ответ получен — вопрос больше не висит.
     expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+  })
+
+  it('«Ещё не вышел» — ответ: вопрос закрыт до смены дат', async () => {
+    mocks.getTrip.mockResolvedValue({
+      ...TRIP,
+      startsAt: daysFromNow(-1),
+      endsAt: daysFromNow(2),
+    })
+    mocks.listParticipants.mockResolvedValue([me()])
+
+    const first = await mountTrip()
+    await first.wrapper.get('[data-test="presence-later"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.setTripPresence).not.toHaveBeenCalled()
+    expect(first.wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+
+    // Перезагрузка не возвращает вопрос: ответ запомнен на устройстве.
+    first.wrapper.unmount()
+    const again = await mountTrip()
+    expect(again.wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+
+    // Даты сдвинули — перекличка новая, и вопрос возвращается сам.
+    again.wrapper.unmount()
+    mocks.getTrip.mockResolvedValue({
+      ...TRIP,
+      startsAt: daysFromNow(-2),
+      endsAt: daysFromNow(3),
+    })
+    const shifted = await mountTrip()
+    expect(shifted.wrapper.find('[data-test="presence-question"]').exists()).toBe(true)
+  })
+
+  it('закрыл крестиком — пауза 30 минут, переживает перезагрузку', async () => {
+    mocks.getTrip.mockResolvedValue({
+      ...TRIP,
+      startsAt: daysFromNow(-1),
+      endsAt: daysFromNow(2),
+    })
+    mocks.listParticipants.mockResolvedValue([me()])
+
+    const first = await mountTrip()
+    await first.wrapper.get('[data-test="presence-close"]').trigger('click')
+    await flushPromises()
+
+    const stored = JSON.parse(
+      window.localStorage.getItem('ph.trip.presence.start.1') ?? '{}',
+    ) as { snoozedUntil?: number }
+    expect(stored.snoozedUntil).toBeGreaterThan(Date.now() + 29 * 60 * 1000)
+
+    first.wrapper.unmount()
+    const again = await mountTrip()
+    expect(again.wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+
+    // Пауза вышла — вопрос снова здесь.
+    again.wrapper.unmount()
+    window.localStorage.setItem(
+      'ph.trip.presence.start.1',
+      JSON.stringify({ snoozedUntil: Date.now() - 1000, answeredFor: null }),
+    )
+    const resumed = await mountTrip()
+    expect(resumed.wrapper.find('[data-test="presence-question"]').exists()).toBe(true)
+  })
+
+  it('пауза оканчивается по таймеру: вопрос возвращается без перезагрузки', async () => {
+    // `flushPromises` подделывает setTimeout, поэтому при включённых
+    // фейковых часах крутим только микрозадачи.
+    const microtasks = async (): Promise<void> => {
+      for (let step = 0; step < 20; step += 1) await Promise.resolve()
+    }
+
+    vi.useFakeTimers()
+    try {
+      mocks.getTrip.mockResolvedValue({
+        ...TRIP,
+        startsAt: daysFromNow(-1),
+        endsAt: daysFromNow(2),
+      })
+      mocks.listParticipants.mockResolvedValue([me()])
+
+      // Пауза ещё идёт: вопрос закрыт.
+      window.localStorage.setItem(
+        'ph.trip.presence.start.1',
+        JSON.stringify({ snoozedUntil: Date.now() + 60_000, answeredFor: null }),
+      )
+
+      const { wrapper } = await mountTrip('/trips/1', microtasks)
+      await microtasks()
+      expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+
+      // Полминуты таймера — рано, ещё полминуты — пауза вышла.
+      vi.advanceTimersByTime(30_000)
+      await microtasks()
+      expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+
+      vi.advanceTimersByTime(30_000)
+      await microtasks()
+      expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('после окончания похода спрашивает о возвращении', async () => {
@@ -485,12 +592,36 @@ describe('TripView и мобильное меню', () => {
 
     const { wrapper } = await mountTrip()
 
-    expect(wrapper.get('[data-test="presence-question-text"]').text()).toContain('вернулся')
+    expect(wrapper.get('[data-test="presence-question-text"]').text()).toContain(
+      'Поход «Витязь» закончился. Ты вернулся?',
+    )
 
-    await wrapper.get('[data-test="presence-returned"]').trigger('click')
+    await wrapper.get('[data-test="presence-primary"]').trigger('click')
     await flushPromises()
 
     expect(mocks.setTripPresence).toHaveBeenCalledWith('1', 'u-1', 'returned')
+  })
+
+  it('не отметившему выход после похода — «Ты был в походе?»', async () => {
+    mocks.getTrip.mockResolvedValue({
+      ...TRIP,
+      startsAt: daysFromNow(-5),
+      endsAt: daysFromNow(-1),
+    })
+    mocks.listParticipants.mockResolvedValue([me({ presenceStatus: 'none' })])
+
+    const { wrapper } = await mountTrip()
+
+    expect(wrapper.get('[data-test="presence-question-text"]').text()).toContain(
+      'Ты был в походе?',
+    )
+
+    // «Меня не было» — только память устройства: состав не правим.
+    await wrapper.get('[data-test="presence-later"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
+    expect(mocks.setTripPresence).not.toHaveBeenCalled()
   })
 
   it('пока поход идёт, «Я вернулся» — кнопка, а не вопрос', async () => {
@@ -520,7 +651,7 @@ describe('TripView и мобильное меню', () => {
 
     // Защита от миссклика: «Я вернулся» без связи не показываем.
     expect(wrapper.find('[data-test="presence-return-row"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="presence-returned"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
   })
 
   it('без связи вопрос о возвращении после похода не задаётся', async () => {
@@ -537,18 +668,16 @@ describe('TripView и мобильное меню', () => {
     expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
   })
 
-  it('отложенный вопрос не показывается до следующего входа', async () => {
+  it('после завершения похода вопрос присутствия не показывается', async () => {
     mocks.getTrip.mockResolvedValue({
       ...TRIP,
-      startsAt: daysFromNow(-1),
-      endsAt: daysFromNow(2),
+      startsAt: daysFromNow(-5),
+      endsAt: daysFromNow(-1),
+      completedAt: daysFromNow(0),
     })
-    mocks.listParticipants.mockResolvedValue([me()])
+    mocks.listParticipants.mockResolvedValue([me({ presenceStatus: 'route' })])
 
     const { wrapper } = await mountTrip()
-
-    await wrapper.get('[data-test="presence-later"]').trigger('click')
-    await flushPromises()
 
     expect(wrapper.find('[data-test="presence-question"]').exists()).toBe(false)
   })
@@ -575,10 +704,32 @@ describe('TripView и мобильное меню', () => {
     const { wrapper } = await mountTrip()
 
     expect(wrapper.get('[data-test="completion-question-text"]').text()).toContain(
-      '«Витязь» благополучно вернулись. Поход состоялся?',
+      'благополучно вернулись. Поход состоялся?',
     )
     // Пока не ответили, кнопки в разделе нет: решение за вопросом.
     expect(wrapper.find('[data-test="complete-trip"]').exists()).toBe(false)
+  })
+
+  it('кто не отметился, вопрос называет словами, но завершать не мешает', async () => {
+    mocks.getTrip.mockResolvedValue(readyToComplete())
+    mocks.listParticipants.mockResolvedValue([
+      me({ presenceStatus: 'returned' }),
+      me({
+        userId: 'u-2',
+        displayName: 'Анна',
+        isOrganizer: false,
+        presenceStatus: 'route',
+      }),
+    ])
+
+    const { wrapper } = await mountTrip()
+
+    // 11.12.2026: «автор нажал „Поход состоялся“ — значит всё, люди дома»,
+    // но кого он закрывает, автор должен видеть.
+    expect(wrapper.get('[data-test="completion-question-text"]').text()).toContain(
+      'Анна не отметил(а) возвращение — завершить поход всё равно?',
+    )
+    expect(wrapper.find('[data-test="completion-yes"]').exists()).toBe(true)
   })
 
   it('«Да» завершает поход: правки закрываются, вопрос исчезает', async () => {

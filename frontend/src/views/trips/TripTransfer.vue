@@ -239,8 +239,14 @@ watch(tripDatesKey, () => {
    * Даты поменялись при открытой вкладке (SSE или своя правка в другой
    * вкладке браузера) — тревога та же, что и от экрана правки: рейсы сервер
    * сдвинул, а билеты покупались на прежние числа (19.11.2026).
+   *
+   * **Тревога адресная** (11.12.2026). Владелец: Анна видела плашку после
+   * того, как Сергей уже поправил рейсы, — тревога жила в памяти каждого
+   * устройства. Поднимать её может только тот, у кого право вкладки
+   * «Трансфер» (`plan.canEdit`): он и есть тот, кто едет проверять билеты.
+   * Остальные новую раскладку просто видят.
    */
-  armTransferDatesAlert(props.trip.id)
+  if (canEditTab.value) armTransferDatesAlert(props.trip.id)
 
   if (legDraft.value !== null || isSaving.value) return
   void load()
@@ -283,6 +289,17 @@ async function clearSectionNotifications(): Promise<void> {
 
 function onTransferEvent(event: { scope: string; actorId: string }): void {
   if (event.scope !== 'transfer') return
+
+  /**
+   * Кто-то поправил план — тревоге «даты сдвинулись, проверьте трансферы»
+   * больше нечего делать (11.12.2026). Снимаем до проверки автора: своя
+   * правка тоже означает «рейсы проверены», иначе плашка висела бы
+   * у того, кто её и закрыл своим действием.
+   */
+  if (transferDatesAlert(props.trip.id)) {
+    clearTransferDatesAlert(props.trip.id)
+  }
+
   if (event.actorId === meId.value) return
   if (legDraft.value !== null || isSaving.value) return
 

@@ -39,7 +39,7 @@ import {
   type PhotoPreviews,
 } from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
-import { tripDayNumber, tripDayText } from '@/utils/tripDay'
+import { tripDayNumber } from '@/utils/tripDay'
 
 /**
  * Вкладка «Дневник» (16.11.2026).
@@ -140,23 +140,12 @@ const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
 const editEditor = ref<InstanceType<typeof MarkdownEditor> | null>(null)
 
 /**
- * Подпись кнопки дня на сейчас: «День 3» в походе, «До старта 3 дня» до него.
+ * Подписи и адреса упоминаний: без них `[[user:ID]]` показался бы uuid.
  *
- * `nowAt` тикает раз в минуту, иначе страница, открытая в подготовке,
- * показывала бы вчерашний отсчёт до перезагрузки, а в момент старта кнопка
- * не переключилась бы на номер дня.
+ * Кнопки «Время», «Дата» и «День» убраны (11.12.2026): владелец сказал,
+ * что датой и временем пользовались только здесь, а в ленте они и так
+ * видны у записи. Остались участники — их в текст так просто не впишешь.
  */
-const nowAt = ref(new Date())
-const dayText = computed(() => tripDayText(props.trip, nowAt.value))
-const dayTitle = computed(() => {
-  if (dayText.value !== null) return `Вставить «${dayText.value}»`
-
-  return props.trip.cancelledAt
-    ? 'Поход отменён — дня похода нет'
-    : 'У похода нет даты начала'
-})
-
-/** Подписи и адреса упоминаний: без них `[[user:ID]]` показался бы uuid. */
 const mentionNames = computed<Record<string, string>>(() =>
   Object.fromEntries(
     participants.value.map((person) => [
@@ -802,42 +791,24 @@ function openPhoto(url: string): void {
 
 // ───────────────────────────── вставки ─────────────────────────────
 
-/** Время в том виде, как его пишут в дневнике: «14:35». */
-function insertTime(): void {
-  editor.value?.insertText(
-    new Date().toLocaleTimeString('ru-RU', {
-      hour: '2-digit',
-      minute: '2-digit',
-    }),
-  )
-}
-
-/** Дата числами: «16.11.2026» — так её и пишут в бумажном дневнике. */
-function insertDate(): void {
-  editor.value?.insertText(
-    new Date().toLocaleDateString('ru-RU', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    }),
-  )
-}
-
-function insertDay(): void {
-  // Считаем заново на момент нажатия: тик раз в минуту мог не успеть
-  // переключить подпись ровно в полночь или в момент старта похода.
-  const text = tripDayText(props.trip, new Date())
-  if (text === null) return
-  editor.value?.insertText(text)
-}
-
-// ─────────────────────────── разное ───────────────────────────
+/**
+ * Вставки времени, даты и дня похода убраны (11.12.2026).
+ *
+ * Владелец после живой проверки: «убрать кнопки „Время“, „Дата“, „День“» —
+ * ими вставляли дату только в Дневнике, а в ленте у записи и так стоят
+ * дата и время. Осталась кнопка «Изображение» и упоминания участников:
+ * их в текст не впишешь руками.
+ */
 
 function bodyHtml(entry: TripDiaryEntry): string {
   return markdownToHtml(entry.body, mentionNames.value, mentionLinks.value, {
     // Фото, которое ещё ждёт отправки, показываем превью из IndexedDB:
     // серверного файла в этот момент нет.
     previews: photoPreviews.value,
+    // В ленте фото — миниатюра 120×120 (11.12.2026): полноширинный блок
+    // 400×400 занимал экран целиком. Полный размер — кликом: обработчик
+    // клика по `img[data-photo-img]` открывает PhotoLightbox.
+    thumbnails: true,
   })
 }
 
@@ -902,8 +873,6 @@ let unsubscribe: () => void = () => {}
  * Минуты хватает: и то и другое человек замечает на следующей записи,
  * а лишние перерисовки в ленте дневника не нужны.
  */
-let dayClock: ReturnType<typeof setInterval> | undefined
-
 onMounted(() => {
   void load().then(() => {
     if (offline.isOnline) void flush()
@@ -912,16 +881,11 @@ onMounted(() => {
 
   unsubscribe = subscribeTripEvents(props.trip.id, onTripEvent, 'diary')
   document.addEventListener('visibilitychange', onVisibility)
-
-  dayClock = setInterval(() => {
-    nowAt.value = new Date()
-  }, 60_000)
 })
 
 onUnmounted(() => {
   unsubscribe()
   document.removeEventListener('visibilitychange', onVisibility)
-  if (dayClock) clearInterval(dayClock)
   revokeLocalPhotoUrls()
   clearDraftPreviews()
   lightboxSrc.value = null
@@ -1153,45 +1117,18 @@ watch(
 
     <form v-else class="flex flex-col gap-2 border-t border-border px-4 py-3" @submit.prevent="addEntry">
       <!--
-        Кнопки вставок: текст ставится в курсор, а не в конец записи.
-        До старта «День N» не выключен, а отсчитывает: «До старта 3 дня».
+        Кнопки времени, даты и дня похода убраны (11.12.2026): в ленте
+        у записи и так стоят дата и время, а вставлять их в текст было
+        незачем. Из вставок остались фото и упоминания участников.
       -->
       <div class="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-xs text-text transition-colors hover:border-primary hover:text-primary"
-          data-test="diary-insert-time"
-          @click="insertTime"
-        >
-          Время
-        </button>
-
-        <button
-          type="button"
-          class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-xs text-text transition-colors hover:border-primary hover:text-primary"
-          data-test="diary-insert-date"
-          @click="insertDate"
-        >
-          Дата
-        </button>
-
-        <button
-          type="button"
-          class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-xs text-text transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="dayText === null"
-          :title="dayTitle"
-          data-test="diary-insert-day"
-          @click="insertDay"
-        >
-          {{ dayText ?? 'День похода' }}
-        </button>
-
         <!--
-          «Изображение» (07.12.2026): иконка, а не текст — рядом с «Время»,
-          «Дата», «День». Фото встаёт в текст на место курсора блоком
-          на всю ширину, как иллюстрация в книге. До 10 фото на участника
-          похода; multiple: на телефоне браузер сам предложит камеру
-          или галерею.
+          «Изображение» (07.12.2026): иконка, а не текст. Фото встаёт
+          в текст на место курсора блоком на всю ширину — в редакторе так
+          удобнее править; в ленте тот же блок показывается миниатюрой
+          120×120 (11.12.2026), полный размер — кликом. До 10 фото
+          на участника похода; multiple: на телефоне браузер сам предложит
+          камеру или галерею.
         -->
         <button
           type="button"
@@ -1226,7 +1163,7 @@ watch(
         :mentions="mentionNames"
         :photo-previews="photoPreviews"
         min-height="6rem"
-        placeholder="Что запомнилось? Время, дата, день похода и участник вставляются кнопками."
+        placeholder="Что запомнилось? Участника можно вставить кнопкой «Участник»."
       />
 
       <button

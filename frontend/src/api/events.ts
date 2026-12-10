@@ -36,7 +36,7 @@ import { useAuthStore } from '@/stores/auth'
 
 /**
  * Что изменилось: снаряжение, чек-листы, деньги, питание, дневник, ночёвки,
- * трансфер или свойства самого похода.
+ * трансфер, альманах или свойства самого похода.
  */
 export type TripEventScope =
   | 'gear'
@@ -46,6 +46,7 @@ export type TripEventScope =
   | 'diary'
   | 'route'
   | 'transfer'
+  | 'almanac'
   | 'trip'
 
 /** Адрес потока: у «Снаряжения», «Бухгалтерии», «Питания» и «Дневника» свои контроллеры. */
@@ -240,7 +241,9 @@ export function parseAnnouncesFrame(frame: string): AnnouncesEvent | null {
  * молча выбрасывались, и подписка «Дневника» была мёртвой. `trip` —
  * свойства похода для шапки страницы. `transfer` — вкладка «Трансфер»
  * (10.12.2026): та же ошибка, что с дневником, только в другую сторону —
- * `scope` не было ни в типе, ни в подписке.
+ * `scope` не было ни в типе, ни в подписке. `almanac` — общий текст
+ * «Гостевой» (11.12.2026): правка в одном окне не появлялась у другого
+ * участника без перезагрузки.
  */
 const TRIP_EVENT_SCOPES: readonly TripEventScope[] = [
   'gear',
@@ -250,6 +253,7 @@ const TRIP_EVENT_SCOPES: readonly TripEventScope[] = [
   'diary',
   'route',
   'transfer',
+  'almanac',
   'trip',
 ]
 

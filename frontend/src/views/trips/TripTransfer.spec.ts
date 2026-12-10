@@ -494,6 +494,69 @@ describe('TripTransfer', () => {
     expect(legCard(wrapper, '1')!.classes()).not.toContain('border-red-500')
   })
 
+  it('тревога адресная: без права вкладки даты её не поднимают (11.12.2026)', async () => {
+    // Владелец: Анна видела алую плашку после того, как Сергей уже поправил
+    // рейсы. Тревога жила в памяти каждого устройства. Поднимает её только
+    // тот, у кого право вкладки «Трансфер» (`plan.canEdit`).
+    const dated: Trip = {
+      ...TRIP,
+      startsAt: '2026-12-01T00:00:00.000Z',
+      endsAt: '2026-12-05T00:00:00.000Z',
+    }
+
+    const wrapper = await mountTransfer(makePlan({ canEdit: false }), [], dated)
+
+    await wrapper.setProps({
+      trip: {
+        ...dated,
+        startsAt: '2026-12-03T00:00:00.000Z',
+        endsAt: '2026-12-07T00:00:00.000Z',
+      },
+    })
+    await flushPromises()
+
+    expect(transferDatesAlert('1')).toBe(false)
+    expect(wrapper.find('[data-test="transfer-dates-alert"]').exists()).toBe(false)
+  })
+
+  it('правка плана снимает тревогу без «Проверил» и без перезагрузки', async () => {
+    const handlers: Array<(event: { scope: string; actorId: string }) => void> = []
+
+    mocks.subscribeTripEvents.mockImplementation(
+      (_tripId: string, onEvent: (event: { scope: string; actorId: string }) => void) => {
+        handlers.push(onEvent)
+        return () => undefined
+      },
+    )
+
+    const dated: Trip = {
+      ...TRIP,
+      startsAt: '2026-12-01T00:00:00.000Z',
+      endsAt: '2026-12-05T00:00:00.000Z',
+    }
+
+    const wrapper = await mountTransfer(makePlan(), [], dated)
+
+    await wrapper.setProps({
+      trip: {
+        ...dated,
+        startsAt: '2026-12-03T00:00:00.000Z',
+        endsAt: '2026-12-07T00:00:00.000Z',
+      },
+    })
+    await flushPromises()
+
+    expect(transferDatesAlert('1')).toBe(true)
+
+    // Кто-то поправил рейс — план перечитан, тревога снята.
+    const emit = handlers[0] as (event: { scope: string; actorId: string }) => void
+    emit({ scope: 'transfer', actorId: 'u-other' })
+    await flushPromises()
+
+    expect(transferDatesAlert('1')).toBe(false)
+    expect(wrapper.find('[data-test="transfer-dates-alert"]').exists()).toBe(false)
+  })
+
   it('заброска вне новых дат подкрашена, рейсы в датах — нет', async () => {
     const plan = makePlan()
     plan.legs = [
