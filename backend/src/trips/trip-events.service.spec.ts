@@ -103,6 +103,20 @@ describe('TripEventsService', () => {
     subscription.unsubscribe();
   });
 
+  it('событие «Трансфера» несёт свой scope (10.12.2026)', () => {
+    const service = new TripEventsService(new AnnouncesEventsService());
+    const received: TripEvent[] = [];
+
+    const subscription = service.stream('5298').subscribe((event) => received.push(event));
+    service.emitTransfer('5298', 'user-10');
+
+    expect(received).toEqual([
+      { scope: 'transfer', actorId: 'user-10', at: expect.any(String) },
+    ]);
+
+    subscription.unsubscribe();
+  });
+
   it('событие свойств похода идёт своим scope «trip» (19.11.2026)', () => {
     const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];

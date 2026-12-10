@@ -2216,5 +2216,71 @@ describe('Трансфер похода (e2e)', () => {
         after.filter((card) => card.recipient_user_id === driverId),
       ).toHaveLength(0);
     });
+
+    it('потеря места «обратно» — карточки «не на чем ехать» нет (10.12.2026)', async () => {
+      // До этого шага у участника уже висит «проблемы с транспортом»:
+      // он потерял место «туда». Потеря обратного места ничего не меняет.
+      expect(
+        (await cardsOf('transfer_lost')).filter(
+          (card) => card.recipient_user_id === memberId,
+        ),
+      ).toHaveLength(1);
+
+      await join(busId, memberToken);
+      await remove(busId, memberId, organizerToken);
+
+      const cards = (await cardsOf('transfer_lost')).filter(
+        (card) => card.recipient_user_id === memberId,
+      );
+      expect(cards).toHaveLength(1);
+      expect(cards[0].dedup_key).toBe(`transfer_lost:${notifyTripId}`);
+    });
+
+    it('общая карточка «Трансфер: произошли изменения» — составу, не автору', async () => {
+      // Сначала снимаем прежние карточки организатора: они могли остаться
+      // от действий состава, и «автору не приходит» иначе не проверить.
+      await request(app.getHttpServer())
+        .post('/api/notifications/dismiss-section')
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({ tripId: notifyTripId, tab: 'transfer' })
+        .expect(200);
+
+      // Правка рейса организатором: остальным составом карточка нужна,
+      // автору — нет, он и так видит ответ своего запроса.
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${notifyTripId}/transfer/legs/${busId}`)
+        .set('Authorization', `Bearer ${organizerToken}`)
+        .send({ note: 'проверить билеты' })
+        .expect(200);
+
+      const cards = await cardsOf('transfer_changed');
+      expect(cards.length).toBeGreaterThan(0);
+      expect(cards[0].title).toBe('Трансфер: произошли изменения');
+      expect(cards[0].dedup_key).toBe(`transfer_changed:${notifyTripId}`);
+      expect(
+        cards.filter((card) => card.recipient_user_id === driverId),
+      ).toHaveLength(1);
+      expect(
+        cards.filter((card) => card.recipient_user_id === organizerId),
+      ).toHaveLength(0);
+    });
+
+    it('вход в раздел снимает карточки раздела (10.12.2026)', async () => {
+      const dismissed = await request(app.getHttpServer())
+        .post('/api/notifications/dismiss-section')
+        .set('Authorization', `Bearer ${driverToken}`)
+        .send({ tripId: notifyTripId, tab: 'transfer' })
+        .expect(200);
+
+      expect((dismissed.body as { removed: number }).removed).toBeGreaterThan(0);
+
+      const left = await dataSource.query(
+        `SELECT "kind" FROM "notifications"
+          WHERE "trip_id" = $1 AND "recipient_user_id" = $2
+            AND "kind" IN ('transfer_changed', 'transfer_lost', 'transfer_seat')`,
+        [notifyTripId, driverId],
+      );
+      expect(left).toHaveLength(0);
+    });
   });
 });

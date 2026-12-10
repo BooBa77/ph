@@ -196,6 +196,38 @@ export class ReadAllNotificationsResultDto {
   left: number;
 }
 
+/**
+ * Тело `POST /api/notifications/dismiss-section` (10.12.2026).
+ *
+ * «Вошёл в раздел — карточки раздела уходят». `tab` — код вкладки
+ * (`transfer`), а не список видов: какие виды относятся к разделу, знает
+ * сервер (`SECTION_NOTIFICATION_KINDS`), и клиент не должен дублировать
+ * это знание.
+ */
+export class DismissSectionNotificationsDto {
+  @ApiProperty({ description: 'Поход, в разделе которого снять карточки' })
+  @IsString()
+  @Matches(/^\d+$/, { message: 'Поход должен быть числовым идентификатором' })
+  tripId: string;
+
+  @ApiProperty({
+    description: 'Код раздела: transfer — «Трансфер»',
+    example: 'transfer',
+  })
+  @IsString()
+  @Matches(/^[a-zA-Z][a-zA-Z0-9]*$/, {
+    message: 'Код раздела — латиница и цифры, без пробелов',
+  })
+  tab: string;
+}
+
+/** Ответ «снять карточки раздела»: сколько удалено. */
+export class DismissSectionNotificationsResultDto {
+  @ApiProperty({ description: 'Сколько карточек раздела снято' })
+  removed: number;
+}
+
+
 /** Тело `POST /api/notifications/:id/archive`. */
 export class ArchiveNotificationDto {
   @ApiProperty({

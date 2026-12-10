@@ -19,6 +19,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import {
   ArchiveNotificationDto,
+  DismissSectionNotificationsDto,
+  DismissSectionNotificationsResultDto,
   NotificationListDto,
   ReadAllNotificationsDto,
   ReadAllNotificationsResultDto,
@@ -70,6 +72,34 @@ export class NotificationsController {
     @Body() dto: ReadAllNotificationsDto,
   ): Promise<ReadAllNotificationsResultDto> {
     return this.notificationsService.readAll(authUser.id, dto.tripId);
+  }
+
+  /**
+   * «Вошёл в раздел» — карточки этого раздела больше не висят (10.12.2026).
+   *
+   * Заказчик: уведомление не должно отображаться тому, кто уже в разделе
+   * «Трансфер», и при переходе в раздел карточки по нему снимаются сами.
+   * Удаление, а не архив: человек увидел раскладку своими глазами — карточка
+   * сделала своё дело, а новое изменение заведёт её заново.
+   *
+   * Действие над **своими** карточками, поэтому `tripId` в теле, а не
+   * в пути: чужих здесь нет по определению.
+   */
+  @Post('dismiss-section')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Снять карточки раздела, в который вошёл человек' })
+  @ApiOkResponse({ type: DismissSectionNotificationsResultDto })
+  async dismissSection(
+    @CurrentUser() authUser: AuthUser,
+    @Body() dto: DismissSectionNotificationsDto,
+  ): Promise<DismissSectionNotificationsResultDto> {
+    return {
+      removed: await this.notificationsService.dismissTripSection(
+        authUser.id,
+        dto.tripId,
+        dto.tab,
+      ),
+    };
   }
 
   /**

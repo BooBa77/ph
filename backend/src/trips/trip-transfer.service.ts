@@ -22,6 +22,7 @@ import { TripParticipant } from './entities/trip-participant.entity';
 import { Vehicle } from './entities/vehicle.entity';
 import { Trip } from './entities/trip.entity';
 import { NotificationsService } from './notifications.service';
+import { TripEventsService } from './trip-events.service';
 import { User } from '../users/entities/user.entity';
 import {
   TRANSFER_PERSONAL_MODES,
@@ -103,6 +104,13 @@ export class TripTransferService {
      * `NotificationsService`.
      */
     private readonly notifications: NotificationsService,
+    /**
+     * Живые события вкладки (10.12.2026). Замечание владельца после живой
+     * проверки «Порожистого»: изменение, сделанное в одном окне, не
+     * появлялось в другом без перезагрузки — у сервиса не было ни одного
+     * эмиттера. Сигнал шлётся после каждой мутации: рейс, посадка, уход.
+     */
+    private readonly events: TripEventsService,
   ) {}
 
   // ───────────────────────────── чтение ─────────────────────────────
@@ -268,14 +276,20 @@ export class TripTransferService {
        * правда (§3.11). Бывает это не только когда он заводит авто сам:
        * организатор мог завести карточку на него, и карточка потери
        * снимается у того, кому место и досталось.
+       *
+       * **Только «туда»** (10.12.2026): место в обратном рейсе не отвечает
+       * на вопрос «как группа доедет до начала маршрута». Заброска — тоже
+       * не ответ: это внутренний переезд, а не дорога от дома (§1.0).
        */
-      this.notifications.emitChanged(
-        await this.notifications.dropTransferLost(
-          manager,
-          String(trip.id),
-          ownerUserId,
-        ),
-      );
+      if (leg.direction === 'there' && !leg.isStage) {
+        this.notifications.emitChanged(
+          await this.notifications.dropTransferLost(
+            manager,
+            String(trip.id),
+            ownerUserId,
+          ),
+        );
+      }
     }
 
     /**
@@ -284,6 +298,8 @@ export class TripTransferService {
      * рейсе людей можно менять, и на прямой это не влияет.
      */
     if (leg.isRoundTrip) await this.createMirror(manager, trip, leg);
+
+    await this.transferChanged(manager, trip, userId);
 
     return this.buildPlan(manager, trip, userId);
   }
@@ -597,6 +613,8 @@ export class TripTransferService {
     await this.syncMirrorTransport(manager, leg);
     await this.syncMoneyToMirror(manager, leg);
 
+    await this.transferChanged(manager, trip, userId);
+
     return this.buildPlan(manager, trip, userId);
   }
 
@@ -625,9 +643,16 @@ export class TripTransferService {
      * Пара «туда-обратно» удаляется целиком, поэтому её состав тоже в счёте.
      */
     const mirror = await this.mirrorOf(manager, leg);
-    const lost = await this.seatHolders(
-      manager,
-      mirror === null ? [leg] : [leg, mirror],
+    const removed = mirror === null ? [leg] : [leg, mirror];
+    const lost = await this.seatHolders(manager, removed);
+
+    /**
+     * «Не на чем ехать» — только про дорогу **туда** (10.12.2026, §3.11).
+     * Пара «туда-обратно» удаляется целиком, и место в «туда» потеряно,
+     * даже если рейс, с которого человек ушёл, был обратным.
+     */
+    const lostThere = removed.some(
+      (row) => row.direction === 'there' && !row.isStage,
     );
 
     await manager.delete(TripTransferLeg, { id: leg.id });
@@ -638,9 +663,13 @@ export class TripTransferService {
       lost,
       userId,
       mirror === null ? [leg.id] : [leg.id, mirror.id],
+      lostThere,
     );
 
     this.notifications.emitChanged([...new Set(recipients)]);
+
+    // Общая карточка — тем, кто не получил личную «проблемы с транспортом».
+    await this.transferChanged(manager, trip, userId, recipients);
 
     return this.buildPlan(manager, trip, userId);
   }
@@ -701,6 +730,8 @@ export class TripTransferService {
 
     this.notifications.emitChanged([...new Set(seated)]);
 
+    await this.transferChanged(manager, trip, userId, seated);
+
     return this.buildPlan(manager, trip, userId);
   }
 
@@ -758,6 +789,8 @@ export class TripTransferService {
 
     this.notifications.emitChanged([...new Set(seated)]);
 
+    await this.transferChanged(manager, trip, userId, seated);
+
     return this.buildPlan(manager, trip, userId);
   }
 
@@ -808,6 +841,8 @@ export class TripTransferService {
 
     this.notifications.emitChanged([...new Set(seated)]);
 
+    await this.transferChanged(manager, trip, userId, seated);
+
     return this.buildPlan(manager, trip, userId);
   }
 
@@ -854,7 +889,14 @@ export class TripTransferService {
      * Сам ушёл — карточки нет: из получателей его исключает `actorUserId`.
      * «Билет» снимается в любом случае (26.11.2026): место в этой машине
      * больше не его, и держать карточку «твой билет» рядом с потерей нельзя.
+     *
+     * «Не на чем ехать» — только про дорогу **туда** (10.12.2026): ушёл
+     * с обратного рейса, а «туда» едет — терять ему нечего.
      */
+    const lostThere = [leg, mirror].some(
+      (row) => row !== null && row.direction === 'there' && !row.isStage,
+    );
+
     const recipients =
       row.status === 'accepted'
         ? await this.reportSeatsLost(
@@ -863,10 +905,14 @@ export class TripTransferService {
             [targetUserId],
             userId,
             mirror === null ? [leg.id] : [leg.id, mirror.id],
+            lostThere,
           )
         : [];
 
     this.notifications.emitChanged([...new Set(recipients)]);
+
+    // Общая карточка — тем, кто не получил личную «проблемы с транспортом».
+    await this.transferChanged(manager, trip, userId, recipients);
 
     return this.buildPlan(manager, trip, userId);
   }
@@ -1900,12 +1946,16 @@ export class TripTransferService {
   }
 
   /**
-   * Есть ли у человека принятое место в личной машине этого похода.
+   * Есть ли у человека принятое место в дороге **«туда»** (10.12.2026).
    *
-   * Спрашивается **после** удаления: ушёл из «туда» — обратное могло
-   * остаться, и тогда «не на чем ехать» будет ложью.
+   * Спрашивается **после** удаления: ушёл из одной машины, но сидит
+   * в другой — «не на чем ехать» будет ложью. Считается любое место в рейсе
+   * «туда», а не только личный автомобиль: на поезде и автобусе человек
+   * тоже едет, и до начала маршрута он доехал. Заброска не считается —
+   * это внутренний переезд (§1.0), а не дорога от дома; обратный рейс
+   * тоже: он отвечает на другой вопрос.
    */
-  private async hasCarSeat(
+  private async hasThereSeat(
     manager: EntityManager,
     tripId: string,
     userId: string,
@@ -1917,11 +1967,10 @@ export class TripTransferService {
         WHERE p."trip_id" = $1
           AND p."user_id" = $2
           AND p."status" = 'accepted'
-          AND l."is_own_vehicle"
-          AND l."owner_user_id" IS NOT NULL
-          AND l."mode" <> ALL($3::text[])
+          AND l."direction" = 'there'
+          AND l."is_stage" = false
         LIMIT 1`,
-      [tripId, userId, [...TRANSFER_PUBLIC_MODES]],
+      [tripId, userId],
     )) as Array<{ found: number }>;
 
     return rows.length > 0;
@@ -1930,9 +1979,11 @@ export class TripTransferService {
   /**
    * Место появилось: снять «не на чем ехать» и выдать «билет».
    *
-   * Снятие идёт при любом принятом месте, включая автобус: карточка говорит
-   * «тебе не на чем ехать», а купленный билет делает это неправдой. Сама
-   * карточка «билет» — только у личного автомобиля (§3.10).
+   * Снятие идёт при принятом месте **в рейсе «туда»** (10.12.2026): карточка
+   * говорит «тебе не на чем ехать в поход», и место в обратном рейсе это
+   * не опровергает — до начала маршрута человек всё ещё не доехал.
+   * Сама карточка «билет» — только у личного автомобиля (§3.10), и она
+   * выдаётся на любой конец, включая обратный.
    */
   private async reportSeatFound(
     manager: EntityManager,
@@ -1941,11 +1992,14 @@ export class TripTransferService {
     passengerUserId: string,
     actorUserId: string,
   ): Promise<string[]> {
-    const recipients = await this.notifications.dropTransferLost(
-      manager,
-      tripId,
-      passengerUserId,
-    );
+    const recipients =
+      leg.direction === 'there' && !leg.isStage
+        ? await this.notifications.dropTransferLost(
+            manager,
+            tripId,
+            passengerUserId,
+          )
+        : [];
 
     if (!this.isDriverCar(leg)) return recipients;
 
@@ -1985,6 +2039,11 @@ export class TripTransferService {
    * `removedLegIds` — рейсы, в которых человек больше не едет (у пары
    * «туда-обратно» их два). Убираем только эти билеты: остальные места
    * человека остаются со своими карточками.
+   *
+   * **`lostThere`** (10.12.2026): «проблемы с транспортом» — про дорогу
+   * «туда» и только про неё. Ушёл с обратного рейса — карточки нет:
+   * домой человек как-то вернётся, а «тебе не на чем ехать в поход»
+   * было бы неправдой, пока место «туда» на месте.
    */
   private async reportSeatsLost(
     manager: EntityManager,
@@ -1992,6 +2051,7 @@ export class TripTransferService {
     lostUserIds: readonly string[],
     actorUserId: string,
     removedLegIds: readonly string[],
+    lostThere: boolean,
   ): Promise<string[]> {
     const recipients: string[] = [];
 
@@ -2008,8 +2068,12 @@ export class TripTransferService {
 
       if (lostUserId === actorUserId) continue;
 
-      if (await this.hasCarSeat(manager, String(trip.id), lostUserId)) {
-        // Другая машина на месте — старая карточка о потере снимается.
+      // Потеря случилась не в дороге «туда» — место в поход человек
+      // не терял, и карточка была бы неправдой (10.12.2026).
+      if (!lostThere) continue;
+
+      if (await this.hasThereSeat(manager, String(trip.id), lostUserId)) {
+        // Другое место «туда» на месте — старая карточка снимается.
         recipients.push(
           ...(await this.notifications.dropTransferLost(
             manager,
@@ -2031,6 +2095,42 @@ export class TripTransferService {
     }
 
     return recipients;
+  }
+
+  /**
+   * Изменение «Трансфера» — сигнал вкладкам и общая карточка составу.
+   *
+   * 10.12.2026: у вкладки не было ни `scope`, ни эмиттеров, поэтому правка
+   * в одном окне не появлялась в другом без перезагрузки. Сигнал шлётся
+   * после **каждой** мутации раздела — рейс, заброска, посадка, заявка,
+   * уход: сигнал без данных, а что перечитать, вкладка решает сама.
+   *
+   * Карточка «Трансфер: произошли изменения» — всему активному составу,
+   * кроме автора правки. `personalRecipients` — те, кому в этом же действии
+   * ушло личное «проблемы с транспортом» или «билет»: две карточки об одном
+   * событии человеку ничего не объясняют.
+   */
+  private async transferChanged(
+    manager: EntityManager,
+    trip: Trip,
+    actorUserId: string,
+    personalRecipients: readonly string[] = [],
+  ): Promise<void> {
+    const tripId = String(trip.id);
+
+    this.events.emitTransfer(tripId, actorUserId);
+
+    const recipientIds = await this.notifications.tripAudience(manager, tripId, {
+      actorUserId,
+      exceptUserIds: personalRecipients,
+    });
+
+    const recipients = await this.notifications.notifyTransferChanged(manager, {
+      tripId,
+      recipientIds,
+    });
+
+    this.notifications.emitChanged(recipients);
   }
 
   private async legOrFail(

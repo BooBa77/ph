@@ -46,6 +46,7 @@ import {
   roleAssignedText,
   roleRemovedText,
   tentLostText,
+  transferChangedText,
   transferLostText,
   transferSeatText,
   tripCancelledText,
@@ -87,6 +88,18 @@ const READ_ALL_KEEPS: NotificationKind[] = [
   'payment_request',
   'participant_request',
 ];
+
+/**
+ * Виды уведомлений, которые снимаются при входе в раздел (10.12.2026).
+ *
+ * Пока размечен один раздел — «Трансфер»: замечание владельца было про него.
+ * Остальные разделы добавятся строкой здесь и вызовом в своём экране:
+ * список видов — знание сервера, а не клиента, иначе третья копия правил
+ * разошлась бы с `NOTIFICATION_KINDS`.
+ */
+const SECTION_NOTIFICATION_KINDS: Readonly<Record<string, readonly NotificationKind[]>> = {
+  transfer: ['transfer_changed', 'transfer_lost', 'transfer_seat'],
+};
 
 /**
  * Активный состав (§4.1): `going`, `maybe`, `helping`.
@@ -434,8 +447,53 @@ export class NotificationsService {
   }
 
   /**
-   * Ушёл из похода — убрать его активные карточки этого похода (§4.4).
+   * Вошёл в раздел — карточки этого раздела больше не висят (10.12.2026).
    *
+   * Заказчик: «Уведомление не отображается участникам, которые уже в разделе
+   * Трансфер; при переходе в раздел, по которому есть уведомления, эти
+   * уведомления должны самоудаляться». Карточка «Рейсы изменились» зовёт
+   * в раздел; когда человек туда пришёл, он видит новую раскладку своими
+   * глазами, и карточка становится шумом. Тот же смысл у «проблем
+   * с транспортом»: место проверено в самом разделе.
+   *
+   * Живёт **на сервере**, а не в памяти устройства: карточка одна на
+   * человека, и удалить её должно у всех его вкладок сразу. Удаление без
+   * архива — это не «прочитано», а «уже не актуально»; новое изменение
+   * заведёт карточку заново (§2.4).
+   *
+   * Карту «раздел → виды» держим здесь, а не на клиенте: клиент не должен
+   * знать про виды уведомлений больше, чем рисует, а новый раздел добавит
+   * сюда строку, а не третью копию списка в компоненте.
+   */
+  async dismissTripSection(
+    userId: string,
+    tripId: string,
+    tab: string,
+  ): Promise<number> {
+    const kinds = SECTION_NOTIFICATION_KINDS[tab];
+    if (kinds === undefined) return 0;
+
+    const manager = this.dataSource.manager;
+
+    const removed = returningRows<{ id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "recipient_user_id" = $1
+            AND "trip_id" = $2
+            AND "archived_at" IS NULL
+            AND "kind" = ANY($3::text[])
+        RETURNING "id"`,
+        [userId, String(tripId), [...kinds]],
+      ),
+    );
+
+    if (removed.length > 0) this.events.emitNotifications([userId]);
+
+    return removed.length;
+  }
+
+  /**
+   * Ушёл из похода — убрать его активные карточки этого похода (§4.4).   *
    * Остаётся только `money_transfer`: для покинувших поход это единственный
    * тип, а перевод, который уже висит, подтверждается из карточки.
    * Возвращает число удалённых строк — вызывающий по нему решает, слать ли
@@ -1049,8 +1107,39 @@ export class NotificationsService {
   }
 
   /**
-   * «Проблемы с транспортом» — лично потерявшему место (§3.11).
+   * «Трансфер: произошли изменения» — общая карточка раздела (10.12.2026).
    *
+   * Заказчик после живой проверки: кроме личного «остался без места» нужна
+   * общая карточка на прочие правки раздела — изменение рейсов, посадки,
+   * уход пассажира. Кнопка в ней ведёт в «Трансфер».
+   *
+   * Ключ `transfer_changed:<поход>`: правку рейсов делают по нескольку раз
+   * за вечер, и каждая должна обновлять одну карточку, а не заводить новую
+   * (то же правило, что у раскладки, §3.13). Получателей собирает
+   * вызывающий: аудитория — активный состав без автора, а тех, кому в этом
+   * же действии ушло личное «проблемы с транспортом», он исключает сам.
+   */
+  async notifyTransferChanged(
+    manager: EntityManager,
+    params: {
+      tripId: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+    if (recipients.length === 0) return [];
+
+    return this.notifyTripCards(manager, {
+      tripId: params.tripId,
+      kind: 'transfer_changed',
+      ...transferChangedText(),
+      dedupKey: `transfer_changed:${params.tripId}`,
+      recipientIds: recipients,
+    });
+  }
+
+  /**
+   * «Проблемы с транспортом» — лично потерявшему место (§3.11).   *
    * Ключ `transfer_lost:<поход>`: карточка одна на поход, а не на машину —
    * человеку важно «ехать не на чем», а не в какой машине освободилось
    * место. Второй потерянный рейс её обновляет.
