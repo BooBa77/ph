@@ -4839,4 +4839,226 @@ describe('Походы (e2e)', () => {
       expect(guest.body.coverProposals).toEqual([]);
     });
   });
+
+  /**
+   * Треки похода (12.12.2026).
+   *
+   * Владелец: треков у похода несколько, добавляет любой участник формой
+   * «имя + ссылка nakarte.me», оставляет или удаляет автор похода.
+   * Гость видит только одобренные; участник — ещё и свои, пока ждут
+   * решения (ответ заказчика 12.12.2026).
+   */
+  describe('треки похода (12.12.2026)', () => {
+    let trackTripId: string;
+    let trackId: string;
+
+    beforeAll(async () => {
+      const created = await createTrip({ announcement: 'Треки похода' });
+      trackTripId = created.body.id as string;
+
+      // Участник, который приносит трек.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: applicantId })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+
+      // Приглашённый гость: видит только одобренное и добавить не может.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: strangerId })
+        .expect(201);
+    });
+
+    it('участник добавляет трек: имя и ссылка проверяются, гость его не видит', async () => {
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({
+          name: '  Пешая часть  ',
+          nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        })
+        .expect(200);
+
+      expect(added.body.canAdd).toBe(true);
+      expect(added.body.canManage).toBe(false);
+      expect(added.body.tracks).toHaveLength(1);
+      expect(added.body.tracks[0]).toMatchObject({
+        name: 'Пешая часть',
+        movementType: null,
+        description: null,
+        approvedAt: null,
+        approvedBy: null,
+        author: { userId: applicantId },
+        canManage: false,
+      });
+      // Неодобренный трек на карту не попадает.
+      expect(added.body.mapUrl).toBeNull();
+
+      trackId = added.body.tracks[0].id as string;
+
+      // Приглашённый гость трек не видит и добавить не может.
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.canAdd).toBe(false);
+      expect(guest.body.canManage).toBe(false);
+      expect(guest.body.tracks).toEqual([]);
+      expect(guest.body.mapUrl).toBeNull();
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .send({
+          name: 'Чужой трек',
+          nakarteUrl: 'https://nakarte.me/#nktl=guest_KEY',
+        })
+        .expect(403);
+
+      // Чужая ссылка и ссылка без схемы — 400 с понятным текстом.
+      const foreign = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({
+          name: 'Сплав',
+          nakarteUrl: 'https://example.com/#nktl=raft_KEY',
+        })
+        .expect(400);
+      expect(foreign.body.message).toBe(
+        'Ссылка должна вести на nakarte.me или tracks.nakarte.me',
+      );
+
+      const noScheme = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({
+          name: 'Сплав',
+          nakarteUrl: 'nakarte.me/#nktl=raft_KEY',
+        })
+        .expect(400);
+      expect(noScheme.body.message).toBe(
+        'Ссылка должна начинаться с http:// или https://',
+      );
+
+      // Автор похода видит трек и может им управлять.
+      const author = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(author.body.canAdd).toBe(true);
+      expect(author.body.canManage).toBe(true);
+      expect(author.body.tracks).toHaveLength(1);
+      expect(author.body.tracks[0].canManage).toBe(true);
+    });
+
+    it('автор оставляет трек — гость видит его и карту; участнику одобрять нельзя', async () => {
+      const approved = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks/${trackId}/approve`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(approved.body.tracks[0].approvedAt).toEqual(expect.any(String));
+      expect(approved.body.tracks[0].approvedBy).toBe(userId);
+      expect(approved.body.mapUrl).toContain('nktl=walk_KEY');
+
+      const approvedAt = approved.body.tracks[0].approvedAt as string;
+
+      // Повтор не сдвигает дату одобрения.
+      const repeated = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks/${trackId}/approve`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(repeated.body.tracks[0].approvedAt).toBe(approvedAt);
+
+      // Участник одобрить не может — только автор похода.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks/${trackId}/approve`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(403);
+
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.tracks).toHaveLength(1);
+      expect(guest.body.tracks[0].id).toBe(trackId);
+      expect(guest.body.mapUrl).toContain('nktl=walk_KEY');
+    });
+
+    it('автор пишет описание и ставит способ перемещения, участнику — 403', async () => {
+      const edited = await request(app.getHttpServer())
+        .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          description: '  Пешая часть маршрута, сплав отдельно.  ',
+          movementType: 'walk',
+        })
+        .expect(200);
+
+      expect(edited.body.tracks[0]).toMatchObject({
+        description: 'Пешая часть маршрута, сплав отдельно.',
+        movementType: 'walk',
+      });
+
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ description: 'Моё описание' })
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ movementType: 'plane' })
+        .expect(400);
+
+      // Гость видит описание и способ: это часть итогового трека.
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.tracks[0]).toMatchObject({
+        description: 'Пешая часть маршрута, сплав отдельно.',
+        movementType: 'walk',
+      });
+    });
+
+    it('автор удаляет трек: 204 и на повтор, гость больше не видит', async () => {
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(204);
+
+      // Повтор — тоже 204: очередь и двойной клик не должны получать 404.
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${trackTripId}/tracks/${trackId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(204);
+
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.tracks).toEqual([]);
+      expect(guest.body.mapUrl).toBeNull();
+    });
+  });
 });

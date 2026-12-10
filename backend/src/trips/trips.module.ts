@@ -21,6 +21,7 @@ import { TripDateVariant } from './entities/trip-date-variant.entity';
 import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
 import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
 import { TripCoverProposal } from './entities/trip-cover-proposal.entity';
+import { TripTrack } from './entities/trip-track.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
 import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import { TripMealAllocation } from './entities/trip-meal-allocation.entity';
@@ -66,6 +67,8 @@ import { TripPhotosController } from './trip-photos.controller';
 import { TripPhotosService } from './trip-photos.service';
 import { TripCoverController } from './trip-cover.controller';
 import { TripCoverService } from './trip-cover.service';
+import { TripTracksController } from './trip-tracks.controller';
+import { TripTracksService } from './trip-tracks.service';
 import { TripAlmanacService } from './trip-almanac.service';
 import { TripDiaryService } from './trip-diary.service';
 import { TripMyMealsController } from './trip-my-meals.controller';
@@ -120,6 +123,7 @@ import { ObjectsService } from './objects.service';
       TripAlmanacEntry,
       TripAlmanacPhoto,
       TripCoverProposal,
+      TripTrack,
       TripMeal,
       TripMealDish,
       TripMealLine,
@@ -174,6 +178,8 @@ import { ObjectsService } from './objects.service';
     TripPhotosController,
     // Предложения обложки (12.12.2026).
     TripCoverController,
+    // Треки похода (12.12.2026).
+    TripTracksController,
     TripMyMealsController,
     TripRouteController,
     TripTransferController,
@@ -201,6 +207,7 @@ import { ObjectsService } from './objects.service';
     TripAlmanacService,
     TripPhotosService,
     TripCoverService,
+    TripTracksService,
     TripMealsService,
     TripRouteService,
     TripTransferService,
@@ -229,6 +236,7 @@ import { ObjectsService } from './objects.service';
     TripAlmanacService,
     TripPhotosService,
     TripCoverService,
+    TripTracksService,
     TripMealsService,
     TripRouteService,
     TripTransferService,

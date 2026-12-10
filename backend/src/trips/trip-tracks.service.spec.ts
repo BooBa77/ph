@@ -1,0 +1,334 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { TripParticipant } from './entities/trip-participant.entity';
+import { TripTracksService } from './trip-tracks.service';
+import type { DataSource } from 'typeorm';
+import type { TripEventsService } from './trip-events.service';
+import type { TripsService } from './trips.service';
+
+/**
+ * Треки похода (12.12.2026).
+ *
+ * Проверяем права (участник, приглашённый, отказавшийся, чужой, автор
+ * похода), видимость (гость — только одобренные, участник — ещё и свои),
+ * одобрение, правку описания и способа перемещения, удаление и карту.
+ */
+const TRIP_ID = '1674';
+const AUTHOR = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+const MEMBER = '9c858901-8a57-4791-81fe-4c455b099bc9';
+const OTHER = 'c4a1d1c2-3333-4333-8333-333333333333';
+
+interface Row {
+  id: string;
+  name: string;
+  nakarteUrl: string;
+  movementType: string | null;
+  description: string | null;
+  createdAt: string;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  authorUserId: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+function row(overrides: Partial<Row> = {}): Row {
+  return {
+    id: '5',
+    name: 'Пешая часть',
+    nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+    movementType: null,
+    description: null,
+    createdAt: '2026-12-12T08:00:00.000Z',
+    approvedAt: null,
+    approvedBy: null,
+    authorUserId: MEMBER,
+    displayName: 'Михаил',
+    avatarUrl: null,
+    ...overrides,
+  };
+}
+
+describe('TripTracksService', () => {
+  let service: TripTracksService;
+  let manager: { findOne: ReturnType<typeof vi.fn> };
+  let dataSource: {
+    manager: typeof manager;
+    query: ReturnType<typeof vi.fn>;
+  };
+  let trips: { getVisibleTrip: ReturnType<typeof vi.fn> };
+  let events: { emitTracks: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    manager = { findOne: vi.fn() };
+    dataSource = { manager, query: vi.fn().mockResolvedValue([]) };
+    trips = {
+      getVisibleTrip: vi.fn().mockResolvedValue({
+        id: TRIP_ID,
+        organizerUserId: AUTHOR,
+      }),
+    };
+    events = { emitTracks: vi.fn() };
+
+    service = new TripTracksService(
+      dataSource as unknown as DataSource,
+      trips as unknown as TripsService,
+      events as unknown as TripEventsService,
+    );
+  });
+
+  /** Статус участия смотрящего (и автора строк по умолчанию). */
+  function participant(status: string | null): void {
+    manager.findOne.mockImplementation(async (entity: unknown) =>
+      entity === TripParticipant && status !== null ? { status } : null,
+    );
+  }
+
+  /** Ответы базы: список треков. */
+  function rows(value: Row[]): void {
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM trip_tracks t') ? value : [],
+    );
+  }
+
+  it('гость видит только одобренные треки и карту из них', async () => {
+    participant(null);
+    rows([
+      row({ id: '1', approvedAt: '2026-12-12T09:00:00.000Z', approvedBy: AUTHOR }),
+      row({ id: '2', authorUserId: OTHER, nakarteUrl: 'https://nakarte.me/#nktl=pending' }),
+    ]);
+
+    const tracks = await service.getTracks(
+      '7f1f0f1e-1111-4111-8111-111111111111',
+      Number(TRIP_ID),
+    );
+
+    expect(tracks.canAdd).toBe(false);
+    expect(tracks.canManage).toBe(false);
+    expect(tracks.tracks.map((item) => item.id)).toEqual(['1']);
+    expect(tracks.mapUrl).toContain('nktl=walk_KEY');
+    expect(tracks.mapUrl).not.toContain('pending');
+  });
+
+  it('участник видит свои неодобренные и все одобренные, но не чужие неодобренные', async () => {
+    participant('going');
+    rows([
+      row({ id: '1', approvedAt: '2026-12-12T09:00:00.000Z', approvedBy: AUTHOR }),
+      row({ id: '2', authorUserId: MEMBER }),
+      row({ id: '3', authorUserId: OTHER }),
+    ]);
+
+    const tracks = await service.getTracks(MEMBER, Number(TRIP_ID));
+
+    expect(tracks.canAdd).toBe(true);
+    expect(tracks.canManage).toBe(false);
+    expect(tracks.tracks.map((item) => item.id)).toEqual(['1', '2']);
+    expect(tracks.tracks.every((item) => item.canManage === false)).toBe(true);
+  });
+
+  it('автор похода видит все треки и управляет ими', async () => {
+    participant(null);
+    rows([
+      row({ id: '1' }),
+      row({ id: '2', authorUserId: OTHER }),
+    ]);
+
+    const tracks = await service.getTracks(AUTHOR, Number(TRIP_ID));
+
+    expect(tracks.canAdd).toBe(true);
+    expect(tracks.canManage).toBe(true);
+    expect(tracks.tracks).toHaveLength(2);
+    expect(tracks.tracks.every((item) => item.canManage)).toBe(true);
+  });
+
+  it('участник добавляет трек: имя обрезается, событие tracks', async () => {
+    participant('going');
+    rows([row({ id: '9' })]);
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM trip_tracks t')) return [row({ id: '9' })];
+      return [];
+    });
+
+    const tracks = await service.addTrack(MEMBER, Number(TRIP_ID), {
+      name: '  Пешая часть  ',
+      nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+    });
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      [TRIP_ID, MEMBER, 'Пешая часть', 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY'],
+    );
+    expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, MEMBER);
+    expect(tracks.tracks).toHaveLength(1);
+  });
+
+  it('приглашённый, отказавшийся и посторонний трек не добавляют — 403', async () => {
+    for (const status of ['invited', 'declined', null]) {
+      participant(status);
+
+      await expect(
+        service.addTrack(MEMBER, Number(TRIP_ID), {
+          name: 'Сплав',
+          nakarteUrl: 'https://nakarte.me/#nktl=raft_KEY',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    }
+
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      expect.anything(),
+    );
+  });
+
+  it('пустое имя и чужая ссылка — 400, вставки нет', async () => {
+    participant('going');
+
+    await expect(
+      service.addTrack(MEMBER, Number(TRIP_ID), {
+        name: '   ',
+        nakarteUrl: 'https://nakarte.me/#nktl=walk_KEY',
+      }),
+    ).rejects.toThrow('Имя трека не может быть пустым');
+
+    await expect(
+      service.addTrack(MEMBER, Number(TRIP_ID), {
+        name: 'Сплав',
+        nakarteUrl: 'https://example.com/#nktl=raft_KEY',
+      }),
+    ).rejects.toThrow('Ссылка должна вести на nakarte.me или tracks.nakarte.me');
+
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
+
+  it('автор одобряет трек, повтор не сдвигает дату', async () => {
+    participant(null);
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('FROM trip_tracks t')) return [row({ id: '5' })];
+      return [];
+    });
+
+    const tracks = await service.approve(AUTHOR, Number(TRIP_ID), 5);
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('COALESCE(approved_at, now())'),
+      [5, TRIP_ID, AUTHOR],
+    );
+    expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+    expect(tracks.canManage).toBe(true);
+  });
+
+  it('участник и соорганизатор одобрить не могут — 403', async () => {
+    participant('going');
+
+    await expect(
+      service.approve(MEMBER, Number(TRIP_ID), 5),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(events.emitTracks).not.toHaveBeenCalled();
+  });
+
+  it('автор пишет описание и способ перемещения; null убирает', async () => {
+    participant(null);
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id FROM trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('FROM trip_tracks t')) {
+        return [
+          row({
+            id: '5',
+            movementType: 'raft',
+            description: 'Сплав по Иркуту',
+          }),
+        ];
+      }
+      return [];
+    });
+
+    const tracks = await service.updateTrack(AUTHOR, Number(TRIP_ID), 5, {
+      description: '  Сплав по Иркуту  ',
+      movementType: 'raft',
+    });
+
+    const update = dataSource.query.mock.calls.find((call) =>
+      String(call[0]).includes('UPDATE trip_tracks'),
+    );
+    expect(update?.[1]).toEqual([5, TRIP_ID, 'Сплав по Иркуту', 'raft']);
+    expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+    expect(tracks.tracks[0]?.description).toBe('Сплав по Иркуту');
+    expect(tracks.tracks[0]?.movementType).toBe('raft');
+
+    // Пустая строка — это «убрать описание», а не пустой текст в карточке.
+    dataSource.query.mockClear();
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id FROM trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('UPDATE trip_tracks')) return [{ id: '5' }];
+      if (sql.includes('FROM trip_tracks t')) return [row({ id: '5' })];
+      return [];
+    });
+
+    await service.updateTrack(AUTHOR, Number(TRIP_ID), 5, {
+      description: '   ',
+      movementType: null,
+    });
+
+    const cleared = dataSource.query.mock.calls.find((call) =>
+      String(call[0]).includes('UPDATE trip_tracks'),
+    );
+    expect(cleared?.[1]).toEqual([5, TRIP_ID, null, null]);
+  });
+
+  it('участник описание не правит — 403; чужой поход — 404 от getVisibleTrip', async () => {
+    participant('going');
+
+    await expect(
+      service.updateTrack(MEMBER, Number(TRIP_ID), 5, { description: 'Моё' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    trips.getVisibleTrip.mockRejectedValueOnce(new NotFoundException());
+    participant(null);
+
+    await expect(
+      service.getTracks(OTHER, Number(TRIP_ID)),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('автор правит несуществующий трек — 404', async () => {
+    participant(null);
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('SELECT id FROM trip_tracks') ? [] : [],
+    );
+
+    await expect(
+      service.updateTrack(AUTHOR, Number(TRIP_ID), 404, { description: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('автор удаляет трек: событие и 204; повтор без события', async () => {
+    participant(null);
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('DELETE FROM trip_tracks') ? [{ id: '5' }] : [],
+    );
+
+    await service.remove(AUTHOR, Number(TRIP_ID), 5);
+
+    expect(events.emitTracks).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+
+    events.emitTracks.mockClear();
+    dataSource.query.mockImplementation(async () => []);
+
+    await service.remove(AUTHOR, Number(TRIP_ID), 5);
+
+    expect(events.emitTracks).not.toHaveBeenCalled();
+  });
+
+  it('участник удалить трек не может — 403', async () => {
+    participant('going');
+
+    await expect(
+      service.remove(MEMBER, Number(TRIP_ID), 5),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(events.emitTracks).not.toHaveBeenCalled();
+  });
+});

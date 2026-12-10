@@ -1,0 +1,113 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import {
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import type { AuthUser } from '../auth/decorators/current-user.decorator';
+import {
+  CreateTripTrackDto,
+  TripTracksDto,
+  UpdateTripTrackDto,
+} from './dto/trip-tracks.dto';
+import { TripTracksService } from './trip-tracks.service';
+
+/**
+ * «Треки похода» — секция «Гостевой» (12.12.2026).
+ *
+ * Пять ручек, и каждая отвечает секцией целиком (`TripTracksDto`):
+ * права смотрящего, карта и список треков. Клиенту не нужно собирать
+ * состояние из двух источников, а SSE-кадр говорит остальным, что секцию
+ * пора перечитать.
+ *
+ * - `GET /trips/:id/tracks` — видимые треки: гостю только одобренные,
+ *   участнику ещё и свои до решения;
+ * - `POST /trips/:id/tracks` — добавить: любой участник, кроме
+ *   отказавшегося и приглашённого гостя;
+ * - `PATCH /trips/:id/tracks/:trackId` — описание и способ перемещения:
+ *   только автор похода;
+ * - `POST /trips/:id/tracks/:trackId/approve` — оставить: только автор
+ *   похода, повтор идемпотентен;
+ * - `DELETE /trips/:id/tracks/:trackId` — удалить: только автор похода,
+ *   `204` и на повтор.
+ */
+@ApiTags('trip-tracks')
+@Controller('trips')
+export class TripTracksController {
+  constructor(private readonly tracks: TripTracksService) {}
+
+  @Get(':id/tracks')
+  @ApiOperation({ summary: 'Треки похода, видимые смотрящему' })
+  @ApiOkResponse({ type: TripTracksDto })
+  async getTracks(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<TripTracksDto> {
+    return this.tracks.getTracks(authUser.id, id);
+  }
+
+  @Post(':id/tracks')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Добавить трек похода (любой участник)' })
+  @ApiOkResponse({ type: TripTracksDto })
+  async addTrack(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateTripTrackDto,
+  ): Promise<TripTracksDto> {
+    return this.tracks.addTrack(authUser.id, id, dto);
+  }
+
+  @Patch(':id/tracks/:trackId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Описание и способ перемещения трека (только автор похода)',
+  })
+  @ApiOkResponse({ type: TripTracksDto })
+  async updateTrack(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('trackId', ParseIntPipe) trackId: number,
+    @Body() dto: UpdateTripTrackDto,
+  ): Promise<TripTracksDto> {
+    return this.tracks.updateTrack(authUser.id, id, trackId, dto);
+  }
+
+  @Post(':id/tracks/:trackId/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Оставить трек (только автор похода)' })
+  @ApiOkResponse({ type: TripTracksDto })
+  async approveTrack(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('trackId', ParseIntPipe) trackId: number,
+  ): Promise<TripTracksDto> {
+    return this.tracks.approve(authUser.id, id, trackId);
+  }
+
+  @Delete(':id/tracks/:trackId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Удалить трек (только автор похода)' })
+  @ApiNoContentResponse({ description: 'Трек удалён или его уже нет' })
+  async removeTrack(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('trackId', ParseIntPipe) trackId: number,
+  ): Promise<void> {
+    return this.tracks.remove(authUser.id, id, trackId);
+  }
+}

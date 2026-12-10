@@ -131,6 +131,20 @@ describe('TripEventsService', () => {
     subscription.unsubscribe();
   });
 
+  it('событие «Треков» несёт свой scope (12.12.2026)', () => {
+    const service = new TripEventsService(new AnnouncesEventsService());
+    const received: TripEvent[] = [];
+
+    const subscription = service.stream('5298').subscribe((event) => received.push(event));
+    service.emitTracks('5298', 'user-11');
+
+    expect(received).toEqual([
+      { scope: 'tracks', actorId: 'user-11', at: expect.any(String) },
+    ]);
+
+    subscription.unsubscribe();
+  });
+
   it('событие «Альманаха» несёт свой scope (11.12.2026)', () => {
     const service = new TripEventsService(new AnnouncesEventsService());
     const received: TripEvent[] = [];
