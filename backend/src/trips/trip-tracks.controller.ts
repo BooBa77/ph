@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   ApiNoContentResponse,
@@ -109,5 +110,31 @@ export class TripTracksController {
     @Param('trackId', ParseIntPipe) trackId: number,
   ): Promise<void> {
     return this.tracks.remove(authUser.id, id, trackId);
+  }
+
+  /**
+   * Скачать GPX трека (12.12.2026).
+   *
+   * Заказчик: «через файл надёжнее — храним трек у себя». Файл отдаём из
+   * нашего хранилища, он же служит источником геометрии для карты. Имя
+   * файла латиницей, настоящее имя трека подставит клиент.
+   */
+  @Get(':id/tracks/:trackId/gpx')
+  @ApiOperation({ summary: 'Скачать сохранённый GPX трека' })
+  async downloadGpx(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('trackId', ParseIntPipe) trackId: number,
+  ): Promise<StreamableFile> {
+    const { buffer, fileName } = await this.tracks.readGpx(
+      authUser.id,
+      id,
+      trackId,
+    );
+
+    return new StreamableFile(buffer, {
+      type: 'application/gpx+xml; charset=utf-8',
+      disposition: `attachment; filename="${fileName}"`,
+    });
   }
 }

@@ -1,5 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 
+import {
+  MAX_MAP_POINTS,
+  countPoints,
+  fitMapPosition,
+  simplifySegments,
+  trackBbox,
+} from './trip-tracks.gpx';
 import { TRACK_URL_MAX } from './trip-tracks.types';
 
 /**
@@ -76,6 +83,23 @@ interface TrackLinkParts {
 }
 
 /**
+ * Ключи трека из ссылки — наружу (12.12.2026).
+ *
+ * Нужны, чтобы сходить за геометрией: по ключу `tracks.nakarte.me` отдаёт
+ * сам трек. Пустой список — в ссылке трека нет (например, только `m`).
+ */
+export function extractTrackKeys(raw: string): string[] {
+  return parseTrackParts(raw)?.keys ?? [];
+}
+
+/** Трек для карты: наше имя и сохранённая геометрия. */
+export interface MapTrackGeometry {
+  name: string;
+  segments: Array<Array<{ lat: number; lng: number }>>;
+}
+
+
+/**
  * Собрать ссылку nakarte с треками похода.
  *
  * По документации nakarte список `nktl` разделяется `/`, и в одном
@@ -128,6 +152,57 @@ export function buildTracksMapUrl(urls: readonly string[]): string | null {
     .join('&');
 
   return `https://nakarte.me/#${hash}`;
+}
+
+/**
+ * Карта по сохранённой геометрии (12.12.2026).
+ *
+ * Почему не `nktl`: в ссылке только ключи, поэтому nakarte сам решает,
+ * как назвать слой («New track» у файла без имени), а рамку по всем
+ * трекам из неё не построить. Геометрию мы уже сохранили в GPX, значит
+ * можем отдать её прямо в ссылке — параметром `nktj` (`t` — линии,
+ * `n` — имя слоя). Тогда имена в nakarte наши, а `m` считается по общему
+ * охвату, а не по последнему треку.
+ *
+ * В ссылку уходит не весь трек, а прореженный до `MAX_MAP_POINTS` на все
+ * треки: 464 точки — это ~12 КБ адреса, а многодневный маршрут дал бы
+ * сотни килобайт. Для мини-карты такой детализации достаточно.
+ */
+export function buildTracksMapUrlFromGeometry(
+  tracks: readonly MapTrackGeometry[],
+): string | null {
+  const withPoints = tracks.filter((track) =>
+    track.segments.some((segment) => segment.length > 0),
+  );
+  if (withPoints.length === 0) return null;
+
+  const bbox = trackBbox(withPoints.flatMap((track) => track.segments));
+  if (bbox === null) return null;
+
+  const total = countPoints(withPoints.flatMap((track) => track.segments));
+  const simplified = withPoints.map((track) => {
+    const points = countPoints(track.segments);
+    const share = Math.max(
+      2,
+      Math.floor((MAX_MAP_POINTS * points) / Math.max(total, 1)),
+    );
+
+    return {
+      n: track.name,
+      t: simplifySegments(track.segments, share).map((segment) =>
+        segment.map((point) => [
+          Math.round(point.lat * 1e5) / 1e5,
+          Math.round(point.lng * 1e5) / 1e5,
+        ]),
+      ),
+    };
+  });
+
+  const nktj = Buffer.from(JSON.stringify(simplified), 'utf8').toString(
+    'base64url',
+  );
+
+  return `https://nakarte.me/#m=${fitMapPosition(bbox)}&min=2/1/1/1&nktj=${nktj}`;
 }
 
 /**

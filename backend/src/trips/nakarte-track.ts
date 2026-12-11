@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 /**
- * Разбор трека nakarte (05.12.2026).
+ * Разбор трека nakarte (05.12.2026; геометрия — 12.12.2026).
  *
  * `nktl` в ссылке — не подпись, а ключ трека на `tracks.nakarte.me`.
  * Сервер отдаёт **текстовую последовательность фрагментов**, разделённых
@@ -11,21 +11,41 @@ import { Injectable } from '@nestjs/common';
  * (`nktk.proto`): `TrackView { view, track }`, у трека есть имя, сегменты
  * с дельта-кодированными координатами и путевые точки с подписями.
  *
- * Зачем это здесь: исследователь вставляет ссылку «Copy link for tracks»,
- * а имя объекта и точку можно взять из самого трека, не заставляя вписывать
- * их руками. Если nakarte не ответил, имя вводится вручную — сеть не должна
- * мешать созданию объекта.
+ * Сначала разбор был нужен для объектов (имя и точка по ссылке, 05.12.2026).
+ * С 12.12.2026 он же даёт **геометрию**: по ключу приходит весь трек
+ * (проверено на настоящем ключе — 464 точки), значит трек можно сохранить
+ * у себя в GPX и рисовать карту без надежды на вечную жизнь nakarte.me.
  *
- * Разбор — свой, без protobuf-библиотеки: нужны три поля и несколько
- * varint-ов, а лишняя зависимость в бэкенде дороже сотни строк кода.
- * Координаты nakarte хранит в целых `((1 << 24) - 1) / 360` на градус,
- * путевые точки — дельтой от средней точки трека, сегменты — дельтой
- * от предыдущей точки. Ошибки разбора не бросаем: битый трек — это
- * «имени нет», а не падение создания объекта.
+ * Разбор — свой, без protobuf-библиотеки: нужны несколько полей и varint-ы,
+ * а лишняя зависимость в бэкенде дороже сотни строк кода. Координаты nakarte
+ * хранит в целых `((1 << 24) - 1) / 360` на градус; путевые точки — дельтой
+ * от средней точки трека, сегменты — дельтой от предыдущей точки. Ошибки
+ * разбора не бросаем: битый трек — это «имени нет», а не падение.
  */
 
 /** Единица координат в треке nakarte: целых на градус. */
 const ARC_UNIT = ((1 << 24) - 1) / 360;
+
+export interface NakartePoint {
+  lat: number;
+  lng: number;
+}
+
+export interface NakarteWaypoint extends NakartePoint {
+  name: string | null;
+}
+
+/** Один трек из ответа nakarte: имя, сегменты и путевые точки. */
+export interface NakarteTrackGeometry {
+  /** Имя трека как есть, без снятия служебного « ТРЕК». */
+  trackName: string | null;
+  /** Подпись первой путевой точки — обычно это и есть объект. */
+  pointName: string | null;
+  /** Сегменты: список точек в порядке движения. */
+  segments: NakartePoint[][];
+  /** Путевые точки с подписями. */
+  waypoints: NakarteWaypoint[];
+}
 
 export interface NakarteTrackInfo {
   /** Имя объекта: подпись путевой точки, иначе имя трека без « ТРЕК». */
@@ -51,31 +71,61 @@ interface ProtoField {
 }
 
 /**
- * Разобрать ответ `tracks.nakarte.me/track/<id>`.
+ * Разобрать ответ `tracks.nakarte.me/track/<id>` в список треков.
  *
- * `null` — ни одного пригодного фрагмента: пустой ответ, битый base64 или
- * protobuf. Частичный результат лучше полного отказа: трек без путевых
- * точек всё равно даёт имя.
+ * `[]` — ни одного пригодного фрагмента: пустой ответ, битый base64 или
+ * protobuf. Один ключ может содержать несколько треков (так бывает, если
+ * при копировании ссылки в nakarte оставались старые) — их и возвращаем.
  */
-export function parseNakarteTrackPayload(text: string): NakarteTrackInfo | null {
+export function parseNakarteTracksPayload(text: string): NakarteTrackGeometry[] {
   const fragments = text
     .trim()
     .split('/')
     .map((fragment) => fragment.trim())
     .filter((fragment) => fragment.length > 0);
 
+  const tracks: NakarteTrackGeometry[] = [];
+
   for (const fragment of fragments) {
     const parsed = parseFragment(fragment);
-    if (parsed !== null && (parsed.name !== null || parsed.lat !== null)) {
-      return parsed;
-    }
+    if (parsed !== null) tracks.push(parsed);
+  }
+
+  return tracks;
+}
+
+/**
+ * Первый пригодный трек — для объектов, которым нужны имя и точка.
+ *
+ * Оставлено ради обратной совместимости: `object-submissions` пользуется
+ * этим видом, а геометрию берёт новый `parseNakarteTracksPayload`.
+ */
+export function parseNakarteTrackPayload(text: string): NakarteTrackInfo | null {
+  for (const track of parseNakarteTracksPayload(text)) {
+    const info = toTrackInfo(track);
+    if (info.name !== null || info.lat !== null) return info;
   }
 
   return null;
 }
 
+function toTrackInfo(track: NakarteTrackGeometry): NakarteTrackInfo {
+  const waypoint = track.waypoints[0] ?? null;
+  const firstPoint = track.segments[0]?.[0] ?? null;
+
+  return {
+    name:
+      track.pointName ??
+      (track.trackName !== null ? stripTrackSuffix(track.trackName) : null),
+    trackName: track.trackName,
+    pointName: track.pointName,
+    lat: waypoint?.lat ?? firstPoint?.lat ?? null,
+    lng: waypoint?.lng ?? firstPoint?.lng ?? null,
+  };
+}
+
 /** Один фрагмент: версия + protobuf `TrackView`. */
-function parseFragment(fragment: string): NakarteTrackInfo | null {
+function parseFragment(fragment: string): NakarteTrackGeometry | null {
   const bytes = decodeBase64Url(fragment);
   if (bytes === null || bytes.length < 2) return null;
 
@@ -88,49 +138,33 @@ function parseFragment(fragment: string): NakarteTrackInfo | null {
   return parseTrackView(bytes.subarray(1));
 }
 
-function parseTrackView(data: Buffer): NakarteTrackInfo | null {
+function parseTrackView(data: Buffer): NakarteTrackGeometry | null {
   const reader: Reader = { data, pos: 0, end: data.length };
-  let trackName: string | null = null;
-  let pointName: string | null = null;
-  let lat: number | null = null;
-  let lng: number | null = null;
+  let track: NakarteTrackGeometry | null = null;
 
   while (reader.pos < reader.end) {
     const tag = readTag(reader);
     if (tag === null) break;
 
     if (tag.field === 2 && tag.wire === 2) {
-      const track = readBytes(reader);
-      if (track !== null) {
-        const parsed = parseTrack(track);
-        trackName ??= parsed.trackName;
-        pointName ??= parsed.pointName;
-        lat ??= parsed.lat;
-        lng ??= parsed.lng;
+      const bytes = readBytes(reader);
+      if (bytes !== null) {
+        const parsed = parseTrack(bytes);
+        if (parsed !== null) track = parsed;
       }
     } else if (!skipField(reader, tag.wire)) {
       break;
     }
   }
 
-  const name =
-    pointName ?? (trackName !== null ? stripTrackSuffix(trackName) : null);
-
-  return { name, trackName, pointName, lat, lng };
+  return track;
 }
 
-interface ParsedTrack {
-  trackName: string | null;
-  pointName: string | null;
-  lat: number | null;
-  lng: number | null;
-}
-
-function parseTrack(data: Buffer): ParsedTrack {
+function parseTrack(data: Buffer): NakarteTrackGeometry | null {
   const reader: Reader = { data, pos: 0, end: data.length };
   let trackName: string | null = null;
-  let waypoints: Buffer | null = null;
-  let firstSegmentPoint: { lat: number; lng: number } | null = null;
+  const segments: NakartePoint[][] = [];
+  const waypoints: NakarteWaypoint[] = [];
 
   while (reader.pos < reader.end) {
     const tag = readTag(reader);
@@ -140,47 +174,90 @@ function parseTrack(data: Buffer): ParsedTrack {
       trackName = readString(reader) ?? trackName;
     } else if (tag.field === 2 && tag.wire === 2) {
       const segment = readBytes(reader);
-      if (segment !== null && firstSegmentPoint === null) {
-        firstSegmentPoint = parseSegmentFirstPoint(segment);
+      if (segment !== null) {
+        const points = parseSegment(segment);
+        if (points.length > 0) segments.push(points);
       }
     } else if (tag.field === 3 && tag.wire === 2) {
-      waypoints = readBytes(reader) ?? waypoints;
+      const bytes = readBytes(reader);
+      if (bytes !== null) waypoints.push(...parseWaypoints(bytes));
     } else if (!skipField(reader, tag.wire)) {
       break;
     }
   }
 
-  const point = waypoints !== null ? parseWaypoints(waypoints) : null;
+  if (trackName === null && segments.length === 0 && waypoints.length === 0) {
+    return null;
+  }
 
   return {
     trackName,
-    pointName: point?.name ?? null,
-    lat: point?.lat ?? firstSegmentPoint?.lat ?? null,
-    lng: point?.lng ?? firstSegmentPoint?.lng ?? null,
+    pointName: waypoints[0]?.name ?? null,
+    segments,
+    waypoints,
   };
 }
 
-interface ParsedWaypoints {
-  name: string | null;
-  lat: number | null;
-  lng: number | null;
+/**
+ * Сегмент: две пачки дельт (широта и долгота), каждая — zigzag-varint.
+ *
+ * Поля могут прийти и упакованными (`wire = 2`), и по одному значению
+ * (`wire = 0`): читаем оба вида. Первая точка сегмента — дельта от нуля,
+ * то есть абсолютное значение.
+ */
+function parseSegment(data: Buffer): NakartePoint[] {
+  const reader: Reader = { data, pos: 0, end: data.length };
+  const latDeltas: number[] = [];
+  const lngDeltas: number[] = [];
+
+  while (reader.pos < reader.end) {
+    const tag = readTag(reader);
+    if (tag === null) break;
+
+    if (tag.field === 1 && tag.wire === 2) {
+      const packed = readBytes(reader);
+      if (packed !== null) latDeltas.push(...readPacked(packed));
+    } else if (tag.field === 2 && tag.wire === 2) {
+      const packed = readBytes(reader);
+      if (packed !== null) lngDeltas.push(...readPacked(packed));
+    } else if (tag.field === 1 && tag.wire === 0) {
+      const value = readVarint(reader);
+      if (value !== null) latDeltas.push(zigzag(value));
+    } else if (tag.field === 2 && tag.wire === 0) {
+      const value = readVarint(reader);
+      if (value !== null) lngDeltas.push(zigzag(value));
+    } else if (!skipField(reader, tag.wire)) {
+      break;
+    }
+  }
+
+  const count = Math.min(latDeltas.length, lngDeltas.length);
+  if (count === 0) return [];
+
+  const points: NakartePoint[] = [];
+  let lat = 0;
+  let lng = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    lat += latDeltas[i]!;
+    lng += lngDeltas[i]!;
+    points.push({ lat: lat / ARC_UNIT, lng: lng / ARC_UNIT });
+  }
+
+  return points;
 }
 
 /**
  * Путевые точки: средняя точка трека плюс дельта каждой точки.
  *
- * Средняя — `sint32` (zigzag), дельта — тоже. В исходниках nakarte
- * координата точки = `(delta + mid) / arcUnit`. Если точек несколько,
- * берём первую: в ссылке исследователя это объект, вокруг которого
- * построен трек, а не весь маршрут.
+ * Средняя — `sint32` (zigzag), дельта — тоже. Координата точки =
+ * `(delta + mid) / arcUnit`.
  */
-function parseWaypoints(data: Buffer): ParsedWaypoints {
+function parseWaypoints(data: Buffer): NakarteWaypoint[] {
   const reader: Reader = { data, pos: 0, end: data.length };
   let midLat = 0;
   let midLon = 0;
-  let name: string | null = null;
-  let lat: number | null = null;
-  let lng: number | null = null;
+  const points: NakarteWaypoint[] = [];
 
   while (reader.pos < reader.end) {
     const tag = readTag(reader);
@@ -192,25 +269,20 @@ function parseWaypoints(data: Buffer): ParsedWaypoints {
       midLon = zigzag(readVarint(reader) ?? 0);
     } else if (tag.field === 3 && tag.wire === 2) {
       const point = readBytes(reader);
-      if (point !== null && (name === null || lat === null)) {
-        const parsed = parseWaypoint(point, midLat, midLon);
-        name ??= parsed.name;
-        lat ??= parsed.lat;
-        lng ??= parsed.lng;
-      }
+      if (point !== null) points.push(parseWaypoint(point, midLat, midLon));
     } else if (!skipField(reader, tag.wire)) {
       break;
     }
   }
 
-  return { name, lat, lng };
+  return points;
 }
 
 function parseWaypoint(
   data: Buffer,
   midLat: number,
   midLon: number,
-): ParsedWaypoints {
+): NakarteWaypoint {
   const reader: Reader = { data, pos: 0, end: data.length };
   let lat = midLat;
   let lng = midLon;
@@ -238,43 +310,18 @@ function parseWaypoint(
   };
 }
 
-/** Первая точка первого сегмента: дельта от нуля, то есть просто значение. */
-function parseSegmentFirstPoint(
-  data: Buffer,
-): { lat: number; lng: number } | null {
+/** Упакованные varint-ы: значения подряд, каждое — zigzag-дельта. */
+function readPacked(data: Buffer): number[] {
   const reader: Reader = { data, pos: 0, end: data.length };
-  let lat: number | null = null;
-  let lng: number | null = null;
+  const values: number[] = [];
 
   while (reader.pos < reader.end) {
-    const tag = readTag(reader);
-    if (tag === null) break;
-
-    if (tag.field === 1 && tag.wire === 2) {
-      const packed = readBytes(reader);
-      if (packed !== null) lat = readFirstPackedValue(packed);
-    } else if (tag.field === 2 && tag.wire === 2) {
-      const packed = readBytes(reader);
-      if (packed !== null) lng = readFirstPackedValue(packed);
-    } else if (tag.field === 1 && tag.wire === 0) {
-      lat ??= zigzag(readVarint(reader) ?? 0);
-    } else if (tag.field === 2 && tag.wire === 0) {
-      lng ??= zigzag(readVarint(reader) ?? 0);
-    } else if (!skipField(reader, tag.wire)) {
-      break;
-    }
+    const value = readVarint(reader);
+    if (value === null) break;
+    values.push(zigzag(value));
   }
 
-  if (lat === null || lng === null) return null;
-
-  return { lat: lat / ARC_UNIT, lng: lng / ARC_UNIT };
-}
-
-function readFirstPackedValue(data: Buffer): number | null {
-  const reader: Reader = { data, pos: 0, end: data.length };
-  const value = readVarint(reader);
-
-  return value === null ? null : zigzag(value);
+  return values;
 }
 
 // ───────────────────────────── protobuf primitives ─────────────────────────────
@@ -374,18 +421,34 @@ export function stripTrackSuffix(name: string): string {
 }
 
 /**
- * Сходить за треком. Ошибки сети, таймаут и не-200 — это `null`:
- * вызывающий сам решает, что делать без имени.
+ * Сходить за треком.
+ *
+ * Ошибки сети, таймаут и не-200 — это `null`: вызывающий сам решает, что
+ * делать без имени. Ответ отдаётся текстом (база64 фрагментов), разбор —
+ * на стороне вызывающего: объектам нужна точка, трекам — вся геометрия.
  */
 @Injectable()
 export class NakarteTrackService {
   /** Договариваемся об одном запросе на трек, пока он в полёте. */
-  private readonly inFlight = new Map<
-    string,
-    Promise<NakarteTrackInfo | null>
-  >();
+  private readonly inFlight = new Map<string, Promise<string | null>>();
 
   async resolve(trackId: string): Promise<NakarteTrackInfo | null> {
+    const payload = await this.fetchPayload(trackId);
+    return payload === null ? null : parseNakarteTrackPayload(payload);
+  }
+
+  /** Все треки из ключа: геометрия для сохранения в GPX (12.12.2026). */
+  async resolveGeometry(
+    trackId: string,
+  ): Promise<NakarteTrackGeometry[] | null> {
+    const payload = await this.fetchPayload(trackId);
+    if (payload === null) return null;
+
+    const tracks = parseNakarteTracksPayload(payload);
+    return tracks.length === 0 ? null : tracks;
+  }
+
+  private async fetchPayload(trackId: string): Promise<string | null> {
     const cached = this.inFlight.get(trackId);
     if (cached !== undefined) return cached;
 
@@ -398,9 +461,9 @@ export class NakarteTrackService {
     return request;
   }
 
-  private async fetchTrack(trackId: string): Promise<NakarteTrackInfo | null> {
+  private async fetchTrack(trackId: string): Promise<string | null> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
+    const timer = setTimeout(() => controller.abort(), 5000);
 
     try {
       const response = await fetch(
@@ -413,12 +476,13 @@ export class NakarteTrackService {
 
       if (!response.ok) return null;
 
-      // Трек может быть большим, но нам нужны только первые байты.
-      // Ограничение по заголовку не даёт скачать мегабайты ради имени.
+      // Трек может быть большим. Ограничение по заголовку не даёт скачать
+      // мегабайты ради имени; 4 МБ с запасом хватает на многодневный трек.
       const length = Number(response.headers.get('content-length') ?? '0');
-      if (Number.isFinite(length) && length > 2 * 1024 * 1024) return null;
+      if (Number.isFinite(length) && length > 4 * 1024 * 1024) return null;
 
-      return parseNakarteTrackPayload(await response.text());
+      const text = await response.text();
+      return text.trim() === '' ? null : text;
     } catch {
       return null;
     } finally {

@@ -2,8 +2,11 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TripParticipant } from './entities/trip-participant.entity';
+import { renderTrackGpx } from './trip-tracks.gpx';
 import { TripTracksService } from './trip-tracks.service';
 import type { DataSource } from 'typeorm';
+import type { StorageService } from '../storage/storage.service';
+import type { NakarteTrackService } from './nakarte-track';
 import type { TripEventsService } from './trip-events.service';
 import type { TripsService } from './trips.service';
 
@@ -59,6 +62,12 @@ describe('TripTracksService', () => {
   };
   let trips: { getVisibleTrip: ReturnType<typeof vi.fn> };
   let events: { emitTracks: ReturnType<typeof vi.fn> };
+  let storage: {
+    readTrackGpx: ReturnType<typeof vi.fn>;
+    saveTrackGpx: ReturnType<typeof vi.fn>;
+    deleteTrackGpx: ReturnType<typeof vi.fn>;
+  };
+  let nakarteTracks: { resolveGeometry: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     manager = { findOne: vi.fn() };
@@ -70,11 +79,19 @@ describe('TripTracksService', () => {
       }),
     };
     events = { emitTracks: vi.fn() };
+    storage = {
+      readTrackGpx: vi.fn().mockResolvedValue(null),
+      saveTrackGpx: vi.fn().mockResolvedValue({ filePath: '/tmp/track.gpx' }),
+      deleteTrackGpx: vi.fn().mockResolvedValue(true),
+    };
+    nakarteTracks = { resolveGeometry: vi.fn().mockResolvedValue(null) };
 
     service = new TripTracksService(
       dataSource as unknown as DataSource,
       trips as unknown as TripsService,
       events as unknown as TripEventsService,
+      storage as unknown as StorageService,
+      nakarteTracks as unknown as NakarteTrackService,
     );
   });
 
@@ -211,8 +228,99 @@ describe('TripTracksService', () => {
     expect(tracks.mapUrl).not.toBeNull();
   });
 
-  it('приглашённый, отказавшийся и посторонний трек не добавляют — 403', async () => {
-    for (const status of ['invited', 'declined', null]) {
+  it('добавляет трек с геометрией: сохраняет GPX и строит карту по ней', async () => {
+    participant(null);
+    nakarteTracks.resolveGeometry.mockResolvedValue([
+      {
+        trackName: 'Пешая часть',
+        pointName: null,
+        segments: [
+          [
+            { lat: 51.5, lng: 103.6 },
+            { lat: 51.6, lng: 103.7 },
+          ],
+        ],
+        waypoints: [],
+      },
+    ]);
+    storage.readTrackGpx.mockResolvedValue(
+      Buffer.from(
+        renderTrackGpx('Пешая часть', [
+          [
+            { lat: 51.5, lng: 103.6 },
+            { lat: 51.6, lng: 103.7 },
+          ],
+        ]),
+      ),
+    );
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO trip_tracks')) return [{ id: '9' }];
+      if (sql.includes('FROM trip_tracks t')) {
+        return [
+          row({
+            id: '9',
+            authorUserId: AUTHOR,
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: AUTHOR,
+          }),
+        ];
+      }
+      return [];
+    });
+
+    const tracks = await service.addTrack(AUTHOR, Number(TRIP_ID), {
+      name: 'Пешая часть',
+      nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+    });
+
+    expect(storage.saveTrackGpx).toHaveBeenCalledWith(
+      TRIP_ID,
+      '9',
+      expect.any(Buffer),
+    );
+    // Карта собрана из нашей геометрии: имена наши, рамка по обоим трекам.
+    expect(tracks.mapUrl).toContain('nktj=');
+    expect(tracks.mapUrl).not.toContain('nktl=');
+    expect(tracks.tracks[0]?.hasGpx).toBe(true);
+  });
+
+  it('ссылка с несколькими треками не принимается: в ней старые треки', async () => {
+    participant('going');
+    nakarteTracks.resolveGeometry.mockResolvedValue([
+      { trackName: 'Пешая часть', pointName: null, segments: [], waypoints: [] },
+      { trackName: 'Сплав', pointName: null, segments: [], waypoints: [] },
+    ]);
+
+    await expect(
+      service.addTrack(MEMBER, Number(TRIP_ID), {
+        name: 'Сплав',
+        nakarteUrl: 'https://nakarte.me/#nktl=two_tracks',
+      }),
+    ).rejects.toThrow('В ссылке несколько треков: Пешая часть, Сплав');
+
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      expect.anything(),
+    );
+  });
+
+  it('ссылка без ключа трека не принимается — нечего сохранять', async () => {
+    participant('going');
+
+    await expect(
+      service.addTrack(MEMBER, Number(TRIP_ID), {
+        name: 'Пешая часть',
+        nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6',
+      }),
+    ).rejects.toThrow('В ссылке нет трека');
+
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      expect.anything(),
+    );
+  });
+
+  it('приглашённый, отказавшийся и посторонний трек не добавляют — 403', async () => {    for (const status of ['invited', 'declined', null]) {
       participant(status);
 
       await expect(
@@ -280,7 +388,7 @@ describe('TripTracksService', () => {
   it('автор пишет описание и способ перемещения; null убирает', async () => {
     participant(null);
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT id, author_user_id')) return [{ id: '5', authorUserId: MEMBER }];
+      if (sql.includes('SELECT id,')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('FROM trip_tracks t')) {
         return [
@@ -310,7 +418,7 @@ describe('TripTracksService', () => {
     // Пустая строка — это «убрать описание», а не пустой текст в карточке.
     dataSource.query.mockClear();
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT id, author_user_id')) return [{ id: '5', authorUserId: MEMBER }];
+      if (sql.includes('SELECT id,')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
       if (sql.includes('FROM trip_tracks t')) return [row({ id: '5' })];
       return [];
@@ -333,7 +441,7 @@ describe('TripTracksService', () => {
     // MEMBER — автор строки по умолчанию (`row()`), поэтому объекты
     // на своём треке он указывает сам (решение 12.12.2026).
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT id, author_user_id')) {
+      if (sql.includes('SELECT id,')) {
         return [{ id: '5', authorUserId: MEMBER }];
       }
       if (sql.includes('UPDATE trip_tracks')) return [{ id: '5', authorUserId: MEMBER }];
@@ -363,7 +471,7 @@ describe('TripTracksService', () => {
 
     // Чужой трек участник не правит.
     dataSource.query.mockImplementation(async (sql: string) =>
-      sql.includes('SELECT id, author_user_id')
+      sql.includes('SELECT id,')
         ? [{ id: '5', authorUserId: OTHER }]
         : [],
     );
@@ -387,7 +495,7 @@ describe('TripTracksService', () => {
   it('автор правит несуществующий трек — 404', async () => {
     participant(null);
     dataSource.query.mockImplementation(async (sql: string) =>
-      sql.includes('SELECT id, author_user_id') ? [] : [],
+      sql.includes('SELECT id,') ? [] : [],
     );
 
     await expect(

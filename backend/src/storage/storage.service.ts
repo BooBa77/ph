@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -7,6 +7,7 @@ import {
   AVATAR_URL_PREFIX,
   PHOTOS_DIR,
   PHOTO_URL_PREFIX,
+  TRACKS_DIR,
   UPLOADS_DIR,
 } from '../config/uploads.config';
 
@@ -38,6 +39,17 @@ const ALMANAC_PHOTOS_ROOT = join(PHOTOS_ROOT, 'almanac');
 
 /** Предложения обложки: <uploads>/photos/covers. */
 const COVER_PROPOSALS_ROOT = join(PHOTOS_ROOT, 'covers');
+
+/** GPX треков похода: <uploads>/tracks. */
+const TRACKS_ROOT = join(UPLOADS_DIR, TRACKS_DIR);
+
+/**
+ * Id трека — `bigint`, в строке только цифры.
+ *
+ * Как и id похода, приходит из URL и БД и попадает в путь на диске:
+ * `../` и слэши сюда не пройдут.
+ */
+const TRACK_ID_RE = /^\d{1,18}$/;
 
 /**
  * Имя файла, которое мы генерируем сами: <uuid>.webp.
@@ -89,6 +101,7 @@ export class StorageService {
     await mkdir(DIARY_PHOTOS_ROOT, { recursive: true });
     await mkdir(ALMANAC_PHOTOS_ROOT, { recursive: true });
     await mkdir(COVER_PROPOSALS_ROOT, { recursive: true });
+    await mkdir(TRACKS_ROOT, { recursive: true });
   }
 
   /**
@@ -484,6 +497,58 @@ export class StorageService {
       fileName,
       proposalId: fileName.replace(/\.webp$/, ''),
     };
+  }
+
+  // ─── GPX треков похода (12.12.2026) ───
+
+  /**
+   * Сохранить GPX трека: `<uploads>/tracks/<tripId>/<trackId>.gpx`.
+   *
+   * Имя файла — id трека, а не случайный UUID: строке в базе соответствует
+   * ровно один файл, поэтому поле в схеме не нужно. Повторная запись
+   * перезаписывает файл — это и есть «перечитали трек из nakarte».
+   */
+  async saveTrackGpx(
+    tripId: string,
+    trackId: string,
+    data: Buffer,
+  ): Promise<{ filePath: string }> {
+    if (!TRIP_ID_RE.test(tripId)) {
+      throw new Error(`Некорректный id похода: ${tripId}`);
+    }
+    if (!TRACK_ID_RE.test(trackId)) {
+      throw new Error(`Некорректный id трека: ${trackId}`);
+    }
+
+    const dir = join(TRACKS_ROOT, tripId);
+    await mkdir(dir, { recursive: true });
+
+    const filePath = join(dir, `${trackId}.gpx`);
+    await writeFile(filePath, data);
+
+    return { filePath };
+  }
+
+  /**
+   * Прочитать GPX трека. `null` — файла нет (старая строка или том
+   * пересоздали): карта тогда соберётся по запасному пути.
+   */
+  async readTrackGpx(tripId: string, trackId: string): Promise<Buffer | null> {
+    if (!TRIP_ID_RE.test(tripId) || !TRACK_ID_RE.test(trackId)) return null;
+
+    try {
+      return await readFile(join(TRACKS_ROOT, tripId, `${trackId}.gpx`));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+
+  /** Удалить GPX трека: при удалении строки файл больше не нужен. */
+  async deleteTrackGpx(tripId: string, trackId: string): Promise<boolean> {
+    if (!TRIP_ID_RE.test(tripId) || !TRACK_ID_RE.test(trackId)) return false;
+
+    return this.unlinkIfExists(join(TRACKS_ROOT, tripId, `${trackId}.gpx`));
   }
 
   /** Удалить файл, если он есть: `ENOENT` — не ошибка. */
