@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   approveTripTrack: vi.fn(),
   deleteTripTrack: vi.fn(),
   listObjectsByIds: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  apiDownload: vi.fn(),
 }))
 
 vi.mock('@/api/tracks', () => ({
@@ -33,6 +34,10 @@ vi.mock('@/api/tracks', () => ({
   updateTripTrack: mocks.updateTripTrack,
   approveTripTrack: mocks.approveTripTrack,
   deleteTripTrack: mocks.deleteTripTrack,
+}))
+
+vi.mock('@/api/client', () => ({
+  apiDownload: mocks.apiDownload,
 }))
 
 vi.mock('@/api/objects', () => ({
@@ -70,6 +75,7 @@ function track(overrides: Record<string, unknown> = {}) {
     approvedBy: null,
     canManage: false,
     canEdit: false,
+    hasGpx: false,
     ...overrides,
   }
 }
@@ -172,6 +178,67 @@ describe('TripTracks', () => {
     )
     expect(wrapper.find('[data-test="track-delete"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="track-edit"]').exists()).toBe(false)
+  })
+
+  it('у принятого трека с GPX — кнопка скачивания, файл берётся с нашего адреса', async () => {
+    mocks.apiDownload.mockResolvedValue(
+      new Blob(['<gpx/>'], { type: 'application/gpx+xml' }),
+    )
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:track'),
+      configurable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      configurable: true,
+    })
+    // jsdom не умеет переходить по blob-ссылке: сам клик нам не нужен,
+    // проверяем, что запрос ушёл на наш адрес.
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+            hasGpx: true,
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    await wrapper.get('[data-test="track-gpx"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.apiDownload).toHaveBeenCalledWith('/trips/1674/tracks/5/gpx')
+  })
+
+  it('смена карты пересоздаёт iframe — старые треки не накапливаются', async () => {
+    const firstUrl = 'https://nakarte.me/#min=2/1/1/1&nktl=walk_KEY'
+    const secondUrl = 'https://nakarte.me/#min=2/1/1/1&nktj=next'
+
+    mocks.getTripTracks.mockResolvedValueOnce(section({ mapUrl: firstUrl }))
+    mocks.getTripTracks.mockResolvedValueOnce(section({ mapUrl: secondUrl }))
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    const first = wrapper.get('[data-test="tracks-map-frame"]').element
+
+    await wrapper.setProps({ liveVersion: 1 })
+    await flushPromises()
+
+    const second = wrapper.get('[data-test="tracks-map-frame"]').element
+
+    // Новый узел, а не смена src: иначе nakarte не перезагрузится и
+    // добавит треки к уже загруженным.
+    expect(second).not.toBe(first)
+    expect(second.getAttribute('src')).toBe(secondUrl)
   })
 
   it('после добавления форма очищается и можно добавить ещё', async () => {

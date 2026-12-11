@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/errors'
+import { apiDownload } from '@/api/client'
 import { listObjectsByIds } from '@/api/objects'
 import {
   approveTripTrack,
@@ -247,6 +248,31 @@ async function removeTrack(track: TripTrack): Promise<void> {
   }
 }
 
+/**
+ * Скачать сохранённый GPX трека (12.12.2026).
+ *
+ * Файл лежит у нас в хранилище, поэтому скачивание не зависит от nakarte.
+ * Имя для сохранения — наше имя трека: в самом файле оно тоже наше.
+ */
+async function downloadTrack(track: TripTrack): Promise<void> {
+  actionError.value = null
+
+  try {
+    const blob = await apiDownload(`/trips/${props.tripId}/tracks/${track.id}/gpx`)
+    const href = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = href
+    link.download = `${track.name.replace(/[\\/:*?"<>|]+/g, '-')}.gpx`
+    link.click()
+    URL.revokeObjectURL(href)
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось скачать GPX. Попробуй ещё раз.'
+  }
+}
+
 /** Открыть правку объектов: черновик из токенов текущего трека. */
 function startEdit(track: TripTrack): void {
   editingId.value = track.id
@@ -405,10 +431,17 @@ watch(
         Непринятые на карту не попадают, поэтому у участника карта
         появляется после решения автора похода; панель слоёв свёрнута
         параметром `min` в ссылке.
+
+        `:key` обязателен (12.12.2026): смена одного только hash — это
+        переход внутри того же документа, и nakarte не перезагружается,
+        а **добавляет** новые треки к уже загруженным. Отсюда были дубли
+        при принятии второго трека. Новый key пересоздаёт iframe, документ
+        загружается с нуля и показывает ровно принятые треки.
       -->
       <div v-if="data.mapUrl" class="flex flex-col gap-2" data-test="tracks-map">
         <div class="overflow-hidden rounded-xl border border-border bg-white">
           <iframe
+            :key="data.mapUrl"
             :src="data.mapUrl"
             title="Карта с треками похода"
             class="block h-64 w-full border-0 md:h-96"
@@ -587,7 +620,7 @@ watch(
             </div>
 
             <div
-              v-if="data.canManage || track.canEdit"
+              v-if="data.canManage || track.canEdit || track.hasGpx"
               class="flex flex-wrap items-center gap-2"
             >
               <button
@@ -608,6 +641,16 @@ watch(
                 @click="startEdit(track)"
               >
                 {{ track.description === null ? 'Объекты' : 'Править объекты' }}
+              </button>
+
+              <button
+                v-if="track.hasGpx"
+                type="button"
+                class="cursor-pointer rounded-xl border border-border bg-surface px-3 py-1.5 text-xs text-text transition-colors hover:border-primary"
+                data-test="track-gpx"
+                @click="downloadTrack(track)"
+              >
+                Скачать GPX
               </button>
 
               <button
