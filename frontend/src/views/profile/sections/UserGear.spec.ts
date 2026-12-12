@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { ApiError } from '@/api/errors'
+import { useAuthStore } from '@/stores/auth'
 import type { GearGroup, GearItem, GearItemAttribute, GearList } from '@/types/gear'
 import type { GearType, GearTypeAttribute } from '@/types/gearTypes'
 import type { Vehicle } from '@/types/trips'
@@ -1043,5 +1044,22 @@ describe('UserGear', () => {
 
     expect(mockedVehicles.removeVehicle).toHaveBeenCalledWith('veh-1')
     expect(wrapper.find('[data-test="vehicles-empty"]').exists()).toBe(true)
+  })
+
+  it('ссылка «Типы снаряжения» ведёт в существующий маршрут админки', async () => {
+    useAuthStore().setAuth(
+      { id: 'admin-1', displayName: 'Админ', isAdmin: true } as never,
+      'token',
+    )
+
+    const wrapper = await mountSection()
+
+    const link = wrapper.find('[data-test="gear-types-link"]')
+    expect(link.exists()).toBe(true)
+    // 13.12.2026: было `/admin/gear-types`, маршрута с таким путём нет.
+    const routerLink = wrapper
+      .findAllComponents(RouterLinkStub)
+      .find((component) => component.props('to') === '/admin/gear')
+    expect(routerLink).toBeTruthy()
   })
 })

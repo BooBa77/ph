@@ -110,10 +110,11 @@ const types = ref<GearType[]>([])
 const typesError = ref<string | null>(null)
 
 /**
- * Типы заводит админ в `/admin/gear-types` — и до 08.12.2026 из
- * «Снаряжения» туда не было ни одной дороги: заказчик создал тип «Таган»
- * и не нашёл его в разделе. Ссылка видна только админу: остальным
- * незачем видеть экран, который ответит 403.
+ * Типы заводит админ в `/admin/gear` (маршрут `admin-gear`; до 13.12.2026
+ * здесь стоял несуществующий `/admin/gear-types`, и кнопка вела в пустоту) —
+ * и до 08.12.2026 из «Снаряжения» туда не было ни одной дороги: заказчик
+ * создал тип «Таган» и не нашёл его в разделе. Ссылка видна только админу:
+ * остальным незачем видеть экран, который ответит 403.
  */
 const auth = useAuthStore()
 const isAdmin = computed(() => auth.user?.isAdmin === true)
@@ -853,7 +854,7 @@ async function removeVehicleById(vehicle: Vehicle) {
       -->
       <RouterLink
         v-if="isAdmin"
-        to="/admin/gear-types"
+        to="/admin/gear"
         class="cursor-pointer rounded-xl border border-border px-4 py-2 text-sm text-text transition-colors hover:border-primary"
         data-test="gear-types-link"
       >

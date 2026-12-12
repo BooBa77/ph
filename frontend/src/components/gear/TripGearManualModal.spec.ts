@@ -359,4 +359,14 @@ describe('TripGearManualModal («указать вручную»)', () => {
     )
     expect(wrapper.emitted('created-personal')?.[0]?.[0]).toMatchObject({ id: 'gi-1' })
   })
+
+  it('ведёт админа в существующий справочник типов', async () => {
+    useAuthStore().setAuth({ ...makeUser(), isAdmin: true }, 'token')
+
+    const wrapper = await open()
+    const link = wrapper.find('[data-test="manual-types-hint"] a')
+
+    // 13.12.2026: было `/admin/gear-types` — маршрута с таким путём нет.
+    expect(link.attributes('href')).toBe('/admin/gear')
+  })
 })

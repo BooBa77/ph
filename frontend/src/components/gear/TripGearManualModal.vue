@@ -314,7 +314,7 @@ async function save(): Promise<void> {
         <p v-if="auth.user?.isAdmin" class="text-xs text-muted" data-test="manual-types-hint">
           Нет нужного типа?
           <a
-            href="/admin/gear-types"
+            href="/admin/gear"
             target="_blank"
             rel="noopener"
             class="text-primary underline underline-offset-2"
