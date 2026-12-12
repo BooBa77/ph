@@ -35,14 +35,23 @@ import type {
   SaveGearAttributeOptionInput,
 } from '@/types/gearTypes'
 import type { AdminGearGroupTemplate } from '@/types/gear'
+import { GEAR_DEFAULT_GROUP_CODE } from '@/types/gear'
 import GearGroupsAdmin from '@/views/admin/GearGroupsAdmin.vue'
 
 /**
  * Справочник типов снаряжения — админка Stage A.
  *
- * Что здесь: плоский список типов и их характеристик, формы типа
- * и характеристики, варианты характеристики-списка, архив и возврат из него.
- * Вещей и значений характеристик здесь нет — они живут в каталоге.
+ * Что здесь: список типов и их характеристик, формы типа и характеристики,
+ * варианты характеристики-списка, архив и возврат из него. Вещей и значений
+ * характеристик здесь нет — они живут в каталоге.
+ *
+ * **Список сгруппирован по рекомендуемым группам (13.12.2026).** Заказчик
+ * заполняет «дефолтные» типы для новых пользователей и попросил показывать
+ * типы так же, как в «Настройке группировки снаряжения»: секциями по группам,
+ * компактно, без значений характеристик — важно видеть, куда какой тип
+ * попадёт. Поэтому тип стоит в секции своей рекомендации, а перекладывать его
+ * можно прямо здесь (выбор группы в строке), не открывая форму. Значения
+ * характеристик не важны, но сами характеристики остаются: их правят отсюда.
  *
  * **Рекомендуемая группа типа (02.11.2026).** Заказчик: «Типы, по-прежнему,
  * создаёт админ… Заводим рекомендуемые группы… приходят новым пользователям
@@ -78,6 +87,9 @@ import GearGroupsAdmin from '@/views/admin/GearGroupsAdmin.vue'
 const types = ref<AdminGearType[]>([])
 const error = ref<string | null>(null)
 const isLoading = ref(false)
+
+/** Что сейчас перекладывают: повторное нажатие не шлёт второй PATCH. */
+const movingTypeId = ref<number | null>(null)
 
 /**
  * Шаблоны рекомендуемых групп для выбора в форме типа.
@@ -281,6 +293,149 @@ function attributeMeta(attribute: AdminGearTypeAttribute): string {
   parts.push(attribute.isRequired ? 'обязательная' : 'необязательная')
 
   return parts.join(' · ')
+}
+
+/**
+ * Секция списка: рекомендуемая группа и её типы.
+ *
+ * `isDefault` — «Прочее»: в нём лежат и типы без рекомендации, и типы
+ * архивных групп (новый пользователь получит их в «Прочем», см.
+ * `GearGroupsService.resolveTargetGroup`).
+ */
+interface TypeSection {
+  /** Ключ `v-for`: у синтетического «Прочего» шаблона может не быть. */
+  key: string
+  name: string
+  code: string
+  isDefault: boolean
+  isArchived: boolean
+  /** Id шаблона; `null` — шаблонов не загрузили, перекладывать некуда. */
+  templateId: number | null
+  types: AdminGearType[]
+}
+
+/**
+ * Список типами сгруппирован по рекомендуемой группе — как в «Настройке
+ * группировки снаряжения» у человека.
+ *
+ * Секции идут в серверном порядке шаблонов, «Прочее» прибито последним:
+ * его смысл — свалка, а не раздел. Пустая группа остаётся на экране: иначе
+ * было бы непонятно, куда перекладывать тип.
+ */
+const typeSections = computed<TypeSection[]>(() => {
+  const templates = groupTemplates.value
+  const defaultTemplate =
+    templates.find((template) => template.code === GEAR_DEFAULT_GROUP_CODE) ?? null
+
+  const sections: TypeSection[] = templates
+    .filter((template) => template.code !== GEAR_DEFAULT_GROUP_CODE)
+    .map((template) => ({
+      key: `template-${template.id}`,
+      name: template.name,
+      code: template.code,
+      isDefault: false,
+      isArchived: !template.isActive,
+      templateId: template.id,
+      types: [],
+    }))
+
+  sections.push({
+    key: 'default',
+    name: defaultTemplate?.name ?? 'Прочее',
+    code: defaultTemplate?.code ?? GEAR_DEFAULT_GROUP_CODE,
+    isDefault: true,
+    isArchived: defaultTemplate !== null && !defaultTemplate.isActive,
+    templateId: defaultTemplate?.id ?? null,
+    types: [],
+  })
+
+  const other = sections[sections.length - 1]!
+  const sectionByTemplate = new Map<number, TypeSection>()
+  for (const template of templates) {
+    if (template.code === GEAR_DEFAULT_GROUP_CODE) continue
+    const section = sections.find((row) => row.templateId === template.id)
+    if (section) sectionByTemplate.set(template.id, section)
+  }
+
+  for (const type of types.value) {
+    const recommended =
+      type.recommendedGroupId === null || type.recommendedGroupId === undefined
+        ? null
+        : (templates.find((template) => template.id === type.recommendedGroupId) ?? null)
+
+    // Архивная рекомендация не действует: сервер кладёт такой тип в «Прочее».
+    const section =
+      recommended !== null && recommended.isActive
+        ? (sectionByTemplate.get(recommended.id) ?? other)
+        : other
+
+    section.types.push(type)
+  }
+
+  for (const section of sections) {
+    section.types.sort(
+      (left, right) =>
+        Number(right.isActive) - Number(left.isActive) ||
+        left.sortOrder - right.sortOrder ||
+        left.name.localeCompare(right.name, 'ru'),
+    )
+  }
+
+  return sections
+})
+
+/** Группы, в которые можно переложить тип: архивные не предлагаем. */
+const activeGroupOptions = computed(() =>
+  groupTemplates.value.filter((template) => template.isActive),
+)
+
+/**
+ * Где тип окажется у нового пользователя: id активной группы или 0 —
+ * «Прочее» (в том числе когда шаблоны не загрузились).
+ */
+function effectiveGroupId(type: AdminGearType): number {
+  const template = groupTemplates.value.find(
+    (row) => row.id === type.recommendedGroupId,
+  )
+  if (template && template.isActive && template.code !== GEAR_DEFAULT_GROUP_CODE) {
+    return template.id
+  }
+
+  return groupTemplates.value.find((row) => row.code === GEAR_DEFAULT_GROUP_CODE)?.id ?? 0
+}
+
+/**
+ * Переложить тип прямо из списка: один `PATCH`, затем перечитать справочник.
+ *
+ * «Прочее» уходит `null`-ом, а не id шаблона: это и есть «без рекомендации»,
+ * так тип и попадает в умолчание у каждого человека. Остальные — id шаблона.
+ */
+async function moveType(type: AdminGearType, event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const targetId = Number(select.value)
+  const previous = effectiveGroupId(type)
+
+  if (targetId === previous || movingTypeId.value !== null) {
+    select.value = String(previous)
+    return
+  }
+
+  const isDefault = groupTemplates.value.some(
+    (row) => row.id === targetId && row.code === GEAR_DEFAULT_GROUP_CODE,
+  )
+
+  movingTypeId.value = type.id
+  error.value = null
+
+  try {
+    await updateGearType(type.id, { recommendedGroupId: isDefault ? null : targetId })
+    await load()
+  } catch (cause) {
+    error.value = messageOf(cause, 'Не удалось переложить тип.')
+    select.value = String(previous)
+  } finally {
+    movingTypeId.value = null
+  }
 }
 
 /** Порядок: пустое поле — 0, нечисло — ошибка (`null`). */
@@ -921,9 +1076,9 @@ onBeforeUnmount(() => {
 
     <p class="mt-2 text-sm text-muted">
       Справочник типов и их характеристик: «Палатка» с вместимостью и моделью, «Пила» с приводом
-      и полотном, «Горелка» с соединением из списка «резьбовой / цанговый». Вещи пока живут
-      по-старому — тип и значения характеристик появятся у них следующим шагом, поэтому здесь
-      ничего не ломает личный каталог.
+      и полотном, «Горелка» с соединением из списка «резьбовой / цанговый». Типы сгруппированы
+      по рекомендуемым группам — так же, как их увидит человек в «Настройке группировки
+      снаряжения». Группу типа можно поменять прямо в строке.
     </p>
 
     <p v-if="error" data-test="gear-types-error" class="mt-3 text-sm text-red-600">{{ error }}</p>
@@ -941,159 +1096,233 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="!isLoading && types.length === 0" data-test="types-empty" class="mt-3 text-sm text-muted">
-      Типов пока нет. Пять базовых — палатка, топор, пила, розжиг и газовый баллон — приезжают
-      сидом <code>seed:gear-types</code>, остальные заводят здесь.
+      Типов пока нет. Часть приезжает сидом <code>seed:gear-types</code> и миграциями разделов,
+      остальные заводят здесь.
     </p>
 
-    <ul v-else data-test="types-list" class="mt-4 space-y-3">
-      <li
-        v-for="type in types"
-        :key="type.id"
-        data-test="type-row"
+    <p
+      v-if="groupTemplatesError"
+      data-test="types-groups-error"
+      class="mt-3 text-sm text-muted"
+    >
+      Рекомендуемые группы не загрузились, поэтому все типы показаны в «Прочем» и переложить
+      их пока нельзя. {{ groupTemplatesError }}
+    </p>
+
+    <div v-if="!isLoading && types.length > 0" data-test="types-list" class="mt-4 flex flex-col gap-3">
+      <section
+        v-for="section in typeSections"
+        :key="section.key"
+        data-test="type-section"
+        :data-test-group="section.code"
         class="rounded-xl border border-border p-3"
-        :class="type.isActive ? '' : 'opacity-60'"
+        :class="section.isArchived ? 'opacity-60' : ''"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 data-test="type-name" class="text-base font-semibold text-text">
-              {{ type.name }}
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 data-test="type-section-name" class="text-base font-semibold text-text">
+            {{ section.name }}
+            <span
+              v-if="section.isDefault"
+              data-test="type-section-default"
+              class="ml-1 rounded bg-bg px-1.5 py-0.5 text-[10px] font-normal text-muted"
+            >
+              умолчание
+            </span>
+            <span
+              v-if="section.isArchived"
+              data-test="type-section-archived"
+              class="ml-1 rounded bg-bg px-1.5 py-0.5 text-[10px] font-normal text-muted"
+            >
+              в архиве
+            </span>
+          </h2>
+          <span data-test="type-section-count" class="text-xs text-muted">
+            типов: {{ section.types.length }}
+          </span>
+        </div>
+
+        <p v-if="section.isArchived" class="mt-1 text-xs text-muted">
+          Группа в архиве: новые пользователи её не получат, эти типы попадут в «Прочее».
+        </p>
+
+        <p
+          v-if="section.types.length === 0"
+          data-test="type-section-empty"
+          class="mt-2 text-xs text-muted"
+        >
+          Типов нет — заведи тип или переложи сюда из другой группы.
+        </p>
+
+        <ul v-else class="mt-2 flex flex-col gap-1.5">
+          <li
+            v-for="type in section.types"
+            :key="type.id"
+            data-test="type-row"
+            class="rounded-lg border border-border/70 bg-surface px-2 py-1.5"
+            :class="type.isActive ? '' : 'opacity-60'"
+          >
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span data-test="type-name" class="text-sm font-medium text-text">
+                {{ type.name }}
+              </span>
               <span
                 v-if="!type.isActive"
                 data-test="type-archived"
-                class="ml-1 rounded bg-bg px-1.5 py-0.5 text-[10px] font-normal text-muted"
+                class="rounded bg-bg px-1.5 py-0.5 text-[10px] text-muted"
               >
                 в архиве
               </span>
-            </h2>
-            <p data-test="type-meta" class="text-xs text-muted">{{ typeMeta(type) }}</p>
-          </div>
+              <span data-test="type-meta" class="text-xs text-muted">{{ typeMeta(type) }}</span>
 
-          <div class="flex flex-wrap gap-1">
-            <button
-              type="button"
-              data-test="type-add-attribute"
-              class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text hover:border-primary"
-              @click="openAttributeCreate(type)"
-            >
-              Добавить характеристику
-            </button>
-            <button
-              type="button"
-              data-test="type-edit"
-              class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text hover:border-primary"
-              @click="openTypeEdit(type)"
-            >
-              Изменить
-            </button>
-            <button
-              v-if="type.isActive"
-              type="button"
-              data-test="type-archive"
-              class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text hover:border-red-600 hover:text-red-600"
-              @click="setTypeActive(type, false)"
-            >
-              В архив
-            </button>
-            <button
-              v-else
-              type="button"
-              data-test="type-restore"
-              class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-xs text-white"
-              @click="setTypeActive(type, true)"
-            >
-              Вернуть
-            </button>
-          </div>
-        </div>
-
-        <ul v-if="type.attributes.length > 0" data-test="type-attributes" class="mt-2 divide-y divide-border">
-          <li
-            v-for="attribute in type.attributes"
-            :key="attribute.id"
-            data-test="attribute-row"
-            class="flex flex-wrap items-start justify-between gap-2 py-1.5"
-            :class="attribute.isActive ? '' : 'opacity-60'"
-          >
-            <div>
-              <span data-test="attribute-name" class="text-sm text-text">{{ attribute.name }}</span>
-              <span
-                v-if="!attribute.isActive"
-                data-test="attribute-archived"
-                class="ml-1 rounded bg-bg px-1.5 py-0.5 text-[10px] text-muted"
+              <!-- Куда тип попадёт у нового пользователя; меняется прямо здесь -->
+              <select
+                data-test="type-group"
+                :value="effectiveGroupId(type)"
+                :disabled="movingTypeId !== null || activeGroupOptions.length === 0"
+                :aria-label="`Рекомендуемая группа типа «${type.name}»`"
+                class="cursor-pointer rounded-lg border border-border bg-field px-2 py-0.5 text-xs text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                @change="moveType(type, $event)"
               >
-                в архиве
-              </span>
-              <p data-test="attribute-meta" class="text-xs text-muted">{{ attributeMeta(attribute) }}</p>
-
-              <!-- Варианты списка: чип открывает форму варианта -->
-              <div
-                v-if="attribute.valueKind === 'select'"
-                data-test="attribute-options"
-                class="mt-1 flex flex-wrap items-center gap-1"
-              >
-                <button
-                  v-for="option in attribute.options"
-                  :key="option.id"
-                  type="button"
-                  data-test="option-chip"
-                  class="cursor-pointer rounded-full border border-border px-2 py-0.5 text-xs text-text hover:border-primary"
-                  :class="option.isActive ? '' : 'opacity-60 line-through'"
-                  @click="openOptionEdit(type, attribute, option)"
+                <option v-if="activeGroupOptions.length === 0" :value="0">Прочее</option>
+                <option
+                  v-for="group in activeGroupOptions"
+                  :key="group.id"
+                  :value="group.id"
                 >
-                  {{ option.name }}
-                  <span v-if="!option.isActive" data-test="option-archived" class="ml-1 text-[10px] text-muted">
-                    в архиве
-                  </span>
+                  {{ group.name }}
+                </option>
+              </select>
+
+              <div class="ml-auto flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  data-test="type-add-attribute"
+                  title="Добавить характеристику"
+                  class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-primary"
+                  @click="openAttributeCreate(type)"
+                >
+                  + характеристика
                 </button>
                 <button
                   type="button"
-                  data-test="option-add"
-                  class="cursor-pointer rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted hover:border-primary hover:text-text"
-                  @click="openOptionCreate(type, attribute)"
+                  data-test="type-edit"
+                  class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-primary"
+                  @click="openTypeEdit(type)"
                 >
-                  + вариант
+                  Изменить
+                </button>
+                <button
+                  v-if="type.isActive"
+                  type="button"
+                  data-test="type-archive"
+                  class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-red-600 hover:text-red-600"
+                  @click="setTypeActive(type, false)"
+                >
+                  В архив
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  data-test="type-restore"
+                  class="cursor-pointer rounded-lg bg-primary px-2 py-0.5 text-xs text-white"
+                  @click="setTypeActive(type, true)"
+                >
+                  Вернуть
                 </button>
               </div>
             </div>
 
-            <div class="flex flex-wrap gap-1">
-              <button
-                type="button"
-                data-test="attribute-edit"
-                class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-primary"
-                @click="openAttributeEdit(type, attribute)"
+            <!-- Характеристики строкой-чипами: значения здесь не важны, важна компактность -->
+            <ul
+              v-if="type.attributes.length > 0"
+              data-test="type-attributes"
+              class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"
+            >
+              <li
+                v-for="attribute in type.attributes"
+                :key="attribute.id"
+                data-test="attribute-row"
+                class="flex flex-wrap items-center gap-1 text-xs"
+                :class="attribute.isActive ? '' : 'opacity-60'"
               >
-                Изменить
-              </button>
-              <button
-                v-if="attribute.isActive"
-                type="button"
-                data-test="attribute-archive"
-                class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-red-600 hover:text-red-600"
-                @click="setAttributeActive(type, attribute, false)"
-              >
-                В архив
-              </button>
-              <button
-                v-else
-                type="button"
-                data-test="attribute-restore"
-                class="cursor-pointer rounded-lg border border-border px-2 py-0.5 text-xs text-text hover:border-primary"
-                @click="setAttributeActive(type, attribute, true)"
-              >
-                Вернуть
-              </button>
-            </div>
+                <span data-test="attribute-name" class="text-text">{{ attribute.name }}</span>
+                <span
+                  v-if="!attribute.isActive"
+                  data-test="attribute-archived"
+                  class="rounded bg-bg px-1 py-0.5 text-[10px] text-muted"
+                >
+                  в архиве
+                </span>
+                <span data-test="attribute-meta" class="text-muted">{{ attributeMeta(attribute) }}</span>
+
+                <!-- Варианты списка: чип открывает форму варианта -->
+                <span
+                  v-if="attribute.valueKind === 'select'"
+                  data-test="attribute-options"
+                  class="flex flex-wrap items-center gap-1"
+                >
+                  <button
+                    v-for="option in attribute.options"
+                    :key="option.id"
+                    type="button"
+                    data-test="option-chip"
+                    class="cursor-pointer rounded-full border border-border px-2 py-0.5 text-[11px] text-text hover:border-primary"
+                    :class="option.isActive ? '' : 'opacity-60 line-through'"
+                    @click="openOptionEdit(type, attribute, option)"
+                  >
+                    {{ option.name }}
+                    <span v-if="!option.isActive" data-test="option-archived" class="ml-1 text-[10px] text-muted">
+                      в архиве
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-test="option-add"
+                    class="cursor-pointer rounded-full border border-dashed border-border px-2 py-0.5 text-[11px] text-muted hover:border-primary hover:text-text"
+                    @click="openOptionCreate(type, attribute)"
+                  >
+                    + вариант
+                  </button>
+                </span>
+
+                <button
+                  type="button"
+                  data-test="attribute-edit"
+                  class="ml-1 cursor-pointer rounded px-1 text-[11px] text-muted underline-offset-2 hover:text-text hover:underline"
+                  @click="openAttributeEdit(type, attribute)"
+                >
+                  Изменить
+                </button>
+                <button
+                  v-if="attribute.isActive"
+                  type="button"
+                  data-test="attribute-archive"
+                  class="cursor-pointer rounded px-1 text-[11px] text-muted underline-offset-2 hover:text-red-600 hover:underline"
+                  @click="setAttributeActive(type, attribute, false)"
+                >
+                  В архив
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  data-test="attribute-restore"
+                  class="cursor-pointer rounded px-1 text-[11px] text-muted underline-offset-2 hover:text-text hover:underline"
+                  @click="setAttributeActive(type, attribute, true)"
+                >
+                  Вернуть
+                </button>
+              </li>
+            </ul>
+
+            <p v-else data-test="attributes-empty" class="mt-1 text-xs text-muted">
+              Характеристик нет — вещь этого типа описывается только названием.
+            </p>
           </li>
         </ul>
+      </section>
+    </div>
 
-        <p v-else data-test="attributes-empty" class="mt-2 text-xs text-muted">
-          Характеристик нет — вещь этого типа описывается только названием.
-        </p>
-      </li>
-    </ul>
-
-    <!-- Полки каталога: группы живут рядом с типами, но не в них -->
+    <!-- Рекомендуемые группы: шаблоны, в которые типы приходят новым людям -->
     <GearGroupsAdmin />
 
     <!-- Форма типа -->

@@ -43,8 +43,10 @@ vi.mock('@/api/gearGroups', () => ({
 }))
 
 import * as api from '@/api/gearTypes'
+import * as groupsApi from '@/api/gearGroups'
 
 const mocked = vi.mocked(api)
+const mockedGroups = vi.mocked(groupsApi)
 
 function makeAttribute(overrides: Partial<AdminGearTypeAttribute> = {}): AdminGearTypeAttribute {
   return {
@@ -789,5 +791,74 @@ describe('GearTypesAdmin', () => {
 
     expect(wrapper.find('[data-test="option-form-error"]').text()).toContain('последний вариант')
     expect(wrapper.find('[data-test="option-form"]').exists()).toBe(true)
+  })
+
+  it('типы сгруппированы по рекомендуемым группам, «Прочее» последнее', async () => {
+    mockedGroups.fetchAdminGearGroupTemplates.mockResolvedValue([
+      { id: 1, code: 'roof', name: 'Кров', sortOrder: 10, isActive: true, typesCount: 1 },
+      { id: 2, code: 'campfire', name: 'Костровое', sortOrder: 20, isActive: true, typesCount: 2 },
+      { id: 9, code: 'archive', name: 'Старое', sortOrder: 30, isActive: false, typesCount: 1 },
+      { id: 4, code: 'other', name: 'Прочее', sortOrder: 100, isActive: true, typesCount: 0 },
+    ])
+
+    const wrapper = await mountAdmin([
+      makeType({ id: 1, code: 'tent', name: 'Палатка', recommendedGroupId: 1 }),
+      makeType({ id: 2, code: 'axe', name: 'Топор', recommendedGroupId: 2 }),
+      makeType({ id: 3, code: 'saw', name: 'Пила', recommendedGroupId: 2 }),
+      // Без рекомендации и с рекомендацией в архивную группу — оба в «Прочее».
+      makeType({ id: 4, code: 'mat', name: 'Коврик', recommendedGroupId: null }),
+      makeType({ id: 5, code: 'old', name: 'Старьё', recommendedGroupId: 9 }),
+    ])
+
+    const sections = wrapper.findAll('[data-test="type-section"]')
+    const names = sections.map((section) =>
+      section.find('[data-test="type-section-name"]').text(),
+    )
+    expect(names[0]).toBe('Кров')
+    expect(names[1]).toBe('Костровое')
+    // Архивная группа остаётся в списке пустой и помеченной.
+    expect(names[2]).toContain('Старое')
+    expect(sections[2]!.find('[data-test="type-section-archived"]').exists()).toBe(true)
+    expect(names[3]).toContain('Прочее')
+    expect(sections.map((section) => section.findAll('[data-test="type-row"]').length)).toEqual([
+      1, 2, 0, 2,
+    ])
+    expect(sections[2]!.find('[data-test="type-section-empty"]').exists()).toBe(true)
+    expect(sections[3]!.find('[data-test="type-section-default"]').exists()).toBe(true)
+  })
+
+  it('группа меняется прямо в строке: тип уходит PATCH-ом, «Прочее» — null', async () => {
+    mockedGroups.fetchAdminGearGroupTemplates.mockResolvedValue([
+      { id: 1, code: 'roof', name: 'Кров', sortOrder: 10, isActive: true, typesCount: 0 },
+      { id: 4, code: 'other', name: 'Прочее', sortOrder: 100, isActive: true, typesCount: 0 },
+    ])
+
+    const wrapper = await mountAdmin([
+      makeType({ id: 1, code: 'tent', name: 'Палатка', recommendedGroupId: null }),
+    ])
+
+    const select = wrapper.find('[data-test="type-group"]')
+    expect((select.element as HTMLSelectElement).value).toBe('4')
+
+    await select.setValue('1')
+    await flushPromises()
+
+    expect(mocked.updateGearType).toHaveBeenCalledWith(1, { recommendedGroupId: 1 })
+  })
+
+  it('возврат типа в «Прочее» отправляет null, а не id шаблона', async () => {
+    mockedGroups.fetchAdminGearGroupTemplates.mockResolvedValue([
+      { id: 1, code: 'roof', name: 'Кров', sortOrder: 10, isActive: true, typesCount: 1 },
+      { id: 4, code: 'other', name: 'Прочее', sortOrder: 100, isActive: true, typesCount: 0 },
+    ])
+
+    const wrapper = await mountAdmin([
+      makeType({ id: 1, code: 'tent', name: 'Палатка', recommendedGroupId: 1 }),
+    ])
+
+    await wrapper.find('[data-test="type-group"]').setValue('4')
+    await flushPromises()
+
+    expect(mocked.updateGearType).toHaveBeenCalledWith(1, { recommendedGroupId: null })
   })
 })
