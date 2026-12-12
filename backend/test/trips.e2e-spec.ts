@@ -4874,6 +4874,27 @@ describe('Походы (e2e)', () => {
       expect(guest.body.photoUrl).toBe(secondUrl);
       expect(guest.body.coverProposals).toEqual([]);
     });
+
+    it('отменённому походу альманах и треки не нужны — 409', async () => {
+      const created = await createTrip({
+        announcement: 'Отменённый без альманаха',
+      });
+
+      await dataSource.query(
+        `UPDATE trips SET cancelled_at = now() WHERE id = $1`,
+        [created.body.id],
+      );
+
+      await request(app.getHttpServer())
+        .get(`/api/trips/${created.body.id}/almanac`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(409);
+
+      await request(app.getHttpServer())
+        .get(`/api/trips/${created.body.id}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(409);
+    });
   });
 
   /**
@@ -4911,6 +4932,14 @@ describe('Походы (e2e)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send({ direction: 'invite', userId: strangerId })
         .expect(201);
+
+      // Треки ведутся только у завершённого похода (12.12.2026):
+      // у отменённого и незавершённого секции нет. Завершаем после
+      // набора состава — завершённый поход состав уже не меняет.
+      await dataSource.query(
+        `UPDATE trips SET completed_at = now() WHERE id = $1`,
+        [trackTripId],
+      );
     });
 
     it('участник добавляет трек: имя и ссылка проверяются, гость его не видит', async () => {

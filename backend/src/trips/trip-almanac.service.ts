@@ -108,9 +108,9 @@ export class TripAlmanacService {
     const manager = this.dataSource.manager;
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -186,9 +186,9 @@ export class TripAlmanacService {
       );
     }
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -223,9 +223,9 @@ export class TripAlmanacService {
     const manager = this.dataSource.manager;
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -281,9 +281,9 @@ export class TripAlmanacService {
   ): Promise<TripImpressionsDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -329,9 +329,9 @@ export class TripAlmanacService {
   ): Promise<TripAlmanacDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -371,6 +371,18 @@ export class TripAlmanacService {
       );
     }
 
+    /**
+     * Снимок обновляется сразу (12.12.2026): ручной пересборки больше нет,
+     * и запись, написанная после завершения похода, должна появиться
+     * в альманахе у всех, включая гостя. Копия при этом остаётся копией —
+     * просто её пересобирает сервер, а не кнопка автора.
+     */
+    await writeAlmanacSnapshot(
+      this.dataSource,
+      trip.id,
+      String(trip.organizerUserId),
+    );
+
     await this.notifyAlmanac(trip, userId, { created: true });
     this.events.emitAlmanac(String(trip.id), userId);
 
@@ -392,9 +404,9 @@ export class TripAlmanacService {
   ): Promise<TripAlmanacDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
-    if (trip.completedAt === null && trip.cancelledAt === null) {
+    if (trip.completedAt === null) {
       throw new ConflictException(
-        'Альманах собирается после завершения или отмены похода',
+        'Альманах доступен после завершения похода',
       );
     }
 
@@ -416,6 +428,13 @@ export class TripAlmanacService {
     if (rows.length === 0) {
       throw new NotFoundException('Воспоминание не найдено');
     }
+
+    // Правка тоже сразу в снимке: ручной пересборки нет (12.12.2026).
+    await writeAlmanacSnapshot(
+      this.dataSource,
+      trip.id,
+      String(trip.organizerUserId),
+    );
 
     await this.notifyAlmanac(trip, userId);
     this.events.emitAlmanac(String(trip.id), userId);
@@ -486,8 +505,16 @@ export class TripAlmanacService {
       await this.photos.removePhotoFiles(photoUrls);
     }
 
-    // Удаление и снятие пометки тоже меняют общий текст — «Гостевая»
-    // у других участников перечитывает альманах, а не ждёт перезагрузки.
+    // Удаление и снятие пометки меняют снимок — пересобираем его сразу:
+    // кнопки пересборки больше нет (12.12.2026).
+    await writeAlmanacSnapshot(
+      this.dataSource,
+      trip.id,
+      String(trip.organizerUserId),
+    );
+
+    // «Гостевая» у других участников перечитывает альманах, а не ждёт
+    // перезагрузки.
     this.events.emitAlmanac(String(trip.id), userId);
 
     return this.getAlmanac(userId, tripId);

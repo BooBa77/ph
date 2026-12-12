@@ -1110,53 +1110,44 @@ describe('Дневник похода (e2e)', () => {
     ).expect(409);
   });
 
-  it('снимок не меняется от правки участника, пока автор не пересоберёт', async () => {
+  it('правка воспоминания сразу видна гостю в снимке — без пересборки', async () => {
     const created = await createMemory(
       memberToken,
       { placement: 'day', dayIndex: 41 },
-      'Сорок первый день: до сборки.',
+      'Сорок первый день: до правки.',
     ).expect(200);
     const memory = created.body.entries.find(
       (row: { kind: string; placement: string | null; dayIndex: number | null }) =>
         row.kind === 'memory' && row.placement === 'day' && row.dayIndex === 41,
     );
 
-    const built = await buildAlmanac(organizerToken).expect(200);
-    expect(built.body.snapshot).not.toBeNull();
+    // Снимок обновляется сразу: ручной пересборки больше нет (12.12.2026).
+    const guestBefore = await almanac(strangerToken).expect(200);
+    expect(guestBefore.body.entries).toEqual([]);
     expect(
-      built.body.snapshot.items.find(
+      guestBefore.body.snapshot.items.find(
         (item: { sourceId: string }) => item.sourceId === memory.id,
       )?.body,
-    ).toBe('Сорок первый день: до сборки.');
+    ).toBe('Сорок первый день: до правки.');
 
     await editMemory(
       memberToken,
       memory.id,
-      'Сорок первый день: после сборки.',
+      'Сорок первый день: после правки.',
     ).expect(200);
 
-    // Гость читает снимок — там прежний текст.
     const guest = await almanac(strangerToken).expect(200);
-    expect(guest.body.entries).toEqual([]);
     expect(
       guest.body.snapshot.items.find(
         (item: { sourceId: string }) => item.sourceId === memory.id,
       )?.body,
-    ).toBe('Сорок первый день: до сборки.');
+    ).toBe('Сорок первый день: после правки.');
 
-    // У участника живой список — уже новый текст: править можно когда угодно.
+    // У участника живой список — тот же новый текст.
     const live = await almanac(memberToken).expect(200);
     expect(
       live.body.entries.find((row: { id: string }) => row.id === memory.id)?.body,
-    ).toBe('Сорок первый день: после сборки.');
-
-    // Пересборка забирает правку в снимок.
-    const rebuilt = await buildAlmanac(organizerToken).expect(200);
-    expect(
-      rebuilt.body.snapshot.items.find(
-        (item: { sourceId: string }) => item.sourceId === memory.id,
-      )?.body,
-    ).toBe('Сорок первый день: после сборки.');
+    ).toBe('Сорок первый день: после правки.');
   });
 
   it('пересборка без правок идемпотентна', async () => {

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -49,6 +50,7 @@ export class TripCoverService {
   /** Секция «Фото похода» для смотрящего: обложка, права и предложения. */
   async getCover(userId: string, tripId: number): Promise<TripCoverDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     return this.build(userId, trip);
   }
@@ -68,6 +70,7 @@ export class TripCoverService {
     file: Express.Multer.File | undefined,
   ): Promise<TripCoverDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     await this.assertCanPropose(trip, userId);
 
@@ -136,6 +139,7 @@ export class TripCoverService {
     proposalId: string,
   ): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     const proposal = await this.dataSource.manager.findOne(TripCoverProposal, {
       where: { id: proposalId, tripId: trip.id },
@@ -176,6 +180,7 @@ export class TripCoverService {
     proposalId: string,
   ): Promise<TripCoverDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     if (trip.organizerUserId !== userId) {
       throw new ForbiddenException(
@@ -251,6 +256,7 @@ export class TripCoverService {
    */
   async keepChosen(userId: string, tripId: number): Promise<TripCoverDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     if (trip.organizerUserId !== userId) {
       throw new ForbiddenException(
@@ -283,6 +289,23 @@ export class TripCoverService {
   }
 
   // ─── private ───
+
+  /**
+   * Обложка и альманах живут только у завершённого похода (12.12.2026).
+   *
+   * Заказчик: «Отменённым походам альманахи, обложек и треков не нужны,
+   * даже по кнопке». Поэтому не «поход закончился», а именно завершён:
+   * у отменённого и ручка выбора, и предложения отвечают 409.
+   */
+  private assertCompleted(trip: Trip): void {
+    if (trip.completedAt !== null) return;
+
+    throw new ConflictException(
+      trip.cancelledAt !== null
+        ? 'Поход отменён: обложка и альманах в нём не ведутся'
+        : 'Обложка доступна после завершения похода',
+    );
+  }
 
   /** Собрать ответ: предложения отдаются только своим, гостю — пусто. */
   private async build(userId: string, trip: Trip): Promise<TripCoverDto> {

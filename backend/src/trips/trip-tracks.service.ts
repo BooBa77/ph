@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -71,6 +72,7 @@ export class TripTracksService {
   /** Секция «Треки» для смотрящего: права, карта и видимые строки. */
   async getTracks(userId: string, tripId: number): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     return this.build(userId, trip);
   }
@@ -89,6 +91,7 @@ export class TripTracksService {
     dto: CreateTripTrackDto,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     await this.assertCanAdd(trip, userId);
 
@@ -193,6 +196,7 @@ export class TripTracksService {
     file: Buffer,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     await this.assertCanAdd(trip, userId);
 
@@ -263,6 +267,7 @@ export class TripTracksService {
     trackId: number,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     this.assertOrganizer(trip, userId);
 
@@ -310,6 +315,7 @@ export class TripTracksService {
     dto: UpdateTripTrackDto,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     const track = await this.findTrack(trip.id, trackId);
 
@@ -372,6 +378,7 @@ export class TripTracksService {
     trackId: number,
   ): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
 
     this.assertOrganizer(trip, userId);
 
@@ -413,6 +420,7 @@ export class TripTracksService {
     trackId: number,
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+    this.assertCompleted(trip);
     const track = await this.findTrack(trip.id, trackId);
 
     const isOrganizer = trip.organizerUserId === userId;
@@ -675,6 +683,23 @@ export class TripTracksService {
       // Нет сети или файл не записался: трек останется на запасном пути,
       // а имя — в списке и подписи под картой.
     }
+  }
+
+  /**
+   * Треки — только у завершённого похода (12.12.2026).
+   *
+   * Заказчик: «Отменённым походам альманахи, обложек и треков не нужны,
+   * даже по кнопке». Секция «Гостевой» показывается после завершения,
+   * поэтому и API отвечает 409 отменённому и незавершённому походу.
+   */
+  private assertCompleted(trip: Trip): void {
+    if (trip.completedAt !== null) return;
+
+    throw new ConflictException(
+      trip.cancelledAt !== null
+        ? 'Поход отменён: треки в нём не ведутся'
+        : 'Треки доступны после завершения похода',
+    );
   }
 
   /** Добавляет любой участник, кроме отказавшегося и приглашённого гостя. */

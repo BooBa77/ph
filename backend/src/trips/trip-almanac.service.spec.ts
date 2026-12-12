@@ -162,9 +162,9 @@ describe('TripAlmanacService: фото воспоминаний и счётчи�
     );
   });
 
-  it('у отменённого похода completedAt — null, а не падение', async () => {
-    // Альманах подготовки у отменённого похода открыт (26.11.2026),
-    // а `completed_at` у него не заполняется — DTO обязан это пережить.
+  it('отменённому походу альманах не нужен — 409', async () => {
+    // Решение заказчика 12.12.2026: у отменённого похода ни альманаха,
+    // ни обложки, ни треков — даже по кнопке.
     trips.getVisibleTrip.mockResolvedValue({
       id: TRIP_ID,
       organizerUserId: VIEWER,
@@ -173,8 +173,8 @@ describe('TripAlmanacService: фото воспоминаний и счётчи�
       photoUrl: null,
     });
 
-    const almanac = await service.getAlmanac(VIEWER, Number(TRIP_ID));
-
-    expect(almanac.completedAt).toBeNull();
+    await expect(
+      service.getAlmanac(VIEWER, Number(TRIP_ID)),
+    ).rejects.toThrow('Альманах доступен после завершения похода');
   });
 });

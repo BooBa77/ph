@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -108,6 +109,11 @@ export class TripPhotosService {
   ): Promise<TripResponseDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
+    // Обложка — часть альманаха, а он есть только у завершённого похода.
+    if (trip.completedAt === null) {
+      throw new ConflictException('Фото похода доступно после завершения похода');
+    }
+
     if (trip.organizerUserId !== userId) {
       throw new ForbiddenException('Фото похода может менять только автор похода');
     }
@@ -146,6 +152,10 @@ export class TripPhotosService {
   /** Убрать фото похода: `photo_url = null` и удалить файл. */
   async removeTripPhoto(userId: string, tripId: number): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    if (trip.completedAt === null) {
+      throw new ConflictException('Фото похода доступно после завершения похода');
+    }
 
     if (trip.organizerUserId !== userId) {
       throw new ForbiddenException('Фото похода может менять только автор похода');
