@@ -410,7 +410,7 @@ describe('секция «Альманах»', () => {
     expect(mocks.deleteAlmanacEntry).toHaveBeenCalledWith('679', 'm-1')
   })
 
-  it('на день одна своя запись: кнопка «Дописать», а не вторая запись', async () => {
+  it('на день одна своя запись: занятый слот открывается для дописывания', async () => {
     const wrapper = await mountAlmanac(
       makeAlmanac({
         entries: [memoryEntry({ id: 'm-mine', canEdit: true, author: { userId: 'me', displayName: 'Я', avatarUrl: null } })],
@@ -418,12 +418,18 @@ describe('секция «Альманах»', () => {
     )
 
     await toggle(wrapper)
-    await wrapper.get('[data-test="almanac-place"]').setValue('day:2')
+    await wrapper.get('[data-test="almanac-write"]').trigger('click')
 
-    expect(wrapper.get('[data-test="almanac-write"]').text()).toBe('Дописать')
+    const modal = wrapper.get('[data-test="almanac-memory-modal"]')
+    await modal.get('[data-test="almanac-memory-place"]').setValue('day:2')
+
+    // Слот занят — это правка, а не вторая запись.
+    expect(modal.get('[data-test="almanac-memory-save"]').text()).toBe(
+      'Сохранить',
+    )
   })
 
-  it('создание: место выбрано снаружи, в инструменте-чате дня нет', async () => {
+  it('создание: место вставки выбирается в модалке, а не в секции', async () => {
     mocks.createAlmanacEntry.mockResolvedValue(
       makeAlmanac({ entries: [memoryEntry({ canEdit: true })] }),
     )
@@ -431,13 +437,19 @@ describe('секция «Альманах»', () => {
     const wrapper = await mountAlmanac()
     await toggle(wrapper)
 
-    await wrapper.get('[data-test="almanac-place"]').setValue('day:3')
+    // В самом альманахе выбора места нет — только кнопка.
+    expect(wrapper.find('[data-test="almanac-place"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="almanac-write"]').text()).toBe(
+      'Добавить запись в альманах',
+    )
+
     await wrapper.get('[data-test="almanac-write"]').trigger('click')
 
     const modal = wrapper.get('[data-test="almanac-memory-modal"]')
-    expect(modal.text()).not.toContain('День 3')
-    expect(modal.text()).toContain('Воспоминание')
+    expect(modal.text()).toContain('Место записи')
+    expect(modal.text()).toContain('После похода — итоги и благодарности')
 
+    await modal.get('[data-test="almanac-memory-place"]').setValue('day:3')
     await typeInModal(wrapper, 'Было холодно, но красиво.')
     await modal.get('[data-test="almanac-memory-save"]').trigger('click')
     await flushPromises()
@@ -449,7 +461,7 @@ describe('секция «Альманах»', () => {
     )
   })
 
-  it('правка своего воспоминания — через «Дописать», место не меняется', async () => {
+  it('правка своего воспоминания — в модалке, место не меняется', async () => {
     mocks.updateAlmanacEntry.mockResolvedValue(makeAlmanac())
 
     const wrapper = await mountAlmanac(
@@ -457,10 +469,12 @@ describe('секция «Альманах»', () => {
     )
 
     await toggle(wrapper)
-    await wrapper.get('[data-test="almanac-place"]').setValue('day:2')
     await wrapper.get('[data-test="almanac-write"]').trigger('click')
+
+    const modal = wrapper.get('[data-test="almanac-memory-modal"]')
+    await modal.get('[data-test="almanac-memory-place"]').setValue('day:2')
     await typeInModal(wrapper, 'Дописал.')
-    await wrapper.get('[data-test="almanac-memory-save"]').trigger('click')
+    await modal.get('[data-test="almanac-memory-save"]').trigger('click')
     await flushPromises()
 
     expect(mocks.updateAlmanacEntry).toHaveBeenCalledWith('679', 'm-mine', 'Дописал.')
@@ -863,44 +877,23 @@ describe('секция «Альманах»', () => {
     expect(wrapper.find('[data-test="almanac-build"]').exists()).toBe(false)
   })
 
-  it('автор собирает снимок кнопкой: ответ сервера заменяет альманах', async () => {
-    mocks.buildTripAlmanac.mockResolvedValue(
-      makeAlmanac({
-        canManage: true,
-        canBuild: true,
-        entries: [memoryEntry()],
-        snapshot: {
-          builtAt: '2026-12-12T09:00:00.000Z',
-          items: [snapshotItem({ body: 'Второй день: собрано.' })],
-        },
-      }),
-    )
-
+  it('у автора нет блока сборки: альманах собирается сам, запись — кнопкой', async () => {
     const wrapper = await mountAlmanac(
-      makeAlmanac({ canManage: true, canBuild: true, entries: [diaryEntry()] }),
+      makeAlmanac({ canManage: true, entries: [diaryEntry()] }),
     )
 
     await toggle(wrapper)
 
-    // До сборки — «не собран» и кнопка «Собрать».
+    // Ручной сборки и подписи «Альманах собран» больше нет (12.12.2026).
+    expect(wrapper.find('[data-test="almanac-build"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-build-block"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="almanac-snapshot"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test="almanac-build"]').text()).toContain('Собрать')
 
-    await wrapper.get('[data-test="almanac-build"]').trigger('click')
-    await flushPromises()
-
-    expect(mocks.buildTripAlmanac).toHaveBeenCalledWith('679')
-    expect(
-      wrapper.get('[data-test="almanac-snapshot-body"]').text(),
-    ).toContain('Второй день: собрано.')
-    // После сборки кнопка предлагает пересобрать, а живые строки
-    // помечены как черновики.
-    expect(wrapper.get('[data-test="almanac-build"]').text()).toContain(
-      'Пересобрать',
+    // В альманахе — одна кнопка добавления записи.
+    expect(wrapper.get('[data-test="almanac-write"]').text()).toBe(
+      'Добавить запись в альманах',
     )
-    expect(wrapper.get('[data-test="almanac-drafts-title"]').text()).toContain(
-      'Черновики',
-    )
+    expect(wrapper.find('[data-test="almanac-days"]').exists()).toBe(true)
   })
 
   it('участнику без снимка показывается пустое состояние, а не ошибка', async () => {

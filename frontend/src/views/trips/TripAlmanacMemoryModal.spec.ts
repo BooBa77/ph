@@ -109,7 +109,15 @@ describe('TripAlmanacMemoryModal: фото воспоминания', () => {
     await flushPromises()
     await wrapper.get('[data-test="almanac-memory-save"]').trigger('click')
 
-    expect(wrapper.emitted('save')).toEqual([['Было здорово', [file]]])
+    expect(wrapper.emitted('save')).toEqual([
+      [
+        {
+          place: { placement: 'after' },
+          body: 'Было здорово',
+          files: [file],
+        },
+      ],
+    ])
   })
 
   it('лишние файлы не берёт и объясняет лимит', async () => {
@@ -136,5 +144,67 @@ describe('TripAlmanacMemoryModal: фото воспоминания', () => {
     expect(
       wrapper.get('[data-test="almanac-memory-photo"]').attributes('disabled'),
     ).toBeUndefined()
+  })
+
+  it('место вставки выбирается в модалке; «после» — итоги и благодарности', () => {
+    const wrapper = mount(TripAlmanacMemoryModal, {
+      props: { entries: [], dayCount: 3, photoCount: 0, photoLimit: 10 },
+      ...mountOptions,
+    })
+
+    const place = wrapper.get('[data-test="almanac-memory-place"]')
+    // По умолчанию — «после похода».
+    expect((place.element as HTMLSelectElement).value).toBe('after')
+    expect(place.text()).toContain('После похода — итоги и благодарности')
+    expect(place.text()).toContain('День 1')
+
+    // Для «после» — свой плейсхолдер.
+    expect(wrapper.findComponent(MarkdownEditorStub).attributes('placeholder')).toBe(
+      'Итоги, благодарности…',
+    )
+  })
+
+  it('занятый слот открывается для дописывания', async () => {
+    const wrapper = mount(TripAlmanacMemoryModal, {
+      props: {
+        entries: [
+          {
+            id: 'm-2',
+            kind: 'memory',
+            body: 'Второй день: дошли до озера.',
+            createdAt: '2026-12-12T10:00:00.000Z',
+            updatedAt: '2026-12-12T10:00:00.000Z',
+            placement: 'day',
+            dayIndex: 2,
+            author: { userId: 'u-1', displayName: 'Анна', avatarUrl: null },
+            photos: [],
+            canEdit: true,
+            canDelete: false,
+          },
+        ],
+        dayCount: 3,
+        photoCount: 0,
+        photoLimit: 10,
+      },
+      ...mountOptions,
+    })
+
+    await wrapper.get('[data-test="almanac-memory-place"]').setValue('day:2')
+
+    // Текст слота подставлен, кнопка — «Сохранить», а не «Отправить».
+    expect(wrapper.findComponent(MarkdownEditorStub).props('modelValue')).toBe(
+      'Второй день: дошли до озера.',
+    )
+    expect(wrapper.get('[data-test="almanac-memory-save"]').text()).toBe(
+      'Сохранить',
+    )
+
+    await wrapper.get('[data-test="almanac-memory-save"]').trigger('click')
+
+    expect(wrapper.emitted('save')?.[0]?.[0]).toEqual({
+      place: { placement: 'day', dayIndex: 2 },
+      body: 'Второй день: дошли до озера.',
+      files: [],
+    })
   })
 })

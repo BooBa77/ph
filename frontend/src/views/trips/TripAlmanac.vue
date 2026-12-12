@@ -3,7 +3,6 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
-  buildTripAlmanac,
   createAlmanacEntry,
   deleteAlmanacEntry,
   getTripAlmanac,
@@ -35,7 +34,6 @@ import { markdownToHtml, userToken } from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
 import { tripDayCount, tripDayDate, tripDayNumber } from '@/utils/tripDay'
 import TripAlmanacMemoryModal from '@/views/trips/TripAlmanacMemoryModal.vue'
-import TripImpressions from '@/views/trips/TripImpressions.vue'
 
 /**
  * «Альманах» — секция «Гостевой» (22.11.2026).
@@ -560,50 +558,11 @@ const canManage = computed(() => almanac.value?.canManage ?? false)
 const showDrafts = computed(() => canWrite.value || canManage.value)
 
 /**
- * Снимок альманаха (12.12.2026): собранный автором текст, который читают
- * все. Отдельного запроса нет — он приходит в `GET /almanac`.
+ * Снимок альманаха (12.12.2026): текст, который читают все. Отдельного
+ * запроса нет — он приходит в `GET /almanac`. Собирается автоматически
+ * при завершении похода; ручной сборки на экране нет (решение 12.12.2026).
  */
 const snapshot = computed(() => almanac.value?.snapshot ?? null)
-
-const snapshotBuiltAt = computed(() => {
-  const builtAt = snapshot.value?.builtAt
-  if (!builtAt) return ''
-
-  return new Date(builtAt).toLocaleString('ru-RU', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-})
-
-const isBuilding = ref(false)
-const buildError = ref<string | null>(null)
-
-/**
- * Собрать или пересобрать снимок — кнопка автора похода.
- *
- * Правки участников попадают в общий текст только здесь: до нажатия гость
- * видит прежний снимок, а участник — свой живой черновик.
- */
-async function buildSnapshot(): Promise<void> {
-  if (isBuilding.value) return
-
-  isBuilding.value = true
-  buildError.value = null
-
-  try {
-    almanac.value = await buildTripAlmanac(props.trip.id)
-  } catch (problem) {
-    buildError.value =
-      problem instanceof ApiError
-        ? problem.message
-        : 'Не удалось собрать альманах. Попробуй ещё раз.'
-  } finally {
-    isBuilding.value = false
-  }
-}
 
 /** Строка снимка — дата и время, автор ссылкой, текст. */
 function snapshotTime(iso: string): string {
@@ -885,28 +844,6 @@ function onEntryClick(event: MouseEvent): void {
 
 // ───────────────────────────── выбор места и запись ─────────────────────────────
 
-/** Значение выбора: `before`, `day:N` или `after`. */
-const place = ref('before')
-
-const placeOptions = computed(() => {
-  const options: Array<{ value: string; label: string }> = [
-    { value: 'before', label: 'До похода' },
-  ]
-
-  const last = dayCount.value
-  for (let day = 1; day <= last; day += 1) {
-    const mine = myMemory('day', day)
-    options.push({
-      value: `day:${day}`,
-      label: `${dayTitle(day)}${mine ? ' · уже есть' : ''}`,
-    })
-  }
-
-  options.push({ value: 'after', label: 'В конце — итоговое' })
-
-  return options
-})
-
 /** Моё воспоминание в слоте: на день — одно, «до» и «после» — тоже. */
 function myMemory(placement: 'before' | 'day' | 'after', day?: number): AlmanacEntry | null {
   return (
@@ -920,80 +857,84 @@ function myMemory(placement: 'before' | 'day' | 'after', day?: number): AlmanacE
   )
 }
 
-function selectedPlace(): AlmanacEntryPlace {
-  if (place.value.startsWith('day:')) {
-    return { placement: 'day', dayIndex: Number(place.value.slice(4)) }
-  }
-
-  return { placement: place.value as 'before' | 'after' }
-}
-
-const selectedMemory = computed<AlmanacEntry | null>(() => {
-  const target = selectedPlace()
-  return myMemory(target.placement, target.dayIndex)
-})
+/** Свои воспоминания — их видит модалка, чтобы открыть занятый слот. */
+const myMemories = computed<AlmanacEntry[]>(
+  () =>
+    almanac.value?.entries.filter(
+      (entry) => entry.kind === 'memory' && entry.canEdit,
+    ) ?? [],
+)
 
 // ───────────────────────────── модалка-чат ─────────────────────────────
 
-const modal = ref<
-  | {
-      entryId: string | null
-      place: AlmanacEntryPlace
-      body: string
-    }
-  | null
->(null)
+const isMemoryOpen = ref(false)
 const isSaving = ref(false)
 const modalError = ref<string | null>(null)
 
+/**
+ * «Добавить запись в альманах» (12.12.2026).
+ *
+ * Выбор места вставки переехал в модалку: в самом альманахе осталась одна
+ * кнопка. По умолчанию открывается «После похода» — это и есть итоги
+ * и благодарности. Перед открытием тихо перечитываем альманах: счётчик
+ * изображений должен включать фото, добавленные в Дневнике.
+ */
 function openMemory(): void {
   actionError.value = null
   modalError.value = null
+  isMemoryOpen.value = true
 
-  const existing = selectedMemory.value
-  modal.value = existing
-    ? { entryId: existing.id, place: selectedPlace(), body: existing.body }
-    : { entryId: null, place: selectedPlace(), body: '' }
+  void getTripAlmanac(props.trip.id)
+    .then((next) => {
+      almanac.value = next
+    })
+    .catch(() => {
+      // Счётчик обновится следующим чтением: открытие важнее точности.
+    })
 }
 
 function closeModal(): void {
   if (isSaving.value) return
-  modal.value = null
+  isMemoryOpen.value = false
   modalError.value = null
 }
 
 /**
  * Сохранить воспоминание и отправить его фото (12.12.2026).
  *
+ * Место вставки приходит из модалки. Если слот уже занят своим
+ * воспоминанием, это **правка**, а не создание: модалка открыла её текст,
+ * и повторное «Сохранить» дописывает ту же строку, а не упирается в 409.
  * У нового воспоминания id до создания неизвестен, поэтому выбранные фото
- * ждут в модалке и уходят сразу после «Отправить»: сначала запись, потом
- * файлы. Очереди и подписи «ждёт отправки» нет — Альманах пишется только
- * онлайн. Если фото не уехало, текст уже сохранён: модалка остаётся
- * с ошибкой и известным `entryId`, повтор дописывает запись и досылает
- * оставшиеся файлы.
+ * ждут в модалке и уходят сразу после сохранения текста.
  */
-async function saveMemory(body: string, files: File[] = []): Promise<void> {
-  const target = modal.value
-  if (!target || isSaving.value) return
+async function saveMemory(payload: {
+  place: AlmanacEntryPlace
+  body: string
+  files: File[]
+}): Promise<void> {
+  if (isSaving.value) return
 
   isSaving.value = true
   modalError.value = null
 
+  const target = payload.place
+  const files = payload.files
+
   try {
-    let entryId = target.entryId
+    const existing = myMemory(target.placement, target.dayIndex)
+    let entryId = existing?.id ?? null
 
     if (entryId !== null) {
-      almanac.value = await updateAlmanacEntry(props.trip.id, entryId, body)
+      almanac.value = await updateAlmanacEntry(
+        props.trip.id,
+        entryId,
+        payload.body,
+      )
     } else {
-      const next = await createAlmanacEntry(props.trip.id, target.place, body)
+      const next = await createAlmanacEntry(props.trip.id, target, payload.body)
       almanac.value = next
-      entryId = findMemoryId(next, target.place)
-
-      // Запись уже есть: следующий «Отправить» должен дописывать её,
-      // а не упираться в 409 «такое воспоминание уже есть».
-      if (entryId !== null && modal.value) {
-        modal.value = { ...modal.value, entryId }
-      }
+      entryId = findMemoryId(next, target)
     }
 
     if (files.length > 0) {
@@ -1015,7 +956,7 @@ async function saveMemory(body: string, files: File[] = []): Promise<void> {
       almanac.value = await getTripAlmanac(props.trip.id)
     }
 
-    modal.value = null
+    isMemoryOpen.value = false
   } catch (problem) {
     modalError.value =
       problem instanceof ApiError
@@ -1336,15 +1277,12 @@ function entryTime(iso: string): string {
           Строка — дата и время, автор ссылкой, текст; впечатления в конце.
         -->
         <section
-          v-if="snapshot"
+          v-if="snapshot && !showDrafts"
           class="flex flex-col gap-4"
           data-test="almanac-snapshot"
         >
           <div class="flex flex-wrap items-baseline justify-between gap-2">
             <h3 class="text-sm font-medium text-text">Альманах похода</h3>
-            <span class="text-[11px] text-muted" data-test="almanac-snapshot-built">
-              собран {{ snapshotBuiltAt }}
-            </span>
           </div>
 
           <div class="flex flex-col gap-4" @click="onEntryClick">
@@ -1401,99 +1339,28 @@ function entryTime(iso: string): string {
           class="py-6 text-center text-sm text-muted"
           data-test="almanac-snapshot-empty"
         >
-          Альманах ещё не собран. Его собирает автор похода — тогда здесь
-          появится общий текст.
+          Альманах пока пуст.
         </p>
-
-        <!--
-          Сборка (12.12.2026): снимок собирается автоматически при
-          завершении похода. Эта кнопка — исправление для автора, если
-          в снимок что-то не вошло или он не собрался; «Собрать» без
-          снимка нужна отменённому походу, где завершения не было.
-        -->
-        <div
-          v-if="almanac.canBuild"
-          class="flex flex-col gap-2 rounded-2xl border border-border bg-field/40 p-3 sm:flex-row sm:items-center sm:justify-between"
-          data-test="almanac-build-block"
-        >
-          <div class="flex flex-col gap-0.5">
-            <span class="text-sm font-medium text-text">
-              {{ snapshot ? 'Альманах собран' : 'Альманах не собран' }}
-            </span>
-            <span class="text-[11px] text-muted">
-              {{ snapshot
-                ? 'Собирается при завершении похода. Пересоберите, если нужно исправление.'
-                : 'Собирается при завершении похода; здесь — на случай, если снимка нет.' }}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            class="cursor-pointer self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
-            :disabled="isBuilding"
-            data-test="almanac-build"
-            @click="buildSnapshot"
-          >
-            {{ isBuilding ? 'Собираем…' : snapshot ? 'Пересобрать альманах' : 'Собрать альманах' }}
-          </button>
-        </div>
-
-        <p v-if="buildError" class="text-sm text-red-600" data-test="almanac-build-error">
-          {{ buildError }}
-        </p>
-
-        <!--
-          «твои впечатления» — поле внутри Альманаха (12.12.2026).
-          Отдельной секции «Впечатления» нет: итоги и благодарности —
-          последние строки самого альманаха, и появляются там сразу,
-          без пересборки. «⋯» скрывает и это поле.
-        -->
-        <TripImpressions
-          v-if="!toolsHidden"
-          :trip-id="trip.id"
-          :live-version="liveVersion"
-          @saved="load"
-        />
 
         <template v-if="showDrafts">
-          <p
-            v-if="snapshot && entryCount > 0"
-            class="text-xs text-muted"
-            data-test="almanac-drafts-title"
-          >
-            Черновики к следующей сборке
-          </p>
-
         <!--
-          Инструменты: выбор места и кнопка «Написать». Скрываются «⋯» —
-          читать альманах приятнее без кнопок.
+          Инструменты (12.12.2026): одна кнопка «Добавить запись
+          в альманах». Выбор места вставки — в модалке. «⋯» прячет кнопку,
+          чтобы читать альманах без инструментов.
         -->
         <div
           v-if="canWrite && !toolsHidden"
-          class="flex flex-col gap-2 sm:flex-row sm:items-center"
+          class="flex"
           data-test="almanac-compose"
         >
-          <label class="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted">
-            Место вставки
-            <select
-              v-model="place"
-              class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors focus:border-primary focus:outline-none"
-              data-test="almanac-place"
-            >
-              <option v-for="option in placeOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-
           <button
             type="button"
-            class="cursor-pointer self-end rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+            class="cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="isSaving"
             data-test="almanac-write"
             @click="openMemory"
           >
-            {{ selectedMemory ? 'Дописать' : 'Написать' }}
+            Добавить запись в альманах
           </button>
         </div>
 
@@ -1506,9 +1373,8 @@ function entryTime(iso: string): string {
           class="py-6 text-center text-sm text-muted"
           data-test="almanac-empty"
         >
-          {{ snapshot
-            ? 'Новых записей к сборке пока нет.'
-            : 'Пока пусто. Сюда попадают записи дневников с пометкой «в альманах» и воспоминания участников.' }}
+          Пока пусто. Сюда попадают записи дневников с пометкой «в альманах»
+          и воспоминания участников.
         </p>
 
         <div
@@ -1620,8 +1486,9 @@ function entryTime(iso: string): string {
     </div>
 
     <TripAlmanacMemoryModal
-      v-if="modal"
-      :initial-body="modal.body"
+      v-if="isMemoryOpen"
+      :entries="myMemories"
+      :day-count="dayCount"
       :busy="isSaving"
       :error="modalError"
       :participants="mentionOptions"

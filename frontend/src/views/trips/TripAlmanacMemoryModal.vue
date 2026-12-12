@@ -1,41 +1,44 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import type { MentionOption } from '@/components/ui/MarkdownEditor.vue'
 import SidebarIcon from '@/components/ui/SidebarIcon.vue'
+import type { AlmanacEntry, AlmanacEntryPlace } from '@/types/diary'
 
 /**
  * «Воспоминание» — инструмент-чат для записи в альманах (22.11.2026).
  *
- * Заказчик: «Запись создаётся/редактируется инструментом-чатом, календарик
- * и указание дня в нём не нужны». Отсюда два правила интерфейса:
+ * С 12.12.2026 место вставки выбирается **здесь**, а не в секции: в самом
+ * альманахе осталась одна кнопка «Добавить запись в альманах». Отсюда
+ * устройство:
  *
- * - **внутри нет выбора дня**. Место вставки человек выбрал кнопкой
- *   в секции (до похода / день / в конце), и сюда оно не переезжает:
- *   повторное «какой это день» только путало бы;
+ * - **одна запись на слот**: «до похода», на каждый день и «после» —
+ *   по одной. Занятый слот открывается для дописывания: модалка сама
+ *   подставляет текст, и «Сохранить» правит его, а не создаёт вторую;
+ * - **«после похода» — это итоги и благодарности** (решение заказчика
+ *   12.12.2026): у этого места свой плейсхолдер;
  * - **редактор как в чате**: одна рамка, поле ввода и «Отправить».
- *   Никаких форм с датами и заголовками.
  *
  * **Фото (12.12.2026).** Кнопка «Изображение» как в Дневнике: `multiple`,
  * `image/*`. У нового воспоминания id записи ещё неизвестен, поэтому
- * выбранные файлы ждут в памяти модалки и уходят сразу после «Отправить»
- * (или «Дописать») — без офлайн-очереди и без подписи «ждёт отправки».
- * Лимит человека на поход общий с дневником: 11-е фото не выбирается,
- * кнопка гаснет, а счётчик и текст лимита видны.
+ * выбранные файлы ждут в памяти модалки и уходят сразу после сохранения.
+ * Лимит человека на поход общий с дневником: счётчик приходит из альманаха
+ * (`countPersonPhotos`), где учтены и фото Дневника.
  *
  * Модалка — как у чек-листа покупок: затемнение, Escape, клик мимо карточки.
  */
 const props = defineProps<{
-  /** Начальный текст: пусто — создание, иначе дописывание. */
-  initialBody?: string
+  /** Свои воспоминания: по ним модалка узнаёт, какой слот уже занят. */
+  entries?: AlmanacEntry[]
+  /** Сколько дней в походе — столько слотов «День N». */
+  dayCount?: number
   /**
    * Кого можно упомянуть (11.12.2026).
    *
    * Воспоминание — рассказ о людях, и «@Анна» в нём нужнее, чем в чате.
    * Список приходит один на все места вставки: и «до похода», и дни,
-   * и «и подводя итоги». Кого именно — решает `TripAlmanac` (весь состав
-   * без вышедших, включая людей без аккаунта).
+   * и «и подводя итоги».
    */
   participants?: MentionOption[]
   /** Сколько изображений у человека уже есть в походе (дневник + альманах). */
@@ -48,11 +51,89 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  save: [body: string, files: File[]]
+  save: [payload: { place: AlmanacEntryPlace; body: string; files: File[] }]
   close: []
 }>()
 
-const draft = ref(props.initialBody ?? '')
+/**
+ * Место записи: `before`, `day:N` или `after`. По умолчанию — «после»:
+ * итоги и благодарности пишут чаще всего, и это конец альманаха.
+ */
+const placeValue = ref('after')
+
+const placeOptions = computed(() => {
+  const options: Array<{ value: string; label: string }> = [
+    { value: 'before', label: 'До похода' },
+  ]
+
+  const last = props.dayCount ?? 0
+  for (let day = 1; day <= last; day += 1) {
+    const mine = findMemory('day', day)
+    options.push({
+      value: `day:${day}`,
+      label: `День ${day}${mine ? ' · уже есть' : ''}`,
+    })
+  }
+
+  const after = findMemory('after')
+  options.push({
+    value: 'after',
+    label: `После похода — итоги и благодарности${after ? ' · уже есть' : ''}`,
+  })
+
+  return options
+})
+
+/** Своё воспоминание в слоте — из присланного родителем списка. */
+function findMemory(
+  placement: 'before' | 'day' | 'after',
+  day?: number,
+): AlmanacEntry | null {
+  return (
+    props.entries?.find(
+      (entry) =>
+        entry.kind === 'memory' &&
+        entry.placement === placement &&
+        (placement !== 'day' || entry.dayIndex === day),
+    ) ?? null
+  )
+}
+
+function currentPlace(): AlmanacEntryPlace {
+  if (placeValue.value.startsWith('day:')) {
+    return {
+      placement: 'day',
+      dayIndex: Number(placeValue.value.slice(4)),
+    }
+  }
+
+  return { placement: placeValue.value as 'before' | 'after' }
+}
+
+const draft = ref('')
+const entryId = ref<string | null>(null)
+
+/**
+ * Выбор места: занятый слот открывается для дописывания.
+ *
+ * Текст подставляется из своей записи этого слота; пустой слот — чистое
+ * поле. Так требование «одна запись на день/до/после» соблюдается не
+ * ошибкой 409, а понятным поведением.
+ */
+function syncFromPlace(): void {
+  const place = currentPlace()
+  const existing = findMemory(place.placement, place.dayIndex)
+  entryId.value = existing?.id ?? null
+  draft.value = existing?.body ?? ''
+}
+
+watch(placeValue, syncFromPlace, { immediate: true })
+
+const placeholder = computed(() => {
+  if (placeValue.value === 'after') return 'Итоги, благодарности…'
+  if (placeValue.value === 'before') return 'Как готовились к походу…'
+  return 'Как прошёл день…'
+})
 
 /** Выбранные, но ещё не отправленные файлы: id не нужен, пока нет записи. */
 const photos = ref<Array<{ file: File; url: string }>>([])
@@ -114,11 +195,11 @@ function save(): void {
   const body = draft.value.trim()
   if (body.length === 0 || props.busy) return
 
-  emit(
-    'save',
+  emit('save', {
+    place: currentPlace(),
     body,
-    photos.value.map((item) => item.file),
-  )
+    files: photos.value.map((item) => item.file),
+  })
 }
 
 /** Escape закрывает: привычка из остальных модалок проекта. */
@@ -166,13 +247,35 @@ onBeforeUnmount(() => {
       </p>
 
       <form class="flex flex-col gap-2" @submit.prevent="save">
+        <label class="flex flex-col gap-1 text-xs text-muted">
+          Место записи
+          <select
+            v-model="placeValue"
+            class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors focus:border-primary focus:outline-none"
+            data-test="almanac-memory-place"
+          >
+            <option
+              v-for="option in placeOptions"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+
+        <p class="text-[11px] text-muted">
+          Одна запись на день, «до похода» и «после». Занятое место
+          открывается для дописывания.
+        </p>
+
         <MarkdownEditor
           v-model="draft"
           :objects="false"
           :emoji="true"
           :participants="participants ?? []"
           min-height="8rem"
-          placeholder="Как это было…"
+          :placeholder="placeholder"
           data-test="almanac-memory-input"
         />
 
@@ -246,7 +349,7 @@ onBeforeUnmount(() => {
           data-test="almanac-memory-save"
           @click="save"
         >
-          {{ busy ? 'Отправляем…' : initialBody ? 'Дописать' : 'Отправить' }}
+          {{ busy ? 'Отправляем…' : entryId ? 'Сохранить' : 'Отправить' }}
         </button>
       </form>
     </div>

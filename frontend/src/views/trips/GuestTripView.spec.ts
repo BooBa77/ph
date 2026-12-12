@@ -454,15 +454,15 @@ describe('GuestTripView', () => {
 
     expect(mockedTracks.getTripTracks).not.toHaveBeenCalled()
 
-    // Отменённый поход открывает альманах с 26.11.2026 (§4.6): «альманах
-    // подготовки» без требования завершения.
+    // Отменённому походу альманах и треки не нужны — даже по кнопке
+    // (решение заказчика 12.12.2026).
     mocked.fetchGuestTrip.mockResolvedValue(
       makeGuest({ cancelledAt: '2026-11-26T10:00:00.000Z' }),
     )
 
     const cancelled = await mountView()
-    expect(cancelled.find('[data-test="trip-almanac"]').exists()).toBe(true)
-    expect(cancelled.find('[data-test="tracks-section"]').exists()).toBe(true)
+    expect(cancelled.find('[data-test="trip-almanac"]').exists()).toBe(false)
+    expect(cancelled.find('[data-test="tracks-section"]').exists()).toBe(false)
   })
 
   /**
