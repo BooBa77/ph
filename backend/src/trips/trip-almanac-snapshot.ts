@@ -57,6 +57,55 @@ interface SnapshotRow {
 }
 
 /**
+ * «Впечатления» отдельной пачкой (12.12.2026).
+ *
+ * Вынесено из общей сборки, потому что у впечатлений своё правило:
+ * они публикуются **сразу**, без пересборки (решение заказчика 12.12.2026).
+ * Секция альманаха после сохранения дописывает только их, не трогая
+ * скопированные дневники и воспоминания.
+ */
+export async function composeAlmanacImpressions(
+  manager: EntityManager,
+  tripId: string,
+): Promise<AlmanacSnapshotItem[]> {
+  const impressionRows = (await manager.query(
+    `SELECT i.id,
+            i.body,
+            i.created_at  AS "createdAt",
+            i.user_id     AS "userId",
+            u.display_name AS "displayName",
+            u.avatar_url   AS "avatarUrl"
+       FROM trip_impressions i
+       JOIN users u ON u.id = i.user_id
+      WHERE i.trip_id = $1
+      ORDER BY i.created_at ASC, i.id ASC`,
+    [tripId],
+  )) as SnapshotRow[];
+
+  return impressionRows
+    .map(
+      (row): AlmanacSnapshotItem => ({
+        id: `impression:${row.id}`,
+        kind: 'impression',
+        sourceId: row.id,
+        body: row.body,
+        occurredAt: new Date(row.createdAt).toISOString(),
+        author: {
+          userId: row.userId,
+          displayName: row.displayName ?? 'Неизвестный',
+          avatarUrl: row.avatarUrl ?? null,
+        },
+        photos: [],
+      }),
+    )
+    .sort(
+      (left, right) =>
+        left.occurredAt.localeCompare(right.occurredAt) ||
+        left.id.localeCompare(right.id),
+    );
+}
+
+/**
  * Собрать строки снимка из текущего состояния источников.
  *
  * Читает три таблицы и фото воспоминаний. Ничего не пишет: запись снимка —
@@ -125,19 +174,24 @@ export async function composeAlmanacSnapshot(
     photosByEntry.set(row.entryId, list);
   }
 
-  const item = (kind: AlmanacSnapshotKind, row: SnapshotRow): AlmanacSnapshotItem => ({
-    id: `${kind}:${row.id}`,
-    kind,
-    sourceId: row.id,
-    body: row.body,
-    occurredAt: new Date(row.createdAt).toISOString(),
-    author: {
-      userId: row.userId,
-      displayName: row.displayName ?? 'Неизвестный',
-      avatarUrl: row.avatarUrl ?? null,
-    },
-    photos: kind === 'memory' ? (photosByEntry.get(row.id) ?? []) : [],
-  });
+  function snapshotItem(
+    kind: AlmanacSnapshotKind,
+    row: SnapshotRow,
+  ): AlmanacSnapshotItem {
+    return {
+      id: `${kind}:${row.id}`,
+      kind,
+      sourceId: row.id,
+      body: row.body,
+      occurredAt: new Date(row.createdAt).toISOString(),
+      author: {
+        userId: row.userId,
+        displayName: row.displayName ?? 'Неизвестный',
+        avatarUrl: row.avatarUrl ?? null,
+      },
+      photos: kind === 'memory' ? (photosByEntry.get(row.id) ?? []) : [],
+    };
+  }
 
   /**
    * Записи дневников и воспоминания перемешаны по времени: «сортировка
@@ -145,8 +199,8 @@ export async function composeAlmanacSnapshot(
    * в конце, тоже по времени.
    */
   const authored = [
-    ...diaryRows.map((row) => item('diary', row)),
-    ...memoryRows.map((row) => item('memory', row)),
+    ...diaryRows.map((row) => snapshotItem('diary', row)),
+    ...memoryRows.map((row) => snapshotItem('memory', row)),
   ].sort(
     (left, right) =>
       left.occurredAt.localeCompare(right.occurredAt) ||
@@ -154,7 +208,7 @@ export async function composeAlmanacSnapshot(
   );
 
   const impressions = impressionRows
-    .map((row) => item('impression', row))
+    .map((row) => snapshotItem('impression', row))
     .sort(
       (left, right) =>
         left.occurredAt.localeCompare(right.occurredAt) ||

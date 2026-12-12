@@ -101,6 +101,25 @@ export class TripCoverController {
     return this.cover.remove(authUser.id, id, proposalId);
   }
 
+  /**
+   * Оставить текущую обложку, убрав предложения на замену (12.12.2026).
+   *
+   * Кнопка «Оставить выбранное» появляется у автора похода, когда обложка
+   * уже стоит и участники принесли новые фото. Путь отдельный, а не
+   * `choose`: выбранное предложение в список не отдаётся, и повторно
+   * «выбрать» его с экрана нельзя.
+   */
+  @Post(':id/cover-proposals/keep')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Оставить выбранную обложку, убрав предложения' })
+  @ApiOkResponse({ type: TripCoverDto })
+  async keepChosen(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<TripCoverDto> {
+    return this.cover.keepChosen(authUser.id, id);
+  }
+
   @Post(':id/cover-proposals/:proposalId/choose')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Выбрать обложку похода (только автор похода)' })

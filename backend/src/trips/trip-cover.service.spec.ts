@@ -308,4 +308,64 @@ describe('TripCoverService', () => {
     expect(cover.canChoose).toBe(false);
     expect(cover.proposals).toEqual([]);
   });
+
+  it('выбранное фото не дублируется в предложениях — только замены', async () => {
+    participant('going');
+    proposals([
+      { id: PROPOSAL_ID, url: NEW_URL, userId: MEMBER, chosenAt: new Date(), displayName: 'Анна', avatarUrl: null },
+      { id: 'other', url: OLD_URL, userId: OTHER, chosenAt: null, displayName: 'Борис', avatarUrl: null },
+    ]);
+    trips.getVisibleTrip.mockResolvedValue({
+      id: TRIP_ID,
+      organizerUserId: AUTHOR,
+      photoUrl: NEW_URL,
+    });
+
+    const cover = await service.getCover(AUTHOR, Number(TRIP_ID));
+
+    expect(cover.photoUrl).toBe(NEW_URL);
+    expect(cover.proposals).toHaveLength(1);
+    expect(cover.proposals[0]?.url).toBe(OLD_URL);
+  });
+
+  it('«Оставить выбранное»: обложка та же, предложения и их файлы уходят', async () => {
+    proposals();
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('DELETE FROM trip_cover_proposals')) {
+        return [{ url: OLD_URL }];
+      }
+      if (sql.includes('FROM trip_cover_proposals p')) return [];
+      return [];
+    });
+    trips.getVisibleTrip.mockResolvedValue({
+      id: TRIP_ID,
+      organizerUserId: AUTHOR,
+      photoUrl: NEW_URL,
+    });
+
+    const cover = await service.keepChosen(AUTHOR, Number(TRIP_ID));
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM trip_cover_proposals'),
+      [TRIP_ID, NEW_URL],
+    );
+    expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(OLD_URL);
+    expect(storage.deletePhotoByUrl).not.toHaveBeenCalledWith(NEW_URL);
+    expect(events.emitPhotos).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
+    expect(cover.photoUrl).toBe(NEW_URL);
+    expect(cover.proposals).toEqual([]);
+  });
+
+  it('«Оставить выбранное» — только автор похода', async () => {
+    trips.getVisibleTrip.mockResolvedValue({
+      id: TRIP_ID,
+      organizerUserId: AUTHOR,
+      photoUrl: NEW_URL,
+    });
+
+    await expect(
+      service.keepChosen(MEMBER, Number(TRIP_ID)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(dataSource.query).not.toHaveBeenCalled();
+  });
 });

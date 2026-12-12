@@ -1169,7 +1169,7 @@ describe('Дневник похода (e2e)', () => {
     );
   });
 
-  it('впечатления: одно на человека, в конец снимка и только после пересборки', async () => {
+  it('впечатления: одно на человека, в конец альманаха и без пересборки', async () => {
     const saved = await saveImpression(
       memberToken,
       'Спасибо всем за поход!',
@@ -1177,8 +1177,8 @@ describe('Дневник похода (e2e)', () => {
 
     expect(saved.body.canWrite).toBe(true);
     expect(saved.body.mine.body).toBe('Спасибо всем за поход!');
-    // Снимок уже собран, но впечатления в нём ещё нет.
-    expect(saved.body.mine.inSnapshot).toBe(false);
+    // Решение 12.12.2026: впечатление публикуется сразу.
+    expect(saved.body.mine.inSnapshot).toBe(true);
     expect(saved.body.snapshotBuiltAt).not.toBeNull();
 
     // Гость не пишет впечатлений и своих не имеет.
@@ -1186,16 +1186,9 @@ describe('Дневник похода (e2e)', () => {
     expect(guest.body.canWrite).toBe(false);
     expect(guest.body.mine).toBeNull();
 
-    const beforeBuild = await almanac(strangerToken).expect(200);
-    expect(
-      beforeBuild.body.snapshot.items.some(
-        (item: { kind: string; body: string }) =>
-          item.kind === 'impression' && item.body === 'Спасибо всем за поход!',
-      ),
-    ).toBe(false);
-
-    const built = await buildAlmanac(organizerToken).expect(200);
-    const items = built.body.snapshot.items as Array<{
+    // Гость видит впечатление в альманахе сразу, без пересборки автором.
+    const read = await almanac(strangerToken).expect(200);
+    const items = read.body.snapshot.items as Array<{
       kind: string;
       body: string;
     }>;
@@ -1213,17 +1206,13 @@ describe('Дневник похода (e2e)', () => {
       items.findIndex((item) => item.kind === 'impression'),
     ).toBeGreaterThan(lastAuthored);
 
-    // После пересборки впечатление честно «в альманахе».
-    expect((await impressions(memberToken).expect(200)).body.mine.inSnapshot).toBe(
-      true,
-    );
-
-    // Правка впечатления снимок не меняет — снова до пересборки.
+    // Правка впечатления тоже видна сразу и тоже остаётся в конце.
     await saveImpression(memberToken, 'Спасибо всем! Уже дома.').expect(200);
     const guestAfter = await almanac(strangerToken).expect(200);
-    expect(guestAfter.body.snapshot.items.at(-1).body).toBe(
-      'Спасибо всем за поход!',
-    );
+    expect(guestAfter.body.snapshot.items.at(-1)).toMatchObject({
+      kind: 'impression',
+      body: 'Спасибо всем! Уже дома.',
+    });
   });
 
   it('впечатление пишет только участник: гость и отказник — 403', async () => {

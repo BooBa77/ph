@@ -3935,6 +3935,14 @@ describe('Походы (e2e)', () => {
 
       expect(completed.body.completedAt).not.toBeNull();
 
+      // Альманах собран автоматически (12.12.2026): «Собрать» не нужно.
+      const almanac = await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}/almanac`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(almanac.body.snapshot).not.toBeNull();
+      expect(almanac.body.canBuild).toBe(true);
+
       const completedAt = new Date(completed.body.completedAt as string).getTime();
       const settled = await dataSource.query(
         `SELECT status, started_at, returned_at
@@ -4797,11 +4805,8 @@ describe('Походы (e2e)', () => {
         .expect(200);
 
       expect(chosen.body.photoUrl).toBe(proposed.url);
-      expect(chosen.body.proposals).toHaveLength(1);
-      expect(chosen.body.proposals[0]).toMatchObject({
-        id: proposed.id,
-        chosenAt: expect.any(String),
-      });
+      // Выбранное фото в предложениях не дублируется (12.12.2026).
+      expect(chosen.body.proposals).toEqual([]);
 
       // Новое предложение и повторный выбор: прежняя обложка и файл уходят.
       const secondId = randomUUID();
@@ -4815,7 +4820,11 @@ describe('Походы (e2e)', () => {
         })
         .expect(200);
 
-      expect(second.body.proposals).toHaveLength(2);
+      // В списке только замена: обложка идёт отдельным полем.
+      expect(second.body.proposals).toHaveLength(1);
+      expect(
+        (second.body.proposals as Array<{ id: string }>)[0]?.id,
+      ).toBe(secondId);
 
       const secondUrl = (
         second.body.proposals as Array<{ id: string; url: string }>
@@ -4827,8 +4836,35 @@ describe('Походы (e2e)', () => {
         .expect(200);
 
       expect(rechosen.body.photoUrl).toBe(secondUrl);
-      expect(rechosen.body.proposals).toHaveLength(1);
-      expect(rechosen.body.proposals[0]?.id).toBe(secondId);
+      expect(rechosen.body.proposals).toEqual([]);
+
+      // «Оставить выбранное» (12.12.2026): новая замена очищается,
+      // обложка остаётся прежней. Право — только у автора похода.
+      const thirdId = randomUUID();
+      const third = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .field('id', thirdId)
+        .attach('file', await makeJpeg(), {
+          filename: 'third.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200);
+
+      expect(third.body.proposals).toHaveLength(1);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals/keep`)
+        .set('Authorization', `Bearer ${coorgToken}`)
+        .expect(403);
+
+      const kept = await request(app.getHttpServer())
+        .post(`/api/trips/${coverTripId}/cover-proposals/keep`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(kept.body.photoUrl).toBe(secondUrl);
+      expect(kept.body.proposals).toEqual([]);
 
       // Гость видит новую обложку и не видит предложений.
       const guest = await request(app.getHttpServer())

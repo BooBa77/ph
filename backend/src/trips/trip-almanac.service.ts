@@ -26,7 +26,10 @@ import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
 import { NotificationsService } from './notifications.service';
 import { notifyAlmanacUpdated } from './trip-almanac-notify';
-import { composeAlmanacSnapshot } from './trip-almanac-snapshot';
+import {
+  mergeImpressionsIntoSnapshot,
+  writeAlmanacSnapshot,
+} from './trip-almanac-build';
 import { TripCoverService } from './trip-cover.service';
 import { TripEventsService } from './trip-events.service';
 import { TripPhotosService } from './trip-photos.service';
@@ -154,7 +157,11 @@ export class TripAlmanacService {
   /**
    * Собрать или пересобрать снимок альманаха (12.12.2026).
    *
-   * Решение заказчика 07.12.2026: собирает **только автор похода**, кнопкой.
+   * С 12.12.2026 снимок собирается **автоматически при завершении похода**
+   * (`TripsService.complete`), поэтому эта ручка — исправление: автор
+   * похода может пересобрать альманах, если что-то не вошло. Права
+   * остались прежними — собирает только автор.
+   *
    * Источник — записи дневников с пометкой «в альманах», воспоминания
    * и впечатления. Строки копируются в `items` со значениями на момент
    * сборки: правка участника снимок не меняет.
@@ -165,13 +172,12 @@ export class TripAlmanacService {
    * иначе «пересобрать» дважды подряд слало бы карточку о том же самом.
    *
    * Впечатления, вошедшие в снимок, получают `in_snapshot = true`: с этого
-   * момента они в альманахе, а не «ждут пересборки».
+   * момента они в альманахе.
    */
   async buildAlmanac(
     userId: string,
     tripId: number,
   ): Promise<TripAlmanacDto> {
-    const manager = this.dataSource.manager;
     const trip = await this.trips.getVisibleTrip(userId, tripId);
 
     if (String(trip.organizerUserId) !== String(userId)) {
@@ -186,35 +192,11 @@ export class TripAlmanacService {
       );
     }
 
-    const items = await composeAlmanacSnapshot(manager, trip.id);
-    const previous = await manager.findOne(TripAlmanacSnapshot, {
-      where: { tripId: trip.id },
-    });
-
-    const changed =
-      previous === null ||
-      JSON.stringify(previous.items ?? []) !== JSON.stringify(items);
-
-    await this.dataSource.transaction(async (transaction) => {
-      await transaction.query(
-        `INSERT INTO trip_almanac_snapshots (trip_id, built_at, built_by, items)
-         VALUES ($1, now(), $2, $3::jsonb)
-         ON CONFLICT (trip_id) DO UPDATE
-            SET built_at = now(),
-                built_by = EXCLUDED.built_by,
-                items = EXCLUDED.items`,
-        [trip.id, userId, JSON.stringify(items)],
-      );
-
-      // Впечатления вошли в снимок — признак нужен секции «Впечатления»:
-      // «в альманахе» против «появится после пересборки».
-      await transaction.query(
-        `UPDATE trip_impressions
-            SET in_snapshot = true
-          WHERE trip_id = $1 AND NOT in_snapshot`,
-        [trip.id],
-      );
-    });
+    const changed = await writeAlmanacSnapshot(
+      this.dataSource,
+      trip.id,
+      userId,
+    );
 
     if (changed) {
       await this.notifyAlmanac(trip, userId);
@@ -226,10 +208,12 @@ export class TripAlmanacService {
   }
 
   /**
-   * Секция «Впечатления» (12.12.2026).
+   * «Впечатления» — поле внутри Альманаха (12.12.2026).
    *
    * Одно сообщение на участника: своё человек видит и правит, чужое —
-   * только в собранном снимке. Гостю секция не нужна, но ручка не врёт:
+   * в альманахе. Отдельной секции «Впечатления» нет (решение заказчика
+   * 12.12.2026): поле живёт в Альманахе, а опубликованные сообщения —
+   * его последние строки. Гостю поле не нужно, но ручка не врёт:
    * `canWrite` у него `false`, `mine` — `null`.
    */
   async getImpressions(
@@ -281,8 +265,14 @@ export class TripAlmanacService {
    *
    * Отдельной ручки создания нет: «одно сообщение на участника» значит,
    * что второе «Отправить» дописывает то же впечатление, а не заводит
-   * ленту. Признак «в снимке» при правке не снимается: текст в снимке
-   * остаётся прежним, и это честно — пока автор не пересоберёт.
+   * ленту.
+   *
+   * С 12.12.2026 впечатление **публикуется сразу**: после записи строки
+   * оно дописывается в снимок (`mergeImpressionsIntoSnapshot`). Раньше
+   * ждало пересборки автора, но заказчик решил, что итоги и благодарности
+   * должны появляться в альманахе без ручного действия. Копии дневников
+   * и воспоминаний при этом не трогаются — обновляются только строки
+   * впечатлений.
    */
   async saveImpression(
     userId: string,
@@ -314,6 +304,9 @@ export class TripAlmanacService {
               updated_at = now()`,
       [trip.id, userId, body],
     );
+
+    // Впечатление публикуется без пересборки — только строки впечатлений.
+    await mergeImpressionsIntoSnapshot(this.dataSource, trip.id, userId);
 
     await this.notifyAlmanac(trip, userId);
     this.events.emitAlmanac(String(trip.id), userId);

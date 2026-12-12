@@ -122,6 +122,7 @@ import { ConversationsService } from './conversations.service';
 import { NotificationsService } from './notifications.service';
 import { readTripCacheState } from './trip-cache-state';
 import { recalculateCommonEaterShares } from './trip-finance-shares';
+import { writeAlmanacSnapshot } from './trip-almanac-build';
 
 /** Размер страницы ленты по умолчанию и потолок — в DTO. */
 const DEFAULT_PAGE_SIZE = 20;
@@ -2663,6 +2664,10 @@ export class TripsService {
    * в одном месте, иначе разошлось бы с меню.
    */
   async complete(userId: string, id: number): Promise<TripResponseDto> {
+    // Объект-держатель: присваивание внутри транзакции TypeScript не видит
+    // у локальной переменной и сужает её до `null`.
+    const completed: { trip: Trip | null } = { trip: null };
+
     const response = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findOwnedTrip(manager, userId, id);
 
@@ -2711,8 +2716,33 @@ export class TripsService {
       // чем `GET /trips/:id`, и шапка потеряла бы подписи до перезахода.
       await this.fillTypes(manager, [saved]);
 
+      completed.trip = saved;
+
       return TripResponseDto.from(saved);
     });
+
+    /**
+     * Альманах собирается сам (12.12.2026).
+     *
+     * Заказчик: «завершение похода сразу даёт готовый альманах», ручная
+     * сборка остаётся исправлением. Сборка идёт **после** коммита: поход
+     * уже завершён и не должен откатываться из-за неудачи со снимком.
+     * Поэтому ошибка сборки не меняет ответ, но и не молчит — автор
+     * всегда может нажать «Пересобрать альманах» в «Гостевой».
+     */
+    if (completed.trip !== null) {
+      try {
+        await writeAlmanacSnapshot(
+          this.dataSource,
+          String(completed.trip.id),
+          userId,
+        );
+        this.events.emitAlmanac(String(id), userId);
+      } catch {
+        // Снимок не собрался — это исправляется кнопкой, а не откатом
+        // завершения. Поход уже закрыт, повтор завершения вернёт 409.
+      }
+    }
 
     // Шапка на других вкладках перечитывает поход тем же событием,
     // что и правка свойств: правки закрылись, меню и кнопки изменились.

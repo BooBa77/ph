@@ -238,6 +238,50 @@ export class TripCoverService {
     return this.getCover(userId, tripId);
   }
 
+  /**
+   * «Оставить выбранное» — очистить предложения, не меняя обложку
+   * (решение заказчика 12.12.2026).
+   *
+   * Когда обложка уже стоит, а участники принесли новые фото, автор похода
+   * может оставить текущую: предложения на замену становятся не нужны.
+   * Удаляются все строки, кроме той, на которую смотрит `trips.photo_url`;
+   * её файл — обложка, и он не трогается ни при каких условиях.
+   *
+   * Повтор идемпотентен: удалять больше нечего — ответ тот же.
+   */
+  async keepChosen(userId: string, tripId: number): Promise<TripCoverDto> {
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    if (trip.organizerUserId !== userId) {
+      throw new ForbiddenException(
+        'Оставить обложку может только автор похода',
+      );
+    }
+
+    if (!trip.photoUrl) {
+      throw new BadRequestException('Обложка похода ещё не выбрана');
+    }
+
+    const removed = returningRows<{ url: string }>(
+      await this.dataSource.query(
+        `DELETE FROM trip_cover_proposals
+          WHERE trip_id = $1 AND url <> $2
+        RETURNING url`,
+        [trip.id, trip.photoUrl],
+      ),
+    );
+
+    // Предложения больше никто не увидит — их файлы уходят с диска.
+    // Файл обложки в список удалённых не попадает: он выбран.
+    for (const row of removed) {
+      await this.storage.deletePhotoByUrl(row.url).catch(() => {});
+    }
+
+    this.events.emitPhotos(String(trip.id), userId);
+
+    return this.getCover(userId, tripId);
+  }
+
   // ─── private ───
 
   /** Собрать ответ: предложения отдаются только своим, гостю — пусто. */
@@ -255,7 +299,12 @@ export class TripCoverService {
 
     const proposals =
       canPropose || canChoose
-        ? await this.loadProposals(trip.id, userId)
+        ? (await this.loadProposals(trip.id, userId)).filter(
+            // Выбранное фото — не предложение на замену (12.12.2026).
+            // В секции остаются только новые варианты: обложка уже стоит
+            // выше, и второй её же плиткой в списке заказчик не хочет.
+            (proposal) => proposal.url !== trip.photoUrl,
+          )
         : [];
 
     return TripCoverDto.from(trip, proposals, { canPropose, canChoose });

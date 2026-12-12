@@ -142,9 +142,13 @@ function harness(): Harness {
    * хранилище — следующая `GET /almanac` читает уже его, как настоящая база.
    */
   const transaction = async (
-    run: (transaction: { query: (sql: string, params: unknown[]) => Promise<unknown> }) => Promise<void>,
+    run: (transaction: {
+      findOne: typeof manager.findOne;
+      query: (sql: string, params: unknown[]) => Promise<unknown>;
+    }) => Promise<void>,
   ): Promise<void> => {
     await run({
+      findOne: manager.findOne,
       query: async (sql: string, params: unknown[]) => {
         state.queries.push({ sql, params });
         if (sql.includes('INSERT INTO trip_almanac_snapshots')) {
@@ -395,8 +399,25 @@ describe('TripAlmanacService: впечатления', () => {
       query.sql.includes('INSERT INTO trip_impressions'),
     );
     expect(insert?.sql).toContain('ON CONFLICT (trip_id, user_id) DO UPDATE');
-    // Правка не снимает «в снимке»: текст в снимке остаётся прежним.
-    expect(insert?.sql).not.toContain('in_snapshot =');
+  });
+
+  it('впечатление публикуется сразу — снимок дописывается без пересборки', async () => {
+    await test.service.saveImpression(BORIS, Number(TRIP_ID), {
+      body: 'Спасибо всем!',
+    });
+
+    const saved = test.queries.find((query) =>
+      query.sql.includes('INSERT INTO trip_almanac_snapshots'),
+    );
+    expect(saved).toBeTruthy();
+
+    // В снимок попало только впечатление: чужие черновики не публикуются.
+    const items = JSON.parse(String(saved?.params[2])) as Array<{
+      kind: string;
+      body: string;
+    }>;
+    expect(items.map((item) => item.kind)).toEqual(['impression']);
+    expect(items[0]?.body).toContain('Спасибо');
   });
 
   it('пустое впечатление — 400', async () => {
