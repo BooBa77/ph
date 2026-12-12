@@ -603,6 +603,7 @@ onUnmounted(() => {
       <TripTracks
         v-if="trip.completedAt || trip.cancelledAt"
         :trip-id="trip.id"
+        :goal-object-id="trip.goalObject?.id ?? null"
         :live-version="tracksVersion"
       />
 

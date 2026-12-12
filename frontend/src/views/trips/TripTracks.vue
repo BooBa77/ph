@@ -7,6 +7,7 @@ import { listObjectsByIds } from '@/api/objects'
 import {
   approveTripTrack,
   createTripTrack,
+  createTripTrackFromGpx,
   deleteTripTrack,
   getTripTracks,
   updateTripTrack,
@@ -65,6 +66,13 @@ const props = defineProps<{
    * ответ ручки уже вернул свежую секцию.
    */
   liveVersion?: number
+  /**
+   * Цель похода — чтобы «Открыть nakarte.me» открывался на ней (12.12.2026).
+   *
+   * У объекта есть координаты и масштаб карточки; если их нет, кнопка
+   * открывает nakarte как раньше.
+   */
+  goalObjectId?: string | null
 }>()
 
 const data = ref<TripTracks | null>(null)
@@ -79,6 +87,10 @@ const name = ref('')
 const url = ref('')
 const isSaving = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
+
+/** Добавление файлом GPX (12.12.2026): скрытый input и его занятость. */
+const gpxInput = ref<HTMLInputElement | null>(null)
+const isGpxSaving = ref(false)
 
 /** Правка объектов на треке и способа перемещения. */
 const editingId = ref<string | null>(null)
@@ -105,15 +117,16 @@ const links = ref<MentionLinks>({})
 const tracks = computed<TripTrack[]>(() => data.value?.tracks ?? [])
 
 /**
- * Принятые треки — по ним же собирается карта.
- *
- * Имена подписываем под фреймом: в самом nakarte слой называется так, как
- * он назван в GPX-файле («New track» у файла без имени), и переименовать
- * его через `nktl` нельзя. Наши имена живут в списке и в этой подписи.
+ * Гость — не участник и не автор похода (12.12.2026, замечание владельца):
+ * он видит только миникарту, без формы и списка. Если принятых треков нет,
+ * секции у гостя нет вовсе.
  */
-const approvedTracks = computed(() =>
-  tracks.value.filter((track) => track.approvedAt !== null),
+const isGuest = computed(
+  () => data.value !== null && !data.value.canAdd && !data.value.canManage,
 )
+
+/** «⋯» скрывает всё, кроме миникарты, — как у Альманаха. */
+const toolsHidden = ref(false)
 
 async function load(): Promise<void> {
   if (isLoading.value) {
@@ -210,6 +223,58 @@ async function addTrack(): Promise<void> {
         : 'Не удалось добавить трек. Попробуй ещё раз.'
   } finally {
     isSaving.value = false
+  }
+}
+
+/** Открыть выбор файла GPX: имя уже введено, дальше — сам файл. */
+function pickGpx(): void {
+  actionError.value = null
+  gpxInput.value?.click()
+}
+
+/**
+ * Добавить трек файлом GPX (12.12.2026).
+ *
+ * Заказчик: «Добавить GPX файл — идея хорошая». Имя берём из поля — оно
+ * станет и именем слоя на карте; файл уходит multipart-ом, сервер сам
+ * разбирает точки и сохраняет наш GPX. После успеха форма очищается, как
+ * и у добавления ссылкой.
+ */
+async function uploadGpx(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+
+  if (name.value.trim() === '') {
+    actionError.value = 'Сначала укажи имя трека'
+    input.value = ''
+    nameInput.value?.focus()
+    return
+  }
+
+  if (isGpxSaving.value) return
+
+  actionError.value = null
+  isGpxSaving.value = true
+
+  try {
+    data.value = await createTripTrackFromGpx(
+      props.tripId,
+      name.value.trim(),
+      file,
+    )
+    name.value = ''
+    url.value = ''
+    await resolveObjects()
+    nameInput.value?.focus()
+  } catch (problem) {
+    actionError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось добавить GPX. Попробуй ещё раз.'
+  } finally {
+    isGpxSaving.value = false
+    input.value = ''
   }
 }
 
@@ -350,8 +415,39 @@ async function saveEdit(track: TripTrack): Promise<void> {
   }
 }
 
-/** Панель «Load, edit and save track» открыта: `min=2/1/1/1`. */
-const NAKARTE_LOAD_URL = 'https://nakarte.me/#min=2/1/1/1'
+/**
+ * «Открыть nakarte.me» — на цели похода (12.12.2026). Масштаб и координаты
+ * берём из карточки объекта; если их нет — nakarte с раскрытой панелью
+ * треков. `min=2/1/1/1` оставляет открытым только список треков.
+ */
+const goalCenter = ref<{ lat: number; lng: number; zoom: number } | null>(null)
+
+const nakarteLoadUrl = computed(() => {
+  const center = goalCenter.value
+  const hash = center
+    ? `m=${center.zoom}/${center.lat}/${center.lng}&min=2/1/1/1`
+    : 'min=2/1/1/1'
+
+  return `https://nakarte.me/#${hash}`
+})
+
+async function resolveGoalCenter(): Promise<void> {
+  const id = props.goalObjectId
+  if (!id) return
+
+  try {
+    const [object] = await listObjectsByIds([id])
+    if (object?.latitude == null || object.longitude == null) return
+
+    goalCenter.value = {
+      lat: object.latitude,
+      lng: object.longitude,
+      zoom: object.mapScale ?? (object.coordSource === 'scheme' ? 12 : 13),
+    }
+  } catch {
+    // Нет справочника — откроем nakarte без центра: это подсказка, не данные.
+  }
+}
 
 function readOpenState(): boolean {
   try {
@@ -387,6 +483,7 @@ function onToggle(event: Event): void {
 onMounted(() => {
   isOpen.value = readOpenState()
   void load()
+  void resolveGoalCenter()
 })
 
 watch(
@@ -402,19 +499,40 @@ watch(
   () => {
     data.value = null
     void load()
+    void resolveGoalCenter()
   },
 )
 </script>
 
 <template>
   <details
-    :open="isOpen"
+    v-if="data === null || !isGuest || data.mapUrl"
+    :open="isGuest ? true : isOpen"
     class="rounded-2xl border border-border bg-surface"
     data-test="tracks-section"
     @toggle="onToggle"
   >
-    <summary class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-text">
-      Треки
+    <summary
+      class="relative cursor-pointer select-none px-4 py-3 text-sm font-medium text-text"
+    >
+      <span class="inline-block max-w-full truncate align-bottom">Треки</span>
+
+      <!--
+        «⋯» как у Альманаха (12.12.2026): скрывает форму и список, оставляя
+        только миникарту. Гостю кнопка не нужна — у него и так только карта.
+      -->
+      <button
+        v-if="data && !isGuest"
+        type="button"
+        class="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg border border-border bg-white px-1.5 py-0.5 text-xs text-muted transition-colors hover:border-primary hover:text-text"
+        :aria-expanded="!toolsHidden"
+        :aria-label="toolsHidden ? 'Показать треки' : 'Скрыть всё, кроме карты'"
+        :title="toolsHidden ? 'Показать треки' : 'Скрыть всё, кроме карты'"
+        data-test="tracks-tools-toggle"
+        @click.prevent.stop="toolsHidden = !toolsHidden"
+      >
+        ⋯
+      </button>
     </summary>
 
     <div class="flex flex-col gap-4 border-t border-border px-4 py-4">
@@ -461,25 +579,13 @@ watch(
             Открыть треки на nakarte.me
           </a>
         </p>
-
-        <p
-          v-if="approvedTracks.length > 0"
-          class="text-[11px] text-muted"
-          data-test="tracks-map-names"
-        >
-          На карте:
-          {{ approvedTracks.map((track) => track.name).join(', ') }}
-        </p>
       </div>
 
-      <p
-        v-else-if="!data.canAdd"
-        class="text-sm text-muted"
-        data-test="tracks-map-empty"
-      >
-        Автор похода ещё не принял треки.
-      </p>
-
+      <!--
+        Всё, кроме карты, видят только участники и автор похода; «⋯»
+        скрывает и это. Гость видит только миникарту (12.12.2026).
+      -->
+      <template v-if="!isGuest && !toolsHidden">
       <!--
         Форма добавления: имя и ссылка. Принимаются только http(s)
         и домены nakarte.me / tracks.nakarte.me; текст ошибки приходит
@@ -515,8 +621,35 @@ watch(
             :disabled="isSaving"
             data-test="tracks-add-submit"
           >
-            {{ isSaving ? 'Добавляем…' : 'Добавить трек' }}
+            {{ isSaving ? 'Добавляем…' : 'Добавить ссылку' }}
           </button>
+        </div>
+
+        <!--
+          Второй способ — файл GPX (12.12.2026). Имя уже введено выше;
+          файл уходит на сервер, там разбирается и сохраняется нашим GPX.
+        -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-primary bg-surface px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isGpxSaving"
+            data-test="tracks-add-gpx"
+            @click="pickGpx"
+          >
+            {{ isGpxSaving ? 'Загружаем…' : 'Добавить GPX файл' }}
+          </button>
+          <input
+            ref="gpxInput"
+            type="file"
+            accept=".gpx,application/gpx+xml,text/xml"
+            class="hidden"
+            data-test="tracks-gpx-input"
+            @change="uploadGpx"
+          />
+          <span class="text-[11px] text-muted">
+            Файл .gpx — имя трека станет именем слоя на карте.
+          </span>
         </div>
 
         <div
@@ -524,7 +657,7 @@ watch(
           data-test="tracks-hint"
         >
           <a
-            :href="NAKARTE_LOAD_URL"
+            :href="nakarteLoadUrl"
             target="_blank"
             rel="noopener noreferrer"
             class="self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white"
@@ -575,6 +708,7 @@ watch(
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div class="flex min-w-0 flex-col gap-1">
               <a
+                v-if="track.nakarteUrl"
                 :href="track.nakarteUrl"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -583,6 +717,13 @@ watch(
               >
                 {{ track.name }}
               </a>
+              <span
+                v-else
+                class="text-base font-medium text-text"
+                data-test="track-name"
+              >
+                {{ track.name }}
+              </span>
 
               <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                 <span
@@ -761,6 +902,7 @@ watch(
           </div>
         </li>
       </ul>
+      </template>
     </template>
     </div>
   </details>

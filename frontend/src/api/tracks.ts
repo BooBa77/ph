@@ -27,6 +27,28 @@ export function createTripTrack(
   })
 }
 
+/**
+ * Добавить трек файлом GPX (12.12.2026).
+ *
+ * Второй способ рядом со ссылкой: имя и файл уходят multipart-ом, сервер
+ * разбирает точки и сохраняет наш GPX. `apiFetch` не ставит Content-Type
+ * для `FormData` — boundary выставляет браузер.
+ */
+export function createTripTrackFromGpx(
+  tripId: string,
+  name: string,
+  file: File,
+): Promise<TripTracks> {
+  const body = new FormData()
+  body.append('name', name)
+  body.append('file', file)
+
+  return apiFetch<TripTracks>(`/trips/${tripId}/tracks/gpx`, {
+    method: 'POST',
+    body,
+  })
+}
+
 /** Описание и способ перемещения — только автор похода. */
 export function updateTripTrack(
   tripId: string,

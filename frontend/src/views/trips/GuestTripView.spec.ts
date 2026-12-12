@@ -140,7 +140,8 @@ describe('GuestTripView', () => {
       tripId: '7',
       canAdd: false,
       canManage: false,
-      mapUrl: null,
+      // Гость видит секцию только с картой (12.12.2026): даём принятые треки.
+      mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
       tracks: [],
     })
   })

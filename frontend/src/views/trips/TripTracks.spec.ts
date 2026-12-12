@@ -21,6 +21,7 @@ import TripTracksView from '@/views/trips/TripTracks.vue'
 const mocks = vi.hoisted(() => ({
   getTripTracks: vi.fn(),
   createTripTrack: vi.fn(),
+  createTripTrackFromGpx: vi.fn(),
   updateTripTrack: vi.fn(),
   approveTripTrack: vi.fn(),
   deleteTripTrack: vi.fn(),
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/tracks', () => ({
   getTripTracks: mocks.getTripTracks,
   createTripTrack: mocks.createTripTrack,
+  createTripTrackFromGpx: mocks.createTripTrackFromGpx,
   updateTripTrack: mocks.updateTripTrack,
   approveTripTrack: mocks.approveTripTrack,
   deleteTripTrack: mocks.deleteTripTrack,
@@ -113,7 +115,7 @@ describe('TripTracks', () => {
 
     const root = wrapper.get('[data-test="tracks-section"]')
     expect(root.element.tagName).toBe('DETAILS')
-    expect(root.get('summary').text()).toBe('Треки')
+    expect(root.get('summary').text()).toContain('Треки')
     // «0 одобрено» больше не рисуется вовсе.
     expect(wrapper.find('[data-test="tracks-count"]').exists()).toBe(false)
 
@@ -166,18 +168,114 @@ describe('TripTracks', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test="track-approved"]').text()).toBe('принят')
+    // Гость видит только миникарту (12.12.2026): ни списка, ни статусов.
+    expect(wrapper.find('[data-test="track-item"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="track-approved"]').exists()).toBe(false)
 
     const frame = wrapper.find('[data-test="tracks-map-frame"]')
     expect(frame.exists()).toBe(true)
     expect(frame.attributes('src')).toContain('nktl=walk_KEY')
-    // Имя трека сохраняем и показываем: в nakarte слой называется по файлу,
-    // а не по нашему полю.
-    expect(wrapper.get('[data-test="tracks-map-names"]').text()).toContain(
-      'Пешая часть',
-    )
+    // Подписи «На карте: …» больше нет: имена слоёв задаёт nakarte.
+    expect(wrapper.find('[data-test="tracks-map-names"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="track-delete"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="track-edit"]').exists()).toBe(false)
+  })
+
+  it('гость без принятых треков не видит и секции', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({ canAdd: false, canManage: false, mapUrl: null, tracks: [] }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(false)
+  })
+
+  it('«⋯» скрывает форму и список, карта остаётся', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-list"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="tracks-tools-toggle"]').trigger('click')
+
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-map"]').exists()).toBe(true)
+  })
+
+  it('добавление: две кнопки — ссылка и GPX файл', async () => {
+    mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
+    mocks.createTripTrackFromGpx.mockResolvedValue(
+      section({ tracks: [track({ name: 'Файл' })] }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="tracks-add-submit"]').text()).toBe(
+      'Добавить ссылку',
+    )
+    expect(wrapper.find('[data-test="tracks-add-gpx"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="tracks-add-name"]').setValue('Файл')
+    const input = wrapper.get('[data-test="tracks-gpx-input"]')
+    const file = new File(
+      [
+        '<gpx><trk><trkseg><trkpt lat="51.5" lon="103.6"/><trkpt lat="51.6" lon="103.7"/></trkseg></trk></gpx>',
+      ],
+      'track.gpx',
+      { type: 'application/gpx+xml' },
+    )
+    Object.defineProperty(input.element, 'files', {
+      value: [file],
+      configurable: true,
+    })
+
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(mocks.createTripTrackFromGpx).toHaveBeenCalledWith(
+      '1674',
+      'Файл',
+      file,
+    )
+  })
+
+  it('«Открыть nakarte.me» открывается на цели похода', async () => {
+    mocks.listObjectsByIds.mockResolvedValue([
+      {
+        id: '77',
+        name: 'Хамар-Дабан',
+        type: 'район',
+        latitude: 51.5,
+        longitude: 103.6,
+        mapScale: 12,
+        coordSource: 'exact',
+      },
+    ])
+    mocks.getTripTracks.mockResolvedValue(section())
+
+    const wrapper = mountTracks({ goalObjectId: '77' })
+    await flushPromises()
+
+    expect(
+      wrapper.get('[data-test="tracks-nakarte"]').attributes('href'),
+    ).toBe('https://nakarte.me/#m=12/51.5/103.6&min=2/1/1/1')
   })
 
   it('у принятого трека с GPX — кнопка скачивания, файл берётся с нашего адреса', async () => {
