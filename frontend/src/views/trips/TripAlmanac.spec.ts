@@ -29,7 +29,16 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   createCoverProposal: vi.fn(),
   chooseCoverProposal: vi.fn(),
+  keepCoverProposal: vi.fn(),
   deleteCoverProposal: vi.fn(),
+  getTripImpressions: vi.fn(async () => ({
+    tripId: '679',
+    canWrite: false,
+    canManage: false,
+    snapshotBuiltAt: null,
+    mine: null,
+  })),
+  saveTripImpression: vi.fn(),
 }))
 
 vi.mock('@/api/diary', () => ({
@@ -39,6 +48,8 @@ vi.mock('@/api/diary', () => ({
   updateAlmanacEntry: mocks.updateAlmanacEntry,
   deleteAlmanacEntry: mocks.deleteAlmanacEntry,
   uploadAlmanacPhoto: mocks.uploadAlmanacPhoto,
+  getTripImpressions: mocks.getTripImpressions,
+  saveTripImpression: mocks.saveTripImpression,
 }))
 
 /** Состав и уведомления секции: упоминания и снятие карточек не по сети. */
@@ -48,6 +59,7 @@ vi.mock('@/api/trips', () => ({
   uploadTripPhoto: vi.fn(),
   createCoverProposal: mocks.createCoverProposal,
   chooseCoverProposal: mocks.chooseCoverProposal,
+  keepCoverProposal: mocks.keepCoverProposal,
   deleteCoverProposal: mocks.deleteCoverProposal,
 }))
 
@@ -649,7 +661,8 @@ describe('секция «Альманах»', () => {
 
   /**
    * Автор выбирает обложку: ответ ручки приносит новую `photoUrl`,
-   * и она сразу видна в блоке обложки, а выбранное помечено.
+   * и она сразу видна в блоке обложки. Выбранное фото в предложениях
+   * не повторяется (12.12.2026).
    */
   it('автор выбирает предложение — обложка меняется без перезагрузки', async () => {
     const url = '/api/uploads/photos/covers/679/cover-1.webp'
@@ -665,7 +678,7 @@ describe('секция «Альманах»', () => {
       photoUrl: url,
       canPropose: true,
       canChoose: true,
-      proposals: [{ ...proposal, chosenAt: '2026-12-12T10:00:00.000Z' }],
+      proposals: [],
     })
 
     const wrapper = await mountAlmanac(
@@ -685,13 +698,86 @@ describe('секция «Альманах»', () => {
     expect(
       wrapper.get('[data-test="almanac-cover-image"]').attributes('src'),
     ).toBe(url)
-    expect(wrapper.get('[data-test="almanac-proposal-cover"]').text()).toContain(
-      'обложка',
+    // Выбранное фото — обложка, а не предложение на замену.
+    expect(wrapper.find('[data-test="almanac-proposal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-cover-keep"]').exists()).toBe(false)
+  })
+
+  it('«Оставить выбранное» очищает предложения, обложка остаётся', async () => {
+    const url = '/api/uploads/photos/covers/679/cover-1.webp'
+
+    mocks.keepCoverProposal.mockResolvedValue({
+      photoUrl: url,
+      canPropose: true,
+      canChoose: true,
+      proposals: [],
+    })
+
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canManage: true,
+        canPropose: true,
+        photoUrl: url,
+        coverProposals: [
+          {
+            id: 'cover-2',
+            url: '/api/uploads/photos/covers/679/cover-2.webp',
+            author: { userId: 'u-2', displayName: 'Борис', avatarUrl: null },
+            chosenAt: null,
+            canDelete: false,
+          },
+        ],
+      }),
     )
-    // Выбранное больше не предлагается выбрать повторно.
-    expect(wrapper.find('[data-test="almanac-proposal-choose"]').exists()).toBe(
-      false,
+
+    await toggle(wrapper)
+
+    const keep = wrapper.get('[data-test="almanac-cover-keep"]')
+    expect(keep.text()).toContain('Оставить выбранное')
+
+    await keep.trigger('click')
+    await flushPromises()
+
+    expect(mocks.keepCoverProposal).toHaveBeenCalledWith('679')
+    expect(wrapper.find('[data-test="almanac-proposal"]').exists()).toBe(false)
+    expect(
+      wrapper.get('[data-test="almanac-cover-image"]').attributes('src'),
+    ).toBe(url)
+  })
+
+  it('«⋯» скрывает предложения и «Заменить»/«Убрать» у выбранной обложки', async () => {
+    const wrapper = await mountAlmanac(
+      makeAlmanac({
+        canManage: true,
+        canPropose: true,
+        photoUrl: '/api/uploads/photos/covers/679/cover-1.webp',
+        coverProposals: [
+          {
+            id: 'cover-2',
+            url: '/api/uploads/photos/covers/679/cover-2.webp',
+            author: { userId: 'u-2', displayName: 'Борис', avatarUrl: null },
+            chosenAt: null,
+            canDelete: false,
+          },
+        ],
+      }),
     )
+
+    await toggle(wrapper)
+
+    // Инструменты видны: замена обложки, «Убрать» и предложения.
+    expect(wrapper.find('[data-test="almanac-photo-upload"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="almanac-photo-remove"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="almanac-cover-proposals"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="almanac-tools-toggle"]').trigger('click')
+    await flushPromises()
+
+    // «⋯» — это и есть инструменты: прячет всё, кроме самой обложки.
+    expect(wrapper.find('[data-test="almanac-photo-upload"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-photo-remove"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-cover-proposals"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="almanac-cover-image"]').exists()).toBe(true)
   })
 
   it('своё предложение убирается кнопкой', async () => {

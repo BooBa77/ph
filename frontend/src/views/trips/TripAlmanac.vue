@@ -15,6 +15,7 @@ import {
   createCoverProposal,
   deleteCoverProposal,
   deleteTripPhoto,
+  keepCoverProposal,
   listParticipants,
   uploadTripPhoto,
 } from '@/api/trips'
@@ -34,6 +35,7 @@ import { markdownToHtml, userToken } from '@/utils/markdown'
 import { toSquarePhoto } from '@/utils/photo'
 import { tripDayCount, tripDayDate, tripDayNumber } from '@/utils/tripDay'
 import TripAlmanacMemoryModal from '@/views/trips/TripAlmanacMemoryModal.vue'
+import TripImpressions from '@/views/trips/TripImpressions.vue'
 
 /**
  * «Альманах» — секция «Гостевой» (22.11.2026).
@@ -136,6 +138,7 @@ const isCoverOpen = ref(false)
 const coverError = ref<string | null>(null)
 const isProposalSaving = ref(false)
 const isChoosingCover = ref(false)
+const isKeepingCover = ref(false)
 const isProposalRemoving = ref(false)
 const coverInput = ref<HTMLInputElement | null>(null)
 
@@ -307,6 +310,31 @@ function applyCover(cover: {
     photoUrl: cover.photoUrl,
     canPropose: cover.canPropose,
     coverProposals: cover.proposals,
+  }
+}
+
+/**
+ * «Оставить выбранное» (12.12.2026).
+ *
+ * Обложка уже стоит, участники принесли новые фото — автор оставляет
+ * текущую, и предложения на замену удаляются. Обложка не меняется,
+ * поэтому `photoUrl` из ответа совпадёт с прежним.
+ */
+async function keepChosenCover(): Promise<void> {
+  if (!almanac.value || isKeepingCover.value) return
+
+  coverError.value = null
+  isKeepingCover.value = true
+
+  try {
+    applyCover(await keepCoverProposal(props.trip.id))
+  } catch (problem) {
+    coverError.value =
+      problem instanceof ApiError
+        ? problem.message
+        : 'Не удалось оставить обложку. Попробуй ещё раз.'
+  } finally {
+    isKeepingCover.value = false
   }
 }
 
@@ -1129,7 +1157,7 @@ function entryTime(iso: string): string {
             </div>
           </div>
 
-          <div v-if="canManage" class="flex flex-col items-start gap-2">
+          <div v-if="canManage && !toolsHidden" class="flex flex-col items-start gap-2">
             <input
               ref="photoInput"
               type="file"
@@ -1161,7 +1189,7 @@ function entryTime(iso: string): string {
             </button>
 
             <p class="max-w-[16rem] text-[11px] text-muted">
-              Квадрат 400×400, по центру. Это же фото видно в карточках походов.
+              Обложка похода
             </p>
           </div>
         </div>
@@ -1177,12 +1205,12 @@ function entryTime(iso: string): string {
           «Это обложка похода» — только автор похода.
         -->
         <section
-          v-if="almanac.canPropose || almanac.canManage"
+          v-if="(almanac.canPropose || almanac.canManage) && !toolsHidden"
           class="flex flex-col gap-3 rounded-2xl border border-border bg-field/40 p-3"
           data-test="almanac-cover-proposals"
         >
           <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 class="text-sm font-medium text-text">Фото похода</h3>
+            <h3 class="text-sm font-medium text-text">Предложения для обложки похода</h3>
             <span class="text-[11px] text-muted" data-test="almanac-proposals-count">
               Предложений у тебя: {{ myProposalCount }} из 10
             </span>
@@ -1223,13 +1251,6 @@ function entryTime(iso: string): string {
                   width="400"
                   height="400"
                 />
-                <span
-                  v-if="proposal.url === almanac.photoUrl"
-                  class="absolute left-1 top-1 rounded-full bg-primary px-2 py-0.5 text-[10px] font-medium text-white"
-                  data-test="almanac-proposal-cover"
-                >
-                  обложка
-                </span>
               </button>
 
               <span class="min-w-0 truncate text-xs text-text" data-test="almanac-proposal-author">
@@ -1238,7 +1259,7 @@ function entryTime(iso: string): string {
 
               <div class="flex flex-wrap items-center gap-2">
                 <button
-                  v-if="almanac.canManage && proposal.url !== almanac.photoUrl"
+                  v-if="almanac.canManage"
                   type="button"
                   class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-[11px] font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
                   :disabled="isChoosingCover"
@@ -1270,6 +1291,23 @@ function entryTime(iso: string): string {
               data-test="almanac-cover-input"
               @change="onCoverPicked"
             />
+
+            <!--
+              «Оставить выбранное» (12.12.2026): обложка уже стоит,
+              а участники принесли новые фото. Кнопка — только автору
+              похода и только перед «Предложить фото»: по ней предложения
+              на замену очищаются, обложка остаётся прежней.
+            -->
+            <button
+              v-if="almanac.canManage && almanac.photoUrl && almanac.coverProposals.length > 0"
+              type="button"
+              class="cursor-pointer rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isKeepingCover"
+              data-test="almanac-cover-keep"
+              @click="keepChosenCover"
+            >
+              {{ isKeepingCover ? 'Оставляем…' : 'Оставить выбранное' }}
+            </button>
 
             <button
               type="button"
@@ -1368,8 +1406,10 @@ function entryTime(iso: string): string {
         </p>
 
         <!--
-          Сборка — кнопка автора похода (решение 07.12.2026). Правки
-          участников попадают в общий текст только после неё.
+          Сборка (12.12.2026): снимок собирается автоматически при
+          завершении похода. Эта кнопка — исправление для автора, если
+          в снимок что-то не вошло или он не собрался; «Собрать» без
+          снимка нужна отменённому походу, где завершения не было.
         -->
         <div
           v-if="almanac.canBuild"
@@ -1381,13 +1421,15 @@ function entryTime(iso: string): string {
               {{ snapshot ? 'Альманах собран' : 'Альманах не собран' }}
             </span>
             <span class="text-[11px] text-muted">
-              Правки участников попадут в общий текст после пересборки.
+              {{ snapshot
+                ? 'Собирается при завершении похода. Пересоберите, если нужно исправление.'
+                : 'Собирается при завершении похода; здесь — на случай, если снимка нет.' }}
             </span>
           </div>
 
           <button
             type="button"
-            class="cursor-pointer self-start rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+            class="cursor-pointer self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
             :disabled="isBuilding"
             data-test="almanac-build"
             @click="buildSnapshot"
@@ -1399,6 +1441,19 @@ function entryTime(iso: string): string {
         <p v-if="buildError" class="text-sm text-red-600" data-test="almanac-build-error">
           {{ buildError }}
         </p>
+
+        <!--
+          «твои впечатления» — поле внутри Альманаха (12.12.2026).
+          Отдельной секции «Впечатления» нет: итоги и благодарности —
+          последние строки самого альманаха, и появляются там сразу,
+          без пересборки. «⋯» скрывает и это поле.
+        -->
+        <TripImpressions
+          v-if="!toolsHidden"
+          :trip-id="trip.id"
+          :live-version="liveVersion"
+          @saved="load"
+        />
 
         <template v-if="showDrafts">
           <p

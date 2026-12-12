@@ -5,15 +5,17 @@ import { ApiError } from '@/api/errors'
 import TripImpressions from '@/views/trips/TripImpressions.vue'
 
 /**
- * Секция «Впечатления» (12.12.2026, `almanac.md` §7).
+ * «твои впечатления» — поле внутри Альманаха (12.12.2026).
  *
  * Решения заказчика, которые здесь закреплены:
  *
- * 1. одно сообщение на участника — повтор «Отправить» дописывает то же;
- * 2. форма — «твои впечатления», чат без вставки картинок;
- * 3. гостю секции нет: он читает только собранный снимок альманаха;
- * 4. метка честная: «появится после пересборки» до неё и «в альманахе»
- *    после.
+ * 1. отдельной секции «Впечатления» нет — это блок внутри альманаха,
+ *    без своего `<details>` и состояния свёрнутости;
+ * 2. одно сообщение на участника — повтор «Сохранить» дописывает то же;
+ * 3. форма — «твои впечатления», чат без вставки картинок;
+ * 4. гость поля не видит: чужие впечатления он читает в альманахе;
+ * 5. после сохранения блок сообщает родителю (`saved`), чтобы тот
+ *    перечитал альманах — впечатление публикуется без пересборки.
  */
 const mocks = vi.hoisted(() => ({
   getTripImpressions: vi.fn(),
@@ -46,7 +48,7 @@ function impression(body: string, inSnapshot = false) {
   }
 }
 
-async function mountSection(payload = makeImpressions()) {
+async function mountBlock(payload = makeImpressions()) {
   mocks.getTripImpressions.mockResolvedValue(payload)
 
   const wrapper = mount(TripImpressions, {
@@ -57,24 +59,25 @@ async function mountSection(payload = makeImpressions()) {
   return wrapper
 }
 
-/** `<details>` в jsdom не переключается кликом — ставим open сами. */
-async function toggle(wrapper: ReturnType<typeof mount>): Promise<void> {
-  const section = wrapper.get('[data-test="trip-impressions"]')
-  ;(section.element as HTMLDetailsElement).open = true
-  await section.trigger('toggle')
-  await flushPromises()
-}
-
 enableAutoUnmount(afterEach)
 
-describe('секция «Впечатления»', () => {
+describe('поле «твои впечатления» в Альманахе', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
   })
 
-  it('гость секции не видит: его впечатления — только в снимке альманаха', async () => {
-    const wrapper = await mountSection(makeImpressions({ canWrite: false }))
+  it('это блок, а не секция: без <details> и заголовка', async () => {
+    const wrapper = await mountBlock()
+
+    const block = wrapper.get('[data-test="trip-impressions"]')
+    expect(block.element.tagName).toBe('DIV')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Впечатления')
+  })
+
+  it('гость поля не видит: его впечатления — только в альманахе', async () => {
+    const wrapper = await mountBlock(makeImpressions({ canWrite: false }))
 
     expect(wrapper.find('[data-test="trip-impressions"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="impressions-input"]').exists()).toBe(false)
@@ -82,11 +85,10 @@ describe('секция «Впечатления»', () => {
 
   it('участник пишет «твои впечатления»: одно сообщение, без картинок', async () => {
     mocks.saveTripImpression.mockResolvedValue(
-      makeImpressions({ mine: impression('Спасибо за поход!') }),
+      makeImpressions({ mine: impression('Спасибо за поход!', true) }),
     )
 
-    const wrapper = await mountSection()
-    await toggle(wrapper)
+    const wrapper = await mountBlock()
 
     expect(wrapper.get('[data-test="impressions-input"]').text()).toBe('')
     // Подпись поля — как просил заказчик.
@@ -102,20 +104,22 @@ describe('секция «Впечатления»', () => {
       '679',
       'Спасибо за поход!',
     )
+    // Публикуется сразу: метка «в альманахе», а не «после пересборки».
+    expect(wrapper.get('[data-test="impressions-status"]').text()).toContain(
+      'в альманахе',
+    )
+    // Родитель перечитает альманах по этому сигналу.
+    expect(wrapper.emitted('saved')).toHaveLength(1)
     // Уже сохранённое — «Сохранить», а не «Отправить».
     expect(wrapper.get('[data-test="impressions-save"]').text()).toContain(
       'Сохранить',
     )
-    expect(wrapper.get('[data-test="impressions-status"]').text()).toContain(
-      'появится после пересборки',
-    )
   })
 
   it('сохранённое впечатление заполняет поле и помечается «в альманахе»', async () => {
-    const wrapper = await mountSection(
+    const wrapper = await mountBlock(
       makeImpressions({ mine: impression('Итоги и благодарности.', true) }),
     )
-    await toggle(wrapper)
 
     expect(
       (wrapper.get('[data-test="impressions-input"]').element as HTMLTextAreaElement)
@@ -126,20 +130,22 @@ describe('секция «Впечатления»', () => {
     )
   })
 
-  it('живое событие перечитывает секцию: чужая пересборка меняет метку', async () => {
-    const wrapper = await mountSection(
-      makeImpressions({ mine: impression('Итоги.', false) }),
+  it('живое событие перечитывает блок: чужая правка обновляет метку', async () => {
+    const wrapper = await mountBlock(
+      makeImpressions({ mine: impression('Итоги.', true) }),
     )
-    expect(wrapper.text()).toContain('появится после пересборки')
+    expect(wrapper.get('[data-test="impressions-status"]').text()).toContain(
+      'в альманахе',
+    )
 
     mocks.getTripImpressions.mockResolvedValue(
-      makeImpressions({ mine: impression('Итоги.', true) }),
+      makeImpressions({ mine: impression('Итоги.', false) }),
     )
     await wrapper.setProps({ liveVersion: 1 })
     await flushPromises()
 
     expect(wrapper.get('[data-test="impressions-status"]').text()).toContain(
-      'в альманахе',
+      'публикуется',
     )
   })
 
@@ -148,8 +154,7 @@ describe('секция «Впечатления»', () => {
       new ApiError(400, 'Впечатление не может быть пустым'),
     )
 
-    const wrapper = await mountSection()
-    await toggle(wrapper)
+    const wrapper = await mountBlock()
 
     await wrapper.get('[data-test="impressions-input"]').setValue('Текст')
     await wrapper.get('[data-test="impressions-save"]').trigger('click')

@@ -1117,3 +1117,15 @@ export async function chooseCoverProposal(
     { method: 'POST' },
   )
 }
+
+/**
+ * POST .../cover-proposals/keep — «Оставить выбранное» (12.12.2026).
+ *
+ * Только автор похода. Обложка не меняется, предложения на замену
+ * удаляются; ответ — обновлённая секция.
+ */
+export async function keepCoverProposal(tripId: string): Promise<TripCover> {
+  return apiFetch<TripCover>(`/trips/${tripId}/cover-proposals/keep`, {
+    method: 'POST',
+  })
+}

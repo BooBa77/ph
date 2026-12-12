@@ -25,7 +25,6 @@ import {
 } from '@/types/trips'
 import TripAlmanac from '@/views/trips/TripAlmanac.vue'
 import TripChat from '@/views/trips/TripChat.vue'
-import TripImpressions from '@/views/trips/TripImpressions.vue'
 import TripTracks from '@/views/trips/TripTracks.vue'
 
 /**
@@ -605,18 +604,6 @@ onUnmounted(() => {
         :trip-id="trip.id"
         :goal-object-id="trip.goalObject?.id ?? null"
         :live-version="tracksVersion"
-      />
-
-      <!--
-        «Впечатления» (12.12.2026, `almanac.md` §7) — под альманахом:
-        поле ввода «твои впечатления», форма — чат без картинок, секция
-        сворачиваемая. Гостю секции нет: он читает только снимок
-        альманаха, куда впечатления попадают после пересборки.
-      -->
-      <TripImpressions
-        v-if="trip.completedAt || trip.cancelledAt"
-        :trip-id="trip.id"
-        :live-version="almanacVersion"
       />
     </template>
   </section>
