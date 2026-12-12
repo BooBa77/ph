@@ -6,6 +6,7 @@ import {
   countPoints,
   fitMapPosition,
   parseTrackGpx,
+  parseUploadedGpx,
   renderTrackGpx,
   simplifySegments,
   trackBbox,
@@ -46,8 +47,38 @@ describe('parseNakarteTracksPayload', () => {
   });
 });
 
-describe('GPX', () => {
-  const segments = [
+describe('parseUploadedGpx', () => {
+  it('читает trkpt в любом порядке и без trkseg', () => {
+    const xml = `<gpx><trk><trkseg>
+      <trkpt lon='103.6' lat='51.5'><ele>500</ele></trkpt>
+      <trkpt lat="51.51" lon="103.61"/>
+    </trkseg></trk></gpx>`;
+
+    expect(parseUploadedGpx(xml)).toEqual([
+      [
+        { lat: 51.5, lng: 103.6 },
+        { lat: 51.51, lng: 103.61 },
+      ],
+    ]);
+  });
+
+  it('файл без сегментов считается одним сегментом', () => {
+    const xml = `<gpx><trkpt lat="51.5" lon="103.6"/><trkpt lat="51.6" lon="103.7"/></gpx>`;
+
+    expect(parseUploadedGpx(xml)).toHaveLength(1);
+    expect(parseUploadedGpx(xml)[0]).toHaveLength(2);
+  });
+
+  it('точки вне диапазона выбрасываются', () => {
+    const xml = `<gpx><trkpt lat="91" lon="103.6"/><trkpt lat="51.5" lon="200"/><trkpt lat="51.6" lon="103.7"/></gpx>`;
+
+    expect(parseUploadedGpx(xml)).toEqual([
+      [{ lat: 51.6, lng: 103.7 }],
+    ]);
+  });
+});
+
+describe('GPX', () => {  const segments = [
     [
       { lat: 51.5, lng: 103.6 },
       { lat: 51.51, lng: 103.61 },
@@ -125,5 +156,31 @@ describe('buildTracksMapUrlFromGeometry', () => {
     expect(
       buildTracksMapUrlFromGeometry([{ name: 'Пусто', segments: [] }]),
     ).toBeNull();
+  });
+
+  it('цвет слоя уходит в nktj как c', () => {
+    const url = buildTracksMapUrlFromGeometry([
+      {
+        name: 'Сплав',
+        segments: [
+          [
+            { lat: 51.5, lng: 103.6 },
+            { lat: 51.6, lng: 103.7 },
+          ],
+        ],
+        color: 2,
+      },
+    ]);
+
+    const hash = new URL(url!).hash.replace(/^#/, '');
+    const nktj = hash
+      .split('&')
+      .find((part) => part.startsWith('nktj='))
+      ?.slice('nktj='.length);
+    const tracks = JSON.parse(
+      Buffer.from(nktj!, 'base64url').toString('utf8'),
+    ) as Array<{ c?: number }>;
+
+    expect(tracks[0]?.c).toBe(2);
   });
 });

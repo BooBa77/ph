@@ -5108,5 +5108,41 @@ describe('Походы (e2e)', () => {
       expect(guest.body.tracks).toHaveLength(1);
       expect(guest.body.tracks[0].id).toBe(added.body.tracks[0].id);
     });
+
+    it('трек добавляется файлом GPX и отдаётся обратно', async () => {
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test">
+  <trk><name>Файл</name><trkseg>
+    <trkpt lat="51.5" lon="103.6"/>
+    <trkpt lat="51.6" lon="103.7"/>
+  </trkseg></trk>
+</gpx>`;
+
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${trackTripId}/tracks/gpx`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .field('name', 'Файловый трек')
+        .attach('file', Buffer.from(gpx), 'track.gpx')
+        .expect(200);
+
+      const track = added.body.tracks.find(
+        (item: { name: string }) => item.name === 'Файловый трек',
+      );
+
+      expect(track).toBeDefined();
+      expect(track.hasGpx).toBe(true);
+      // Трек автора похода принимается сразу, как и добавленный ссылкой.
+      expect(track.approvedAt).toEqual(expect.any(String));
+
+      const file = await request(app.getHttpServer())
+        .get(`/api/trips/${trackTripId}/tracks/${track.id}/gpx`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(file.headers['content-type']).toContain('gpx');
+      const text = file.text ?? file.body.toString('utf8');
+      expect(text).toContain('<trkpt');
+      expect(text).toContain('Файловый трек');
+    });
   });
 });

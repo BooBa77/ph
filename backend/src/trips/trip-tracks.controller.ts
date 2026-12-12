@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -10,7 +11,11 @@ import {
   Patch,
   Post,
   StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import {
   ApiNoContentResponse,
   ApiOkResponse,
@@ -18,6 +23,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import { MAX_UPLOAD_BYTES } from '../config/uploads.config';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import {
@@ -71,6 +77,41 @@ export class TripTracksController {
     @Body() dto: CreateTripTrackDto,
   ): Promise<TripTracksDto> {
     return this.tracks.addTrack(authUser.id, id, dto);
+  }
+
+  /**
+   * Добавить трек файлом GPX (12.12.2026).
+   *
+   * Второй способ рядом со ссылкой: человек приносит `.gpx`, мы разбираем
+   * точки и сохраняем свой файл. Поле `name` приходит вместе с файлом
+   * (multipart), поэтому DTO-класса нет — проверка в сервисе.
+   */
+  @Post(':id/tracks/gpx')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_UPLOAD_BYTES },
+    }),
+  )
+  @ApiOperation({ summary: 'Добавить трек файлом GPX (любой участник)' })
+  @ApiOkResponse({ type: TripTracksDto })
+  async addGpxTrack(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { name?: string },
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<TripTracksDto> {
+    if (!file || file.size === 0) {
+      throw new BadRequestException('Приложите GPX-файл');
+    }
+
+    return this.tracks.addGpxTrack(
+      authUser.id,
+      id,
+      body.name ?? '',
+      file.buffer,
+    );
   }
 
   @Patch(':id/tracks/:trackId')

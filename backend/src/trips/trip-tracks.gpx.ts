@@ -161,14 +161,15 @@ export function simplifySegments(
  * Положение карты `зум/широта/долгота`, при котором видны все точки.
  *
  * Nakarte принимает только `m` (центр и целый зум), рамку целиком он не
- * понимает. Поэтому считаем центр и подбираем зум под условное окно
- * 1000×420: на телефоне карта окажется чуть крупнее, на десктопе — чуть
- * мельче, но треки видны в обоих случаях.
+ * понимает. Размеры — под миникарту (`h-64`/`h-96` и колонка контента):
+ * 720×384. Заказчик 12.12.2026: «в полном окне красиво, а во фрейме
+ * обрезано» — поэтому считаем именно под фрейм, а не под полный экран;
+ * небольшой запас уже заложен коэффициентом 0.85.
  */
 export function fitMapPosition(
   bbox: TrackBbox,
-  width = 1000,
-  height = 420,
+  width = 720,
+  height = 384,
 ): string {
   const centerLat = (bbox.minLat + bbox.maxLat) / 2;
   const centerLng = (bbox.minLng + bbox.maxLng) / 2;
@@ -198,5 +199,59 @@ export function fitMapPosition(
     Math.log2(Math.min((width * 0.85) / spanX, (height * 0.85) / spanY)),
   );
 
-  return `${Math.max(2, Math.min(16, zoom))}/${centerLat.toFixed(5)}/${centerLng.toFixed(5)}`;
+  /**
+   * Минус два шага (12.12.2026, замечание владельца): правую часть фрейма
+   * занимает панель треков nakarte, поэтому «идеальная» рамка по 720 px
+   * обрезает линии. Два шага отдаления дают корректную картинку именно
+   * в миникарте (для треков заказчика: `14` из старой ссылки → `12`).
+   */
+  return `${Math.max(2, Math.min(16, zoom - 2))}/${centerLat.toFixed(5)}/${centerLng.toFixed(5)}`;
+}
+
+/**
+ * Разобрать загруженный GPX (12.12.2026).
+ *
+ * В отличие от `parseTrackGpx`, файл приходит от человека: атрибуты могут
+ * стоять в любом порядке, кавычки — одинарные или двойные, пространства
+ * имён — свои. Берём только `<trkpt lat="…" lon="…">`; если сегментов нет,
+ * весь файл считается одним сегментом. Никакого XML-парсера и внешних
+ * сущностей: только атрибуты точек, поэтому XXE и «бомбы» сюда не пролезут.
+ */
+export function parseUploadedGpx(xml: string): NakartePoint[][] {
+  const segments: NakartePoint[][] = [];
+  const chunks = /<trkseg\b/i.test(xml)
+    ? xml.split(/<trkseg\b[^>]*>/i).slice(1).map((chunk) => chunk.split(/<\/trkseg>/i)[0] ?? '')
+    : [xml];
+
+  for (const chunk of chunks) {
+    const points: NakartePoint[] = [];
+
+    for (const match of chunk.matchAll(/<trkpt\b([^>]*)>/gi)) {
+      const attributes = match[1] ?? '';
+      const lat = readAttribute(attributes, 'lat');
+      const lng = readAttribute(attributes, 'lon');
+
+      if (lat === null || lng === null) continue;
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+
+      points.push({ lat, lng });
+    }
+
+    if (points.length > 0) segments.push(points);
+  }
+
+  return segments;
+}
+
+/** Число из атрибута тега: `lat="51.5"`, `lon='103.6'` или `lat=51.5`. */
+function readAttribute(attributes: string, name: string): number | null {
+  const pattern = new RegExp(
+    `\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+    'i',
+  );
+  const match = pattern.exec(attributes);
+  if (match === null) return null;
+
+  const value = Number(match[1] ?? match[2] ?? match[3]);
+  return Number.isFinite(value) ? value : null;
 }

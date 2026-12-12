@@ -320,6 +320,106 @@ describe('TripTracksService', () => {
     );
   });
 
+  it('добавляет трек файлом GPX и сохраняет наш файл', async () => {
+    participant('going');
+    const gpx = renderTrackGpx('Файл', [
+      [
+        { lat: 51.5, lng: 103.6 },
+        { lat: 51.6, lng: 103.7 },
+      ],
+    ]);
+    storage.readTrackGpx.mockResolvedValue(Buffer.from(gpx));
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO trip_tracks')) return [{ id: '10' }];
+      if (sql.includes('FROM trip_tracks t')) return [row({ id: '9' })];
+      return [];
+    });
+
+    const tracks = await service.addGpxTrack(
+      MEMBER,
+      Number(TRIP_ID),
+      'Файл',
+      Buffer.from(gpx),
+    );
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      [TRIP_ID, MEMBER, 'Файл', '', false],
+    );
+    expect(storage.saveTrackGpx).toHaveBeenCalledWith(
+      TRIP_ID,
+      '10',
+      expect.any(Buffer),
+    );
+    expect(tracks.tracks).toHaveLength(1);
+  });
+
+  it('не-GPX и файл без трека не принимаются', async () => {
+    participant('going');
+
+    await expect(
+      service.addGpxTrack(MEMBER, Number(TRIP_ID), 'Файл', Buffer.from('нет')),
+    ).rejects.toThrow('Это не GPX-файл');
+
+    const onePoint = renderTrackGpx('Точка', [[{ lat: 51.5, lng: 103.6 }]]);
+    await expect(
+      service.addGpxTrack(
+        MEMBER,
+        Number(TRIP_ID),
+        'Точка',
+        Buffer.from(onePoint),
+      ),
+    ).rejects.toThrow('нужны хотя бы две точки');
+
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      expect.anything(),
+    );
+  });
+
+  it('старым трекам добирает GPX при показе секции', async () => {
+    participant(null);
+    let saved: Buffer | null = null;
+    storage.readTrackGpx.mockImplementation(async () => saved);
+    storage.saveTrackGpx.mockImplementation(
+      async (_tripId: string, _trackId: string, data: Buffer) => {
+        saved = data;
+        return { filePath: '/tmp/track.gpx' };
+      },
+    );
+    nakarteTracks.resolveGeometry.mockResolvedValue([
+      {
+        trackName: 'Пешка',
+        pointName: null,
+        segments: [
+          [
+            { lat: 51.5, lng: 103.6 },
+            { lat: 51.6, lng: 103.7 },
+          ],
+        ],
+        waypoints: [],
+      },
+    ]);
+    rows([
+      row({
+        id: '22',
+        name: 'Пешка',
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+      }),
+    ]);
+
+    const tracks = await service.getTracks(AUTHOR, Number(TRIP_ID));
+
+    expect(storage.saveTrackGpx).toHaveBeenCalledWith(
+      TRIP_ID,
+      '22',
+      expect.any(Buffer),
+    );
+    expect(tracks.mapUrl).toContain('nktj=');
+    expect(tracks.tracks[0]?.name).toBe('Пешка');
+  });
+
   it('приглашённый, отказавшийся и посторонний трек не добавляют — 403', async () => {    for (const status of ['invited', 'declined', null]) {
       participant(status);
 

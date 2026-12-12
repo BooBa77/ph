@@ -19,11 +19,12 @@ import type {
   UpdateTripTrackDto,
 } from './dto/trip-tracks.dto';
 import type { Trip } from './entities/trip.entity';
-import { parseTrackGpx, renderTrackGpx } from './trip-tracks.gpx';
+import { parseTrackGpx, parseUploadedGpx, renderTrackGpx } from './trip-tracks.gpx';
 import {
   buildTracksMapUrl,
   buildTracksMapUrlFromGeometry,
   extractTrackKeys,
+  movementColor,
   normalizeTrackUrl,
 } from './trip-tracks.link';
 import { TRACK_NAME_MAX } from './trip-tracks.types';
@@ -164,6 +165,86 @@ export class TripTracksService {
       } catch {
         // Файл не записался — строка всё равно полезна: карта соберётся
         // по запасному пути (`nktl`), а имя останется в списке и подписи.
+      }
+    }
+
+    this.events.emitTracks(String(trip.id), userId);
+
+    return this.build(userId, trip);
+  }
+
+  /**
+   * Добавить трек файлом GPX (12.12.2026).
+   *
+   * Заказчик: «Добавить GPX файл — идея хорошая». Тогда источником может
+   * быть не только ссылка nakarte: человек приносит файл, мы разбираем
+   * `<trkpt>`, сохраняем свой GPX и строим карту по нему. Ссылки
+   * `nakarte_url` у такого трека нет (пустая строка), поэтому имя в списке
+   * не ссылка.
+   *
+   * Права те же, что у добавления ссылкой; трек автора похода принимается
+   * сразу. Файл проверяем по содержимому (`<gpx>` и хотя бы две точки),
+   * а не по расширению: расширение присылает клиент.
+   */
+  async addGpxTrack(
+    userId: string,
+    tripId: number,
+    rawName: string,
+    file: Buffer,
+  ): Promise<TripTracksDto> {
+    const trip = await this.trips.getVisibleTrip(userId, tripId);
+
+    await this.assertCanAdd(trip, userId);
+
+    const name = normalizeName(rawName ?? '');
+    const text = file.toString('utf8');
+
+    if (!/<gpx[\s>]/i.test(text)) {
+      throw new BadRequestException(
+        'Это не GPX-файл: нужен файл с расширением .gpx',
+      );
+    }
+
+    const segments = parseUploadedGpx(text);
+    const points = segments.reduce((sum, segment) => sum + segment.length, 0);
+
+    if (points < 2) {
+      throw new BadRequestException(
+        'В GPX не нашлось трека: нужны хотя бы две точки',
+      );
+    }
+
+    const autoApprove = trip.organizerUserId === userId;
+
+    const inserted = returningRows<{ id: string }>(
+      await this.dataSource.query(
+        `INSERT INTO trip_tracks
+           (trip_id, author_user_id, name, nakarte_url, approved_at, approved_by)
+         VALUES ($1, $2, $3, $4,
+                 CASE WHEN $5::boolean THEN now() END,
+                 CASE WHEN $5::boolean THEN $2::uuid END)
+         RETURNING id`,
+        [trip.id, userId, name, '', autoApprove],
+      ),
+    );
+
+    const trackId = inserted[0]?.id;
+
+    if (trackId !== undefined) {
+      try {
+        await this.storage.saveTrackGpx(
+          String(trip.id),
+          trackId,
+          Buffer.from(renderTrackGpx(name, segments)),
+        );
+      } catch (problem) {
+        // Строка без файла и без ссылки бесполезна: убираем её, чтобы
+        // человек мог повторить, а не искать «трек-призрак» в списке.
+        await this.dataSource.query(
+          'DELETE FROM trip_tracks WHERE id = $1 AND trip_id = $2',
+          [trackId, trip.id],
+        );
+        throw problem;
       }
     }
 
@@ -379,6 +460,14 @@ export class TripTracksService {
     const approved = rows.filter((row) => row.approvedAt !== null);
 
     /**
+     * У старых треков GPX ещё нет (появился 12.12.2026). Догоняем лениво:
+     * при первом показе секции читаем ключ и сохраняем файл, дальше карта
+     * собирается уже с нашими именами. Ошибка сети не мешает показу —
+     * карта просто соберётся по ключам, как раньше.
+     */
+    await this.backfillMissingGpx(String(trip.id), approved);
+
+    /**
      * Геометрия из наших GPX (12.12.2026). Читаем файлы, а не ходим
      * в nakarte на каждый показ: карта должна открываться быстро и без
      * сети. Если файла нет хотя бы у одного принятого трека — собираем
@@ -413,6 +502,7 @@ export class TripTracksService {
           approved.map((row) => ({
             name: row.name,
             segments: geometry.get(row.id)!,
+            color: movementColor(row.movementType),
           })),
         )
       : buildTracksMapUrl(approved.map((row) => row.nakarteUrl));
@@ -512,6 +602,46 @@ export class TripTracksService {
     }
 
     return rows[0]!;
+  }
+
+  /**
+   * Дописать GPX трекам, добавленным до 12.12.2026 (или без сети).
+   *
+   * Читаем ключ один раз при первом показе секции и сохраняем файл. Это
+   * делает имена слоёв нашими и для старых треков — без миграции и без
+   * ручного переналивания. Ошибка сети не мешает: карта соберётся
+   * по ключам, а следующий показ попробует снова.
+   */
+  private async backfillMissingGpx(
+    tripId: string,
+    rows: readonly TrackRow[],
+  ): Promise<void> {
+    await Promise.all(
+      rows.map(async (row) => {
+        const key = extractTrackKeys(row.nakarteUrl)[0];
+        if (key === undefined) return;
+
+        try {
+          if ((await this.storage.readTrackGpx(tripId, row.id)) !== null) {
+            return;
+          }
+
+          const tracks = await this.nakarteTracks.resolveGeometry(key);
+          if (tracks === null || tracks.length !== 1) return;
+
+          const geometry = tracks[0]!;
+          if (geometry.segments.length === 0) return;
+
+          await this.storage.saveTrackGpx(
+            tripId,
+            row.id,
+            Buffer.from(renderTrackGpx(row.name, geometry.segments)),
+          );
+        } catch {
+          // см. комментарий выше
+        }
+      }),
+    );
   }
 
   /**

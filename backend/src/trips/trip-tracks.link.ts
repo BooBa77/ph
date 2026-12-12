@@ -7,7 +7,7 @@ import {
   simplifySegments,
   trackBbox,
 } from './trip-tracks.gpx';
-import { TRACK_URL_MAX } from './trip-tracks.types';
+import { TRACK_URL_MAX, type TrackMovementType } from './trip-tracks.types';
 
 /**
  * Ссылки на треки похода (12.12.2026).
@@ -96,6 +96,33 @@ export function extractTrackKeys(raw: string): string[] {
 export interface MapTrackGeometry {
   name: string;
   segments: Array<Array<{ lat: number; lng: number }>>;
+  /** Цвет слоя в nakarte (`c`): 0 синий, 1 оранжевый, 2 голубой, 3 красный,
+   * 4 фиолетовый, 5 жёлтый. `undefined` — назначит nakarte. */
+  color?: number;
+}
+
+/**
+ * Цвет слоя по способу перемещения (12.12.2026).
+ *
+ * Заказчик: «если nakarte позволяет, задавать цвета в соответствии с типом
+ * передвижения». Документация `nktj` позволяет (`c` 0…5), поэтому пешая —
+ * синяя, сплав — голубой, велосипед — оранжевый, лыжи — фиолетовый,
+ * внедорожник — жёлтый, «другое» — красный. Не выбран способ — цвет
+ * назначает nakarte (авто).
+ */
+const MOVEMENT_COLORS: Record<TrackMovementType, number> = {
+  walk: 0,
+  raft: 2,
+  bike: 1,
+  ski: 4,
+  car: 5,
+  other: 3,
+};
+
+export function movementColor(
+  movementType: TrackMovementType | null,
+): number | undefined {
+  return movementType === null ? undefined : MOVEMENT_COLORS[movementType];
 }
 
 
@@ -195,6 +222,7 @@ export function buildTracksMapUrlFromGeometry(
           Math.round(point.lng * 1e5) / 1e5,
         ]),
       ),
+      ...(track.color === undefined ? {} : { c: track.color }),
     };
   });
 
