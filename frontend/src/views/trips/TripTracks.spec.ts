@@ -218,29 +218,70 @@ describe('TripTracks', () => {
     expect(wrapper.find('[data-test="tracks-map"]').exists()).toBe(true)
   })
 
-  it('добавление: две кнопки — ссылка и GPX файл', async () => {
+  it('форма: имя → GPX → «--- или ---» → ссылка → объекты и ОК', async () => {
+    mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    const form = wrapper.get('[data-test="tracks-add"]')
+    const html = form.html()
+    const nameAt = html.indexOf('tracks-add-name')
+    const gpxAt = html.indexOf('tracks-add-gpx')
+    const dividerAt = html.indexOf('tracks-add-divider')
+    const linkAt = html.indexOf('tracks-add-url')
+
+    // Порядок из решения заказчика 12.12.2026.
+    expect(nameAt).toBeGreaterThan(-1)
+    expect(gpxAt).toBeGreaterThan(nameAt)
+    expect(dividerAt).toBeGreaterThan(gpxAt)
+    expect(linkAt).toBeGreaterThan(dividerAt)
+    expect(form.text()).toContain('--- или ---')
+    // Прежней подписи про имя слоя больше нет.
+    expect(form.text()).not.toContain('станет именем слоя')
+
+    // Пока способ не выбран, блока объектов и ОК нет.
+    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(false)
+
+    await wrapper
+      .get('[data-test="tracks-add-url"]')
+      .setValue('https://nakarte.me/#nktl=walk_KEY')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="tracks-add-submit"]').text()).toBe('ОК')
+
+    // ОК неактивна без имени трека и активна, когда имя заполнено.
+    expect(
+      wrapper.get('[data-test="tracks-add-submit"]').attributes('disabled'),
+    ).toBeDefined()
+
+    await wrapper
+      .get('[data-test="tracks-add-name"]')
+      .setValue('Пешая часть')
+    await flushPromises()
+
+    expect(
+      wrapper.get('[data-test="tracks-add-submit"]').attributes('disabled'),
+    ).toBeUndefined()
+  })
+
+  it('выбранный GPX заводится под именем из поля, а не по имени файла', async () => {
     mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
     mocks.createTripTrackFromGpx.mockResolvedValue(
-      section({ tracks: [track({ name: 'Файл' })] }),
+      section({ tracks: [track({ name: 'Пешая часть' })] }),
     )
 
     const wrapper = mountTracks()
     await flushPromises()
 
-    expect(wrapper.get('[data-test="tracks-add-submit"]').text()).toBe(
-      'Добавить ссылку',
-    )
-    expect(wrapper.find('[data-test="tracks-add-gpx"]').exists()).toBe(true)
-
-    await wrapper.get('[data-test="tracks-add-name"]').setValue('Файл')
+    await wrapper
+      .get('[data-test="tracks-add-name"]')
+      .setValue('Пешая часть')
     const input = wrapper.get('[data-test="tracks-gpx-input"]')
-    const file = new File(
-      [
-        '<gpx><trk><trkseg><trkpt lat="51.5" lon="103.6"/><trkpt lat="51.6" lon="103.7"/></trkseg></trk></gpx>',
-      ],
-      'track.gpx',
-      { type: 'application/gpx+xml' },
-    )
+    const file = new File(['<gpx/>'], 'track.gpx', {
+      type: 'application/gpx+xml',
+    })
     Object.defineProperty(input.element, 'files', {
       value: [file],
       configurable: true,
@@ -249,11 +290,75 @@ describe('TripTracks', () => {
     await input.trigger('change')
     await flushPromises()
 
+    // Файл только выбран: трек заводит ОК, и имя берётся из поля.
+    expect(mocks.createTripTrackFromGpx).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="tracks-gpx-selected"]').text()).toContain(
+      'track.gpx',
+    )
+
+    await wrapper.get('[data-test="tracks-add"]').trigger('submit')
+    await flushPromises()
+
     expect(mocks.createTripTrackFromGpx).toHaveBeenCalledWith(
       '1674',
-      'Файл',
+      'Пешая часть',
       file,
     )
+  })
+
+  it('ОК дописывает объекты и способ перемещения новому треку', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({ tracks: [], canManage: true }),
+    )
+    mocks.createTripTrack.mockResolvedValue(
+      section({
+        canManage: true,
+        tracks: [track({ id: '9', name: 'Сплав', canEdit: true, canManage: true })],
+      }),
+    )
+    mocks.updateTripTrack.mockResolvedValue(
+      section({
+        canManage: true,
+        tracks: [
+          track({
+            id: '9',
+            name: 'Сплав',
+            description: '[[object:77]]',
+            movementType: 'raft',
+            canEdit: true,
+            canManage: true,
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    await wrapper.get('[data-test="tracks-add-name"]').setValue('Сплав')
+    await wrapper
+      .get('[data-test="tracks-add-url"]')
+      .setValue('https://nakarte.me/#nktl=raft_KEY')
+    await flushPromises()
+
+    wrapper.findComponent(GeoObjectPickerStub).vm.$emit('select', {
+      id: '77',
+      name: 'Витязь',
+      type: 'порог',
+      latitude: null,
+      longitude: null,
+      mapScale: null,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-test="tracks-add-movement"]').setValue('raft')
+    await wrapper.get('[data-test="tracks-add"]').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.updateTripTrack).toHaveBeenCalledWith('1674', '9', {
+      description: '[[object:77]]',
+      movementType: 'raft',
+    })
   })
 
   it('«Открыть nakarte.me» открывается на цели похода', async () => {
