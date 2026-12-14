@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/errors'
 import { createAdminProduct, listAdminProducts, updateAdminProduct } from '@/api/products'
+import { useSectionOpen } from '@/composables/useSectionOpen'
 import {
+  PRODUCT_CATEGORIES,
+  PRODUCT_CATEGORY_LABELS,
   PRODUCT_UNIT_LABELS,
   PRODUCT_UNITS,
   type AdminProduct,
   type AdminProductPatch,
+  type ProductCategory,
   type ProductUnit,
 } from '@/types/meals'
 
@@ -27,6 +31,11 @@ import {
  *
  * Права проверяет бэкенд: не-админу список отвечает 403 «Раздел только для
  * администратора», и это сообщение показывается сверху.
+ *
+ * **Секции по категориям (14.12.2026).** Заказчик: продукты в админке
+ * сгруппировать в сворачиваемые секции — крупы, мясное, рыбное, овощи и т. д.
+ * Категория живёт у продукта (`category`), секции идут в фиксированном
+ * порядке и помнят свёрнутость в `localStorage` (`ph.adminProducts.open`).
  */
 const products = ref<AdminProduct[]>([])
 const error = ref<string | null>(null)
@@ -45,8 +54,31 @@ const newName = ref('')
 const newUnit = ref<ProductUnit>('g')
 const newWeight = ref('1')
 const newIsMeat = ref(false)
+const newCategory = ref<ProductCategory>('other')
 const isCreating = ref(false)
 const formError = ref<string | null>(null)
+
+/** Свёрнутость секций категорий — тот же приём, что в «Снаряжении». */
+const openState = useSectionOpen('ph.adminProducts.open')
+
+function categoryOpenKey(code: ProductCategory): string {
+  return `category:${code}`
+}
+
+/**
+ * Секции для показа: только непустые, в фиксированном порядке категорий,
+ * внутри — по названию. При поиске сервер отдаёт подмножество, и секции
+ * пересобираются из него же.
+ */
+const sections = computed(() =>
+  PRODUCT_CATEGORIES.map((code) => ({
+    code,
+    label: PRODUCT_CATEGORY_LABELS[code],
+    products: products.value
+      .filter((product) => product.category === code)
+      .sort((left, right) => left.name.localeCompare(right.name, 'ru')),
+  })).filter((section) => section.products.length > 0),
+)
 
 function messageOf(cause: unknown, fallback: string): string {
   return cause instanceof ApiError ? cause.message : fallback
@@ -156,6 +188,16 @@ function saveMeat(product: AdminProduct, event: Event): void {
   void save(product, { isMeat: input.checked })
 }
 
+/** Перенос продукта в другую секцию: меняется только категория. */
+function saveCategory(product: AdminProduct, event: Event): void {
+  const select = event.target as HTMLSelectElement
+  const category = select.value as ProductCategory
+
+  if (category === product.category) return
+
+  void save(product, { category })
+}
+
 async function create(): Promise<void> {
   const name = newName.value.trim()
   const weight = Number(String(newWeight.value).trim())
@@ -178,6 +220,7 @@ async function create(): Promise<void> {
       unit: newUnit.value,
       weightPerUnitGrams: weight,
       isMeat: newIsMeat.value,
+      category: newCategory.value,
     })
 
     // Новый продукт встаёт на своё место в списке по названию: порядок
@@ -190,6 +233,7 @@ async function create(): Promise<void> {
     newWeight.value = '1'
     newUnit.value = 'g'
     newIsMeat.value = false
+    newCategory.value = 'other'
   } catch (cause) {
     formError.value = messageOf(cause, 'Не удалось создать продукт.')
   } finally {
@@ -233,7 +277,7 @@ onMounted(() => load())
     >
       <h2 class="mb-2 text-sm font-medium text-text">Новый продукт</h2>
 
-      <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_auto_auto] sm:items-end">
+      <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_8rem_8rem_auto_auto] sm:items-end">
         <label class="flex min-w-0 flex-col gap-1 text-xs text-muted">
           Название
           <input
@@ -244,6 +288,19 @@ onMounted(() => load())
             class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors focus:border-primary focus:outline-none"
             data-test="new-product-name"
           />
+        </label>
+
+        <label class="flex flex-col gap-1 text-xs text-muted">
+          Категория
+          <select
+            v-model="newCategory"
+            class="w-full cursor-pointer rounded-xl border border-border bg-field px-2 py-2 text-sm text-text focus:border-primary focus:outline-none"
+            data-test="new-product-category"
+          >
+            <option v-for="category in PRODUCT_CATEGORIES" :key="category" :value="category">
+              {{ PRODUCT_CATEGORY_LABELS[category] }}
+            </option>
+          </select>
         </label>
 
         <label class="flex flex-col gap-1 text-xs text-muted">
@@ -311,110 +368,161 @@ onMounted(() => load())
       Продуктов нет. Заведи первый — он появится в подсказке состава рецептов.
     </p>
 
-    <!-- Список: карточка на продукт, чтобы на 390 ничего не выезжало -->
-    <div v-else class="mt-4 flex flex-col gap-2">
-      <article
-        v-for="product in products"
-        :key="product.id"
-        class="rounded-xl border border-border bg-surface p-3"
-        :class="{ 'opacity-70': !product.isActive }"
-        data-test="product-row"
+    <!-- Секции по категориям: карточка на продукт, чтобы на 390 ничего не выезжало -->
+    <div v-else class="mt-4 flex flex-col gap-3">
+      <details
+        v-for="section in sections"
+        :key="section.code"
+        :open="openState.isOpen(categoryOpenKey(section.code))"
+        class="min-w-0 rounded-xl border border-border bg-surface/50"
+        :data-test="`product-section-${section.code}`"
+        @toggle="openState.onToggle(categoryOpenKey(section.code), $event)"
       >
-        <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_5rem_auto] sm:items-end">
-          <label class="flex min-w-0 flex-col gap-1 text-xs text-muted">
-            Название
-            <input
-              :value="product.name"
-              type="text"
-              maxlength="120"
-              :disabled="busyId === product.id"
-              class="min-w-0 rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text transition-colors focus:border-primary focus:outline-none disabled:opacity-60"
-              data-test="product-name"
-              @change="saveName(product, $event)"
-            />
-          </label>
-
-          <label class="flex flex-col gap-1 text-xs text-muted">
-            Единица
-            <select
-              :value="product.unit"
-              :disabled="busyId === product.id || product.isUsed"
-              class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              data-test="product-unit"
-              @change="saveUnit(product, $event)"
-            >
-              <option v-for="unit in PRODUCT_UNITS" :key="unit" :value="unit">
-                {{ PRODUCT_UNIT_LABELS[unit] }}
-              </option>
-            </select>
-          </label>
-
-          <label class="flex flex-col gap-1 text-xs text-muted">
-            Вес единицы, г
-            <input
-              :value="product.weightPerUnitGrams"
-              type="number"
-              min="0"
-              step="1"
-              :disabled="busyId === product.id"
-              class="w-full rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text transition-colors focus:border-primary focus:outline-none disabled:opacity-60"
-              data-test="product-weight"
-              @change="saveWeight(product, $event)"
-            />
-          </label>
-
-          <label
-            class="flex items-center gap-1.5 pb-1 text-xs text-text"
-            title="Мясной продукт: флаг сохраняется и в архиве"
-          >
-            <input
-              type="checkbox"
-              :checked="product.isMeat"
-              :disabled="busyId === product.id"
-              class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)] disabled:cursor-not-allowed"
-              data-test="product-meat"
-              @change="saveMeat(product, $event)"
-            />
-            мясное
-          </label>
-
-          <div class="flex flex-wrap items-center gap-2 sm:justify-end">
-            <span
-              v-if="!product.isActive"
-              class="rounded-lg border border-border px-2 py-0.5 text-xs text-muted"
-              data-test="product-archived"
-            >
-              в архиве
-            </span>
-            <span
-              v-if="product.isUsed"
-              class="rounded-lg border border-border px-2 py-0.5 text-xs text-muted"
-              data-test="product-used"
-              title="Единицу нельзя менять: продукт используется в рецептах"
-            >
-              используется в рецептах
-            </span>
-
-            <button
-              type="button"
-              :disabled="busyId === product.id"
-              class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-xs text-text transition-colors hover:border-primary disabled:opacity-50"
-              :data-test="product.isActive ? 'product-archive' : 'product-restore'"
-              @click="toggleArchive(product)"
-            >
-              {{ product.isActive ? 'В архив' : 'Вернуть' }}
-            </button>
-          </div>
-        </div>
-
-        <p
-          v-if="product.isUsed"
-          class="mt-1 text-xs text-muted"
-          data-test="product-unit-hint"
+        <summary
+          class="flex cursor-pointer list-none items-center gap-2 p-3 [&::-webkit-details-marker]:hidden"
         >
-          Единицу менять нельзя: продукт используется в рецептах.
-        </p>
-      </article>
+          <svg
+            viewBox="0 0 16 16"
+            class="h-3 w-3 shrink-0 text-muted transition-transform"
+            :class="openState.isOpen(categoryOpenKey(section.code)) ? 'rotate-180' : ''"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <h2
+            class="min-w-0 flex-1 truncate text-sm font-medium text-text"
+            data-test="product-section-title"
+          >
+            {{ section.label }}
+            <span class="ml-1 text-xs font-normal text-muted">{{ section.products.length }}</span>
+          </h2>
+        </summary>
+
+        <div class="flex flex-col gap-2 px-3 pb-3">
+          <article
+            v-for="product in section.products"
+            :key="product.id"
+            class="rounded-xl border border-border bg-surface p-3"
+            :class="{ 'opacity-70': !product.isActive }"
+            data-test="product-row"
+          >
+            <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_10rem] sm:items-end">
+              <label class="flex min-w-0 flex-col gap-1 text-xs text-muted">
+                Название
+                <input
+                  :value="product.name"
+                  type="text"
+                  maxlength="120"
+                  :disabled="busyId === product.id"
+                  class="min-w-0 rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text transition-colors focus:border-primary focus:outline-none disabled:opacity-60"
+                  data-test="product-name"
+                  @change="saveName(product, $event)"
+                />
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs text-muted">
+                Категория
+                <select
+                  :value="product.category"
+                  :disabled="busyId === product.id"
+                  class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  data-test="product-category"
+                  @change="saveCategory(product, $event)"
+                >
+                  <option v-for="category in PRODUCT_CATEGORIES" :key="category" :value="category">
+                    {{ PRODUCT_CATEGORY_LABELS[category] }}
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <div class="mt-2 flex flex-wrap items-end gap-2">
+              <label class="flex w-24 flex-col gap-1 text-xs text-muted">
+                Единица
+                <select
+                  :value="product.unit"
+                  :disabled="busyId === product.id || product.isUsed"
+                  class="cursor-pointer rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  data-test="product-unit"
+                  @change="saveUnit(product, $event)"
+                >
+                  <option v-for="unit in PRODUCT_UNITS" :key="unit" :value="unit">
+                    {{ PRODUCT_UNIT_LABELS[unit] }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="flex w-28 flex-col gap-1 text-xs text-muted">
+                Вес единицы, г
+                <input
+                  :value="product.weightPerUnitGrams"
+                  type="number"
+                  min="0"
+                  step="1"
+                  :disabled="busyId === product.id"
+                  class="w-full rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text transition-colors focus:border-primary focus:outline-none disabled:opacity-60"
+                  data-test="product-weight"
+                  @change="saveWeight(product, $event)"
+                />
+              </label>
+
+              <label
+                class="flex items-center gap-1.5 pb-1 text-xs text-text"
+                title="Мясной продукт: флаг сохраняется и в архиве"
+              >
+                <input
+                  type="checkbox"
+                  :checked="product.isMeat"
+                  :disabled="busyId === product.id"
+                  class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)] disabled:cursor-not-allowed"
+                  data-test="product-meat"
+                  @change="saveMeat(product, $event)"
+                />
+                мясное
+              </label>
+
+              <div class="ml-auto flex flex-wrap items-center gap-2">
+                <span
+                  v-if="!product.isActive"
+                  class="rounded-lg border border-border px-2 py-0.5 text-xs text-muted"
+                  data-test="product-archived"
+                >
+                  в архиве
+                </span>
+                <span
+                  v-if="product.isUsed"
+                  class="rounded-lg border border-border px-2 py-0.5 text-xs text-muted"
+                  data-test="product-used"
+                  title="Единицу нельзя менять: продукт используется в рецептах"
+                >
+                  используется в рецептах
+                </span>
+
+                <button
+                  type="button"
+                  :disabled="busyId === product.id"
+                  class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-xs text-text transition-colors hover:border-primary disabled:opacity-50"
+                  :data-test="product.isActive ? 'product-archive' : 'product-restore'"
+                  @click="toggleArchive(product)"
+                >
+                  {{ product.isActive ? 'В архив' : 'Вернуть' }}
+                </button>
+              </div>
+            </div>
+
+            <p
+              v-if="product.isUsed"
+              class="mt-1 text-xs text-muted"
+              data-test="product-unit-hint"
+            >
+              Единицу менять нельзя: продукт используется в рецептах.
+            </p>
+          </article>
+        </div>
+      </details>
     </div>
   </main>
 </template>

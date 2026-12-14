@@ -31,6 +31,7 @@ function makeProduct(overrides: Partial<AdminProduct> = {}): AdminProduct {
     unit: 'g',
     weightPerUnitGrams: 1,
     isMeat: false,
+    category: 'grain',
     isActive: true,
     isUsed: false,
     ...overrides,
@@ -51,6 +52,8 @@ describe('AdminProducts', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // Свёрнутость секций — в localStorage, между тестами сбрасываем.
+    window.localStorage.clear()
     mocked.listAdminProducts.mockResolvedValue([makeProduct()])
     mocked.createAdminProduct.mockResolvedValue(makeProduct({ id: 2, name: 'Майонез' }))
     mocked.updateAdminProduct.mockImplementation(async (id, patch) =>
@@ -143,10 +146,11 @@ describe('AdminProducts', () => {
     expect(mocked.updateAdminProduct).toHaveBeenCalledWith(1, { isActive: true })
   })
 
-  it('создаёт продукт с названием, единицей, весом и мясностью', async () => {
+  it('создаёт продукт с названием, категорией, единицей, весом и мясностью', async () => {
     const wrapper = await mountAdmin([])
 
     await wrapper.get('[data-test="new-product-name"]').setValue('Майонез')
+    await wrapper.get('[data-test="new-product-category"]').setValue('dairy')
     await wrapper.get('[data-test="new-product-unit"]').setValue('pack')
     await wrapper.get('[data-test="new-product-weight"]').setValue('200')
     await wrapper.get('[data-test="new-product-meat"]').setValue(true)
@@ -158,8 +162,50 @@ describe('AdminProducts', () => {
       unit: 'pack',
       weightPerUnitGrams: 200,
       isMeat: true,
+      category: 'dairy',
     })
     expect(wrapper.findAll('[data-test="product-row"]')).toHaveLength(1)
+  })
+
+  it('группирует продукты в сворачиваемые секции и помнит свёрнутость', async () => {
+    const wrapper = await mountAdmin([
+      makeProduct({ id: 1, name: 'Гречка', category: 'grain' }),
+      makeProduct({ id: 2, name: 'Тушёнка', category: 'meat', isMeat: true }),
+      makeProduct({ id: 3, name: 'Рис', category: 'grain' }),
+    ])
+
+    const sections = wrapper.findAll('details[data-test^="product-section-"]')
+    expect(sections.map((section) => section.attributes('data-test'))).toEqual([
+      'product-section-grain',
+      'product-section-meat',
+    ])
+
+    const grain = wrapper.get('[data-test="product-section-grain"]')
+    expect(grain.findAll('[data-test="product-row"]')).toHaveLength(2)
+    expect((grain.get('[data-test="product-name"]').element as HTMLInputElement).value).toBe(
+      'Гречка',
+    )
+    expect(grain.get('[data-test="product-section-title"]').text()).toContain('Крупы')
+
+    ;(grain.element as HTMLDetailsElement).open = false
+    await grain.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.adminProducts.open') ?? '{}'),
+    ).toMatchObject({ 'category:grain': false })
+  })
+
+  it('категория продукта правится и переносит его в другую секцию', async () => {
+    const wrapper = await mountAdmin([
+      makeProduct({ id: 1, name: 'Гречка', category: 'grain' }),
+      makeProduct({ id: 2, name: 'Тушёнка', category: 'meat', isMeat: true }),
+    ])
+
+    const grain = wrapper.get('[data-test="product-section-grain"]')
+    await grain.get('[data-test="product-category"]').setValue('meat')
+    await flushPromises()
+
+    expect(mocked.updateAdminProduct).toHaveBeenCalledWith(1, { category: 'meat' })
   })
 
   it('мясность продукта правится на месте и работает у архивного', async () => {

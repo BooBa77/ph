@@ -23,6 +23,40 @@ export const PRODUCT_UNIT_LABELS: Record<ProductUnit, string> = {
   pack: 'уп.',
 }
 
+/**
+ * Категория продукта для секций админки (14.12.2026).
+ *
+ * Коды совпадают с `PRODUCT_CATEGORIES` на бэкенде. Порядок массива —
+ * порядок секций: от круп к «Прочему».
+ */
+export const PRODUCT_CATEGORIES = [
+  'grain',
+  'meat',
+  'fish',
+  'dairy',
+  'bakery',
+  'vegetable',
+  'sweet',
+  'drink',
+  'spice',
+  'other',
+] as const
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number]
+
+export const PRODUCT_CATEGORY_LABELS: Record<ProductCategory, string> = {
+  grain: 'Крупы и макароны',
+  meat: 'Мясное',
+  fish: 'Рыбное',
+  dairy: 'Молочное и сыр',
+  bakery: 'Хлеб и выпечка',
+  vegetable: 'Овощи',
+  sweet: 'Сладкое',
+  drink: 'Напитки',
+  spice: 'Приправы и масло',
+  other: 'Прочее',
+}
+
 /** Продукт справочника. */
 export interface Product {
   id: number
@@ -235,6 +269,8 @@ export interface AdminProduct extends Product {
    * иначе поедут граммы уже собранных рецептов.
    */
   isUsed: boolean
+  /** Секция админки: крупы, мясное, рыбное, овощи и т. д. */
+  category: ProductCategory
 }
 
 /** Создание продукта в админке. */
@@ -244,6 +280,8 @@ export interface AdminProductInput {
   weightPerUnitGrams: number
   /** Мясной продукт: в походе считается без вегетарианцев. */
   isMeat?: boolean
+  /** Категория для секции админки; по умолчанию «Прочее». */
+  category?: ProductCategory
 }
 
 /** Правка продукта в админке. */
@@ -253,6 +291,7 @@ export interface AdminProductPatch {
   weightPerUnitGrams?: number
   isActive?: boolean
   isMeat?: boolean
+  category?: ProductCategory
 }
 
 /** Количество с единицей: «200 г», «0,3 бан.». */
