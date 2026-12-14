@@ -9,7 +9,12 @@ import {
   Min,
 } from 'class-validator';
 
-import { PRODUCT_UNITS, type ProductUnit } from '../meal.types';
+import {
+  PRODUCT_CATEGORIES,
+  PRODUCT_UNITS,
+  type ProductCategory,
+  type ProductUnit,
+} from '../meal.types';
 import { ProductDto } from './meal.dto';
 
 /**
@@ -31,6 +36,13 @@ export class AdminProductDto extends ProductDto {
   })
   isUsed: boolean;
 
+  @ApiProperty({
+    description: 'Категория для сворачиваемых секций админки',
+    enum: PRODUCT_CATEGORIES,
+    example: 'grain',
+  })
+  category: ProductCategory;
+
   static fromAdmin(
     product: {
       id: number;
@@ -39,6 +51,7 @@ export class AdminProductDto extends ProductDto {
       weightPerUnitGrams: number;
       isActive: boolean;
       isMeat: boolean;
+      category: ProductCategory;
     },
     isUsed: boolean,
   ): AdminProductDto {
@@ -46,6 +59,7 @@ export class AdminProductDto extends ProductDto {
       isActive: product.isActive,
       isMeat: product.isMeat,
       isUsed,
+      category: product.category,
     });
   }
 }
@@ -84,6 +98,19 @@ export class CreateAdminProductDto {
   @IsOptional()
   @IsBoolean({ message: 'isMeat — true или false' })
   isMeat?: boolean;
+
+  @ApiProperty({
+    description: 'Категория: крупы, мясное, рыбное, овощи и т. д.',
+    enum: PRODUCT_CATEGORIES,
+    example: 'grain',
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(PRODUCT_CATEGORIES, {
+    message:
+      'Категория: grain, meat, fish, dairy, bakery, vegetable, sweet, drink, spice или other',
+  })
+  category?: ProductCategory;
 }
 
 /** Тело `PATCH /api/products/admin/:id`. */
@@ -125,4 +152,16 @@ export class UpdateAdminProductDto {
   @IsOptional()
   @IsBoolean({ message: 'isMeat — true или false' })
   isMeat?: boolean;
+
+  @ApiProperty({
+    description: 'Категория для секции админки; меняется и у архивного',
+    enum: PRODUCT_CATEGORIES,
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(PRODUCT_CATEGORIES, {
+    message:
+      'Категория: grain, meat, fish, dairy, bakery, vegetable, sweet, drink, spice или other',
+  })
+  category?: ProductCategory;
 }

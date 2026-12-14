@@ -8,7 +8,12 @@ import {
 } from 'typeorm';
 
 import { sqlValues } from '../../users/sport-experience.types';
-import { PRODUCT_UNITS, type ProductUnit } from '../meal.types';
+import {
+  PRODUCT_CATEGORIES,
+  PRODUCT_UNITS,
+  type ProductCategory,
+  type ProductUnit,
+} from '../meal.types';
 
 /**
  * Продукт — строка общесистемного справочника.
@@ -34,6 +39,10 @@ import { PRODUCT_UNITS, type ProductUnit } from '../meal.types';
 @Entity('products')
 @Unique('UQ_products_name', ['name'])
 @Check('chk_products_unit', `"unit" IN (${sqlValues(PRODUCT_UNITS)})`)
+@Check(
+  'chk_products_category',
+  `"category" IN (${sqlValues(PRODUCT_CATEGORIES)})`,
+)
 @Check('chk_products_weight', `"weight_per_unit_grams" >= 0`)
 @Check('chk_products_name', `char_length(btrim("name")) > 0`)
 export class Product {
@@ -72,6 +81,16 @@ export class Product {
    */
   @Column({ name: 'is_meat', type: 'boolean', default: false })
   isMeat: boolean;
+
+  /**
+   * Категория для админки (14.12.2026, миграция 134).
+   *
+   * Группирует продукты в сворачиваемые секции «Крупы», «Мясное», «Рыбное»,
+   * «Овощи» и т. д. На расчёт раскладки не влияет: это навигация
+   * по справочнику, а не признак продукта для похода.
+   */
+  @Column({ type: 'varchar', length: 20, default: 'other' })
+  category: ProductCategory;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

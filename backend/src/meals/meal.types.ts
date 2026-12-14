@@ -23,6 +23,46 @@ export const PRODUCT_UNITS = ['g', 'piece', 'can', 'pack'] as const;
 export type ProductUnit = (typeof PRODUCT_UNITS)[number];
 
 /**
+ * Категория продукта для админки (14.12.2026, миграция 134).
+ *
+ * Заказчик: «сгруппируй в сворачиваемые секции продукты в админке —
+ * крупы, мясное, сыр, рыбное, овощи и т.д.». Категория — свойство продукта,
+ * а не догадка по названию: иначе новый продукт «Киноа» не попал бы
+ * в «Крупы», а переименование ломало бы раскладку.
+ *
+ * Порядок массива — порядок секций в админке. `other` — категория
+ * по умолчанию и последняя секция, как «Прочее» в книге.
+ */
+export const PRODUCT_CATEGORIES = [
+  'grain',
+  'meat',
+  'fish',
+  'dairy',
+  'bakery',
+  'vegetable',
+  'sweet',
+  'drink',
+  'spice',
+  'other',
+] as const;
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
+
+/** Названия категорий: используются в Swagger и в ответах админки. */
+export const PRODUCT_CATEGORY_NAMES: Record<ProductCategory, string> = {
+  grain: 'Крупы и макароны',
+  meat: 'Мясное',
+  fish: 'Рыбное',
+  dairy: 'Молочное и сыр',
+  bakery: 'Хлеб и выпечка',
+  vegetable: 'Овощи',
+  sweet: 'Сладкое',
+  drink: 'Напитки',
+  spice: 'Приправы и масло',
+  other: 'Прочее',
+};
+
+/**
  * Системные группы кулинарной книги (решение заказчика 14.12.2026).
  *
  * Один уровень: у каждого человека эти пять разделов есть всегда, их нельзя

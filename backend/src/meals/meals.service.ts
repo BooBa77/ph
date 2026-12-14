@@ -44,6 +44,7 @@ import {
   PUBLISHABLE_GROUP_CODES,
   isPublishableGroupCode,
   type DishTemplateCode,
+  type ProductCategory,
   type ProductUnit,
 } from './meal.types';
 
@@ -138,6 +139,7 @@ export class MealsService {
       weightPerUnitGrams: number;
       isActive: boolean;
       isMeat: boolean;
+      category: ProductCategory;
       isUsed: boolean;
     }> = await this.dataSource.query(
       `SELECT p.id,
@@ -146,6 +148,7 @@ export class MealsService {
               p.weight_per_unit_grams AS "weightPerUnitGrams",
               p.is_active AS "isActive",
               p.is_meat AS "isMeat",
+              p.category,
               EXISTS (
                 SELECT 1 FROM dish_ingredients di WHERE di.product_id = p.id
               ) AS "isUsed"
@@ -167,8 +170,7 @@ export class MealsService {
   async createProductAdmin(
     adminUserId: string,
     dto: CreateAdminProductDto,
-  ): Promise<AdminProductDto> {
-    this.assertAdmin(adminUserId);
+  ): Promise<AdminProductDto> {    this.assertAdmin(adminUserId);
 
     const name = dto.name.trim();
     if (name.length === 0) {
@@ -190,14 +192,22 @@ export class MealsService {
       weightPerUnitGrams: number;
       isActive: boolean;
       isMeat: boolean;
+      category: ProductCategory;
     }> = await this.dataSource.query(
-      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat, category)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING id, name, unit,
                  weight_per_unit_grams AS "weightPerUnitGrams",
                  is_active AS "isActive",
-                 is_meat AS "isMeat"`,
-      [name, dto.unit, dto.weightPerUnitGrams, dto.isMeat ?? false],
+                 is_meat AS "isMeat",
+                 category`,
+      [
+        name,
+        dto.unit,
+        dto.weightPerUnitGrams,
+        dto.isMeat ?? false,
+        dto.category ?? 'other',
+      ],
     );
 
     return AdminProductDto.fromAdmin(inserted[0], false);
@@ -259,6 +269,7 @@ export class MealsService {
     }
     if (dto.isActive !== undefined) product.isActive = dto.isActive;
     if (dto.isMeat !== undefined) product.isMeat = dto.isMeat;
+    if (dto.category !== undefined) product.category = dto.category;
 
     const saved = await manager.save(product);
 

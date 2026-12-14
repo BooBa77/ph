@@ -1273,12 +1273,14 @@ describe('Питание (e2e)', () => {
         unit: 'g',
         weightPerUnitGrams: 1,
         isMeat: true,
+        category: 'grain',
       }).expect(201);
       adminProductIds.push(Number(created.body.id));
 
       expect(created.body.isActive).toBe(true);
       expect(created.body.isUsed).toBe(false);
       expect(created.body.isMeat).toBe(true);
+      expect(created.body.category).toBe('grain');
 
       await call('post', '/api/products/admin', adminToken, {
         name: name.toUpperCase(),
@@ -1298,7 +1300,7 @@ describe('Питание (e2e)', () => {
       }).expect(400);
     });
 
-    it('мясность продукта правится и сохраняется в архиве', async () => {
+    it('мясность и категория продукта правятся и сохраняются в архиве', async () => {
       const created = await call('post', '/api/products/admin', adminToken, {
         name: `e2e-мясной-${stamp}`,
         unit: 'piece',
@@ -1307,6 +1309,15 @@ describe('Питание (e2e)', () => {
       const productId = Number(created.body.id);
       adminProductIds.push(productId);
       expect(created.body.isMeat).toBe(false);
+      expect(created.body.category).toBe('other');
+
+      const moved = await call(
+        'patch',
+        `/api/products/admin/${productId}`,
+        adminToken,
+        { category: 'dairy' },
+      ).expect(200);
+      expect(moved.body.category).toBe('dairy');
 
       const meat = await call(
         'patch',
@@ -1323,8 +1334,17 @@ describe('Питание (e2e)', () => {
         { isActive: false },
       ).expect(200);
       expect(archived.body.isActive).toBe(false);
-      // Флаг не сбрасывается архивом: старые рецепты считают продукт мясным.
+      // Флаг и категория не сбрасываются архивом: старые рецепты считают
+      // продукт мясным, а админка продолжает показывать его в своей секции.
       expect(archived.body.isMeat).toBe(true);
+      expect(archived.body.category).toBe('dairy');
+
+      await call(
+        'patch',
+        `/api/products/admin/${productId}`,
+        adminToken,
+        { category: 'kg' },
+      ).expect(400);
     });
 
     it('единицу используемого продукта менять нельзя, вес можно', async () => {

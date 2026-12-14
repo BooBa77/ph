@@ -36,52 +36,52 @@ if (!url) {
  */
 const PRODUCTS = [
   // Крупы и макароны
-  { name: 'Гречка', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Рис', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Макароны', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Овсянка', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Пшено', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Кускус', unit: 'g', weightPerUnitGrams: 1 },
+  { name: 'Гречка', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
+  { name: 'Рис', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
+  { name: 'Макароны', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
+  { name: 'Овсянка', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
+  { name: 'Пшено', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
+  { name: 'Кускус', unit: 'g', weightPerUnitGrams: 1, category: 'grain' },
 
   // Консервы и мясо
-  { name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340, isMeat: true },
-  { name: 'Рыба консервированная', unit: 'can', weightPerUnitGrams: 240, isMeat: true },
-  { name: 'Сгущёнка', unit: 'can', weightPerUnitGrams: 380 },
-  { name: 'Колбаса сырокопчёная', unit: 'g', weightPerUnitGrams: 1, isMeat: true },
+  { name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340, isMeat: true, category: 'meat' },
+  { name: 'Рыба консервированная', unit: 'can', weightPerUnitGrams: 240, isMeat: true, category: 'fish' },
+  { name: 'Сгущёнка', unit: 'can', weightPerUnitGrams: 380, category: 'dairy' },
+  { name: 'Колбаса сырокопчёная', unit: 'g', weightPerUnitGrams: 1, isMeat: true, category: 'meat' },
 
   // Сладкое и перекус
-  { name: 'Сахар', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Сухофрукты', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Орехи', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Шоколад', unit: 'piece', weightPerUnitGrams: 90 },
-  { name: 'Печенье', unit: 'pack', weightPerUnitGrams: 300 },
-  { name: 'Халва', unit: 'pack', weightPerUnitGrams: 250 },
+  { name: 'Сахар', unit: 'g', weightPerUnitGrams: 1, category: 'sweet' },
+  { name: 'Сухофрукты', unit: 'g', weightPerUnitGrams: 1, category: 'sweet' },
+  { name: 'Орехи', unit: 'g', weightPerUnitGrams: 1, category: 'sweet' },
+  { name: 'Шоколад', unit: 'piece', weightPerUnitGrams: 90, category: 'sweet' },
+  { name: 'Печенье', unit: 'pack', weightPerUnitGrams: 300, category: 'sweet' },
+  { name: 'Халва', unit: 'pack', weightPerUnitGrams: 250, category: 'sweet' },
 
   // Хлеб и молочное
-  { name: 'Хлеб', unit: 'piece', weightPerUnitGrams: 400 },
-  { name: 'Сыр', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Сухое молоко', unit: 'pack', weightPerUnitGrams: 250 },
+  { name: 'Хлеб', unit: 'piece', weightPerUnitGrams: 400, category: 'bakery' },
+  { name: 'Сыр', unit: 'g', weightPerUnitGrams: 1, category: 'dairy' },
+  { name: 'Сухое молоко', unit: 'pack', weightPerUnitGrams: 250, category: 'dairy' },
 
   // Напитки и приправы
-  { name: 'Чай', unit: 'pack', weightPerUnitGrams: 100 },
-  { name: 'Кофе', unit: 'pack', weightPerUnitGrams: 100 },
-  { name: 'Соль', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Специи', unit: 'pack', weightPerUnitGrams: 20 },
-  { name: 'Масло растительное', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Кисель', unit: 'pack', weightPerUnitGrams: 30 },
+  { name: 'Чай', unit: 'pack', weightPerUnitGrams: 100, category: 'drink' },
+  { name: 'Кофе', unit: 'pack', weightPerUnitGrams: 100, category: 'drink' },
+  { name: 'Соль', unit: 'g', weightPerUnitGrams: 1, category: 'spice' },
+  { name: 'Специи', unit: 'pack', weightPerUnitGrams: 20, category: 'spice' },
+  { name: 'Масло растительное', unit: 'g', weightPerUnitGrams: 1, category: 'spice' },
+  { name: 'Кисель', unit: 'pack', weightPerUnitGrams: 30, category: 'drink' },
 
   // Овощи
-  { name: 'Картофель', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Лук', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Морковь', unit: 'g', weightPerUnitGrams: 1 },
+  { name: 'Картофель', unit: 'g', weightPerUnitGrams: 1, category: 'vegetable' },
+  { name: 'Лук', unit: 'g', weightPerUnitGrams: 1, category: 'vegetable' },
+  { name: 'Морковь', unit: 'g', weightPerUnitGrams: 1, category: 'vegetable' },
 
   // Стартовые рецепты книги (14.12.2026). Те же строки идемпотентно
   // вставляет миграция 132: стартовые не должны зависеть от того,
   // запускали ли сид.
-  { name: 'Сушёный лук', unit: 'g', weightPerUnitGrams: 1 },
-  { name: 'Кириешки', unit: 'pack', weightPerUnitGrams: 40 },
-  { name: 'Фасоль консервированная', unit: 'can', weightPerUnitGrams: 400 },
-  { name: 'Майонез', unit: 'g', weightPerUnitGrams: 1 },
+  { name: 'Сушёный лук', unit: 'g', weightPerUnitGrams: 1, category: 'vegetable' },
+  { name: 'Кириешки', unit: 'pack', weightPerUnitGrams: 40, category: 'other' },
+  { name: 'Фасоль консервированная', unit: 'can', weightPerUnitGrams: 400, category: 'vegetable' },
+  { name: 'Майонез', unit: 'g', weightPerUnitGrams: 1, category: 'other' },
 ];
 
 const client = new pg.Client({ connectionString: url });
@@ -92,8 +92,8 @@ try {
 
   for (const product of PRODUCTS) {
     await client.query(
-      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat, category)
+       VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (name) DO UPDATE
          SET unit = EXCLUDED.unit,
              weight_per_unit_grams = EXCLUDED.weight_per_unit_grams`,
@@ -102,6 +102,7 @@ try {
         product.unit,
         product.weightPerUnitGrams,
         product.isMeat ?? false,
+        product.category ?? 'other',
       ],
     );
   }
