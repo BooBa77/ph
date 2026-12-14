@@ -197,8 +197,12 @@ describe('Раскладка груза по рюкзакам (e2e)', () => {
       await dataSource.query(
         `INSERT INTO trips (organizer_user_id, goal_object_id, route_text,
                             status, starts_at, ends_at)
-         VALUES ($1, $2, '', 'decided', now() + interval '10 days',
-                 now() + interval '12 days') RETURNING id`,
+         VALUES ($1, $2, '', 'decided',
+                 (date_trunc('day', now() AT TIME ZONE 'Asia/Irkutsk')
+                   + interval '10 days 7 hours') AT TIME ZONE 'Asia/Irkutsk',
+                 (date_trunc('day', now() AT TIME ZONE 'Asia/Irkutsk')
+                   + interval '12 days 19 hours') AT TIME ZONE 'Asia/Irkutsk')
+         RETURNING id`,
         [organizerId, objectId],
       )
     )[0].id;
@@ -230,6 +234,19 @@ describe('Раскладка груза по рюкзакам (e2e)', () => {
       `INSERT INTO trip_participant_roles (trip_id, user_id, role_id)
        VALUES ($1, $2, $3)`,
       [tripId, organizerId, gearRoleId],
+    );
+
+    // Публичная раскладка с 14.12.2026 есть только при назначенном завхозе;
+    // без роли пакеты еды не попадают в рюкзаки. Роль вставляем напрямую:
+    // поход в тесте создан запросом в базу, чатов для ручки ролей нет.
+    await dataSource.query(
+      `INSERT INTO roles (code, name) VALUES ('quartermaster', 'Завхоз')
+       ON CONFLICT (code) DO NOTHING`,
+    );
+    await dataSource.query(
+      `INSERT INTO trip_participant_roles (trip_id, user_id, role_id)
+       SELECT $1, $2, id FROM roles WHERE code = 'quartermaster'`,
+      [tripId, organizerId],
     );
 
     await dataSource.query(`

@@ -71,12 +71,21 @@ import {
   COMPLETED_EDITABLE_TABS,
   COORGANIZER_ROLE_CODE,
   INVITED_HIDDEN_TABS,
+  MEALS_TAB,
   MEMBERS_TAB,
   NIGHTS_TAB,
   OFFICIAL_ONLY_TAB,
   TRIP_TABS,
   type TripTab,
 } from './trip-tabs';
+import {
+  clearPublicMealPlan,
+  ensureOrganizerQuartermaster,
+  hadQuartermasterRole,
+  hasPublicMealData,
+  hasQuartermaster,
+  QUARTERMASTER_ROLE_CODE,
+} from './trip-meals-public';
 import { PARTICIPANT_ONLY_CHAT_KINDS } from './trip-transfer.types';
 import {
   detachTripParticipant,
@@ -718,7 +727,8 @@ export class TripsService {
           (code) =>
             !INVITED_HIDDEN_TABS.includes(code) &&
             (code !== OFFICIAL_ONLY_TAB || trip.isOfficial) &&
-            (code !== NIGHTS_TAB || invitedNights),
+            (code !== NIGHTS_TAB || invitedNights) &&
+            (code !== MEALS_TAB || trip.status === 'decided'),
         ).map((code) => ({ code, canEdit: false })),
       };
     }
@@ -757,7 +767,8 @@ export class TripsService {
       tabs: TRIP_TABS.filter(
         (code) =>
           (code !== OFFICIAL_ONLY_TAB || trip.isOfficial) &&
-          (code !== NIGHTS_TAB || hasNights),
+          (code !== NIGHTS_TAB || hasNights) &&
+          (code !== MEALS_TAB || trip.status === 'decided'),
       ).map((code) => ({ code, canEdit: editable.has(code) })),
     };
   }
@@ -1082,6 +1093,32 @@ export class TripsService {
       }
 
       const savedRoles = await this.loadRoles(manager, trip.id, targetUserId);
+
+      /**
+       * Снятие роли с последнего завхоза (14.12.2026).
+       *
+       * Заказчик: если общественная раскладка не пуста, её надо
+       * **действительно удалить**, но только после подтверждения. Без
+       * него — 409, чтобы случайное снятие галочки не стёрло раскладку
+       * похода. Личное и чат не трогаются.
+       */
+      const lostQuartermaster =
+        previousRoles.some((role) => role.code === QUARTERMASTER_ROLE_CODE) &&
+        !savedRoles.some((role) => role.code === QUARTERMASTER_ROLE_CODE);
+
+      if (
+        lostQuartermaster &&
+        !(await hasQuartermaster(manager, trip.id)) &&
+        (await hasPublicMealData(manager, trip.id))
+      ) {
+        if (dto.confirmPublicMealCleanup !== true) {
+          throw new ConflictException(
+            'Снятие последнего завхоза удалит общественную раскладку. Подтвердите действие',
+          );
+        }
+
+        await clearPublicMealPlan(manager, trip.id);
+      }
 
       /**
        * Разница ролей — карточки «назначена» и «снята» (§3.15–§3.16).
@@ -3080,6 +3117,9 @@ export class TripsService {
        */
       const statusChanged = participant.status !== status;
       const previousStatus = participant.status;
+      const wasQuartermaster =
+        status === 'declined' &&
+        (await hadQuartermasterRole(manager, trip.id, userId));
       const dietChanged =
         eatsSeparately !== undefined &&
         participant.eatsSeparately !== eatsSeparately;
@@ -3207,6 +3247,13 @@ export class TripsService {
             userId,
           );
         }
+      }
+
+      // Ушёл единственный завхоз — завхозом становится организатор,
+      // данные раскладки сохраняются (14.12.2026). Если завхозов
+      // осталось двое, роль никуда не переезжает.
+      if (wasQuartermaster) {
+        await ensureOrganizerQuartermaster(manager, trip);
       }
 
       return {
@@ -3676,6 +3723,12 @@ export class TripsService {
         throw new NotFoundException('Такого участника в походе нет');
       }
 
+      const wasQuartermaster = await hadQuartermasterRole(
+        manager,
+        trip.id,
+        targetUserId,
+      );
+
       // Уборка — в общем помощнике (`trip-participant-detach.ts`): тем же
       // путём удаляют человека без аккаунта из «Контактов», и второй
       // экземпляр этой логики однажды разошёлся бы с первым.
@@ -3713,6 +3766,12 @@ export class TripsService {
         systemMessage,
       );
       if (notice) systemNotices.push(notice);
+
+      // Исключили единственного завхоза — роль переходит организатору,
+      // раскладка остаётся (14.12.2026).
+      if (wasQuartermaster) {
+        await ensureOrganizerQuartermaster(manager, trip);
+      }
     });
 
     if (droppedNotifications > 0) {

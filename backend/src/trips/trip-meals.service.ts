@@ -62,9 +62,19 @@ import { TripsService } from './trips.service';
 import { NotificationsService } from './notifications.service';
 import { mealsPurchaseMessage } from './notification-text';
 import { postTripSystemMessage } from './trip-participant-detach';
+import {
+  hasQuartermaster,
+  hiddenMealKinds,
+  type HiddenMeal,
+} from './trip-meals-public';
 import { User } from '../users/entities/user.entity';
 
 const DAY_MS = 86_400_000;
+
+/** Пустые едоки: публичного слоя нет, пока не назначен завхоз. */
+function emptyEaters(): TripEatersDto {
+  return { total: 0, men: 0, women: 0, vegetarians: 0, people: [] };
+}
 
 /**
  * Чей слой еды: `null` — общая раскладка похода, uuid — личная еда
@@ -140,29 +150,71 @@ export class TripMealsService {
       await this.assertGoing(manager, trip.id, userId);
     }
 
-    if (trip.status === 'idea') {
-      throw new BadRequestException(
-        'У мечты раскладки нет — переведи поход в «Планирую»',
-      );
-    }
+    // «Питание» есть только у решённого (и завершённого, у него тот же
+    // статус) похода. У «Планирую», «Мечты» и отменённого вкладки нет,
+    // и прямой запрос — 409, а не пустая раскладка (14.12.2026).
+    this.assertMealsAvailable(trip);
 
     const dayCount = await this.dayCount(manager, trip);
     if (dayCount === 0) {
-      throw new BadRequestException(
-        trip.status === 'planning'
-          ? 'Раскладка начнётся с конкретного числа: укажи день в прогнозе'
-          : 'У похода нет продолжительности — раскладку не из чего считать',
+      throw new ConflictException(
+        'У похода нет продолжительности — раскладку не из чего считать',
       );
+    }
+
+    const quartermasterAssigned = await hasQuartermaster(manager, trip.id);
+
+    // Пока в походе нет завхоза, публичный слой не отдаётся никому,
+    // включая организатора (решение 14.12.2026). Организатору и
+    // соорганизатору доступен только баннер «Назначить завхоза».
+    if (owner === null && !quartermasterAssigned) {
+      const canAssignQuartermaster =
+        await this.trips.isOrganizerOrCoOrganizer(manager, trip, userId);
+
+      return {
+        dayCount,
+        eaters: emptyEaters(),
+        meals: [],
+        packages: [],
+        quartermasterAssigned: false,
+        canAssignQuartermaster,
+        hiddenMeals: [],
+      };
     }
 
     const eaters =
       owner === null
         ? await this.loadEaters(manager, trip)
         : await this.loadOwnerEater(manager, trip, owner);
-    const meals = await this.loadMeals(manager, trip, eaters, owner);
+    const allMeals = await this.loadMeals(manager, trip, eaters, owner);
+
+    // Приёмы на краях похода: скрыты из плана и итогов, но данные в базе
+    // остаются. Правило — только публичного слоя (14.12.2026).
+    const hidden =
+      owner === null ? hiddenMealKinds(trip, dayCount) : [];
+    const hiddenKeys = new Set(
+      hidden.map((row) => `${row.dayIndex}:${row.kind}`),
+    );
+    const hiddenMeals: HiddenMeal[] = hidden.map((row) => ({
+      ...row,
+      hasData: allMeals.some(
+        (meal) => meal.dayIndex === row.dayIndex && meal.kind === row.kind,
+      ),
+    }));
+    const meals = allMeals.filter(
+      (meal) => !hiddenKeys.has(`${meal.dayIndex}:${meal.kind}`),
+    );
     const packages = await this.loadPackages(manager, trip, meals, owner);
 
-    return { dayCount, eaters, meals, packages };
+    return {
+      dayCount,
+      eaters,
+      meals,
+      packages,
+      quartermasterAssigned,
+      canAssignQuartermaster: false,
+      hiddenMeals,
+    };
   }
 
   /**
@@ -189,11 +241,24 @@ export class TripMealsService {
     const trip = await manager.findOne(Trip, { where: { id: tripId } });
     if (!trip || trip.status === 'idea') return [];
 
+    // Питание есть только у решённого похода; пока завхоз не назначен,
+    // публичной раскладки нет — и груза из неё тоже (14.12.2026).
+    if (trip.status !== 'decided' || trip.cancelledAt !== null) return [];
+    if (!(await hasQuartermaster(manager, trip.id))) return [];
+
     const dayCount = await this.dayCount(manager, trip);
     if (dayCount === 0) return [];
 
     const eaters = await this.loadEaters(manager, trip);
-    const meals = await this.loadMeals(manager, trip, eaters, null);
+    const allMeals = await this.loadMeals(manager, trip, eaters, null);
+    const hiddenKeys = new Set(
+      hiddenMealKinds(trip, dayCount).map(
+        (row) => `${row.dayIndex}:${row.kind}`,
+      ),
+    );
+    const meals = allMeals.filter(
+      (meal) => !hiddenKeys.has(`${meal.dayIndex}:${meal.kind}`),
+    );
     const packages = await this.loadPackages(manager, trip, meals, null);
 
     return packages.map((pack) => ({
@@ -235,7 +300,9 @@ export class TripMealsService {
   ): Promise<{ foodWeightGrams: number; packages: TripLoadPersonalPackage[] }> {
     const manager = this.dataSource.manager;
     const trip = await manager.findOne(Trip, { where: { id: tripId } });
-    if (!trip || trip.status === 'idea') {
+    // Личная еда живёт в той же вкладке, а вкладки у «Планирую»,
+    // «Мечты» и отменённого похода больше нет (14.12.2026).
+    if (!trip || trip.status !== 'decided' || trip.cancelledAt !== null) {
       return { foodWeightGrams: 0, packages: [] };
     }
 
@@ -1732,10 +1799,19 @@ export class TripMealsService {
   ): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, id);
 
+    this.assertMealsAvailable(trip);
+
     if (owner === null) {
       const canEdit = await this.trips.canEditTab(userId, trip, 'meals');
       if (!canEdit) {
         throw new ForbiddenException('Раскладку правит завхоз или организатор');
+      }
+      // Пока роль завхоза никому не назначена, публичного слоя нет даже
+      // у организатора: сначала назначают завхоза (14.12.2026).
+      if (!(await hasQuartermaster(this.dataSource.manager, trip.id))) {
+        throw new ConflictException(
+          'Завхоз не назначен — общая раскладка недоступна',
+        );
       }
     } else if (owner !== userId) {
       throw new ForbiddenException(
@@ -1873,11 +1949,22 @@ export class TripMealsService {
    * срок прогноза, но только когда есть конкретное число: без числа
    * подготовка ещё не началась. «Мечта» — 0, раскладки нет.
    */
+  /**
+   * «Питание» есть только у решённого и завершённого похода (14.12.2026).
+   * У «Мечты», «Планирую» и отменённого вкладки нет, прямой запрос — 409.
+   */
+  private assertMealsAvailable(trip: Trip): void {
+    if (trip.status !== 'decided' || trip.cancelledAt !== null) {
+      throw new ConflictException(
+        'Вкладка «Питание» доступна только решённому и завершённому походу',
+      );
+    }
+  }
+
   private async dayCount(
     manager: EntityManager,
     trip: Trip,
-  ): Promise<number> {
-    if (trip.status === 'idea') return 0;
+  ): Promise<number> {    if (trip.status === 'idea') return 0;
 
     if (trip.status === 'decided') {
       if (!trip.startsAt || !trip.endsAt) return 0;

@@ -118,6 +118,38 @@ describe('Питание похода (e2e)', () => {
       .set('Authorization', `Bearer ${token}`);
   }
 
+  /**
+   * Назначить завхоза: с 14.12.2026 публичного слоя нет, пока роль
+   * `quartermaster` никому не дана. Организатору роль ставим обычной
+   * ручкой ролей — отдельного поля нет.
+   */
+  async function assignQuartermaster(
+    targetTripId: string,
+    userId: string,
+    token: string,
+  ): Promise<void> {
+    await call(
+      'put',
+      `/api/trips/${targetTripId}/participants/${userId}/roles`,
+      token,
+    )
+      .send({ roleCodes: ['quartermaster'] })
+      .expect(200);
+  }
+
+  /**
+   * Дата похода с заданным местным часом (Иркутск, UTC+8). Тесты работают
+   * с первым днём и приёмом «завтрак»; если старт поставить «сейчас»,
+   * правило скрытия приёмов первого дня уберёт завтрак и обед — и тест
+   * проверял бы не то.
+   */
+  function tripDate(daysFromNow: number, hour: number): string {
+    const value = new Date(Date.now() + daysFromNow * 86_400_000);
+    value.setHours(hour, 0, 0, 0);
+
+    return value.toISOString();
+  }
+
   async function readPlan(token: string): Promise<Record<string, unknown>> {
     const response = await call('get', `/api/trips/${tripId}/meal-plan`, token).expect(200);
 
@@ -392,11 +424,13 @@ describe('Питание похода (e2e)', () => {
       .send({
         goalObjectId: Number(objectId),
         status: 'decided',
-        startsAt: new Date(Date.now() + 10 * 86_400_000).toISOString(),
-        endsAt: new Date(Date.now() + 14 * 86_400_000).toISOString(),
+        startsAt: tripDate(10, 7),
+        endsAt: tripDate(14, 19),
       })
       .expect(201);
     tripId = trip.body.id as string;
+
+    await assignQuartermaster(tripId, organizerId, organizerToken);
 
     await call('post', `/api/trips/${tripId}/requests`, organizerToken)
       .send({ direction: 'invite', userId: memberId })
@@ -1143,8 +1177,8 @@ describe('Питание похода (e2e)', () => {
       .expect(201);
     ideaTripId = idea.body.id as string;
 
-    await call('get', `/api/trips/${ideaTripId}/meal-plan`, organizerToken).expect(400);
-    await call('get', `/api/trips/${ideaTripId}/meal-checks`, organizerToken).expect(400);
+    await call('get', `/api/trips/${ideaTripId}/meal-plan`, organizerToken).expect(409);
+    await call('get', `/api/trips/${ideaTripId}/meal-checks`, organizerToken).expect(409);
   });
 
   it('создание продукта в справочнике убрано: походные — в trip_products', async () => {
@@ -1559,8 +1593,8 @@ describe('Питание похода (e2e)', () => {
         .send({
           goalObjectId: Number(objectId),
           status: 'decided',
-          startsAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-          endsAt: new Date(Date.now() + 34 * 86_400_000).toISOString(),
+          startsAt: tripDate(30, 7),
+          endsAt: tripDate(34, 19),
         })
         .expect(201);
       caretakerTripId = trip.body.id as string;
@@ -1619,20 +1653,22 @@ describe('Питание похода (e2e)', () => {
       // Едоков трое: рецепт 50 × 3 = 150, ручная строка 120 — итого 270.
       expect(mealProduct(before, 1, 'breakfast', gramName).amount).toBe(270);
 
-      // Смена завхоза: роль уходит, у похода появляется новый завхоз.
-      await call(
-        'put',
-        `/api/trips/${caretakerTripId}/participants/${memberId}/roles`,
-        organizerToken,
-      )
-        .send({ roleCodes: [] })
-        .expect(200);
+      // Смена завхоза: сначала у похода появляется новый завхоз, потом
+      // роль уходит у прежнего. Иначе снятие последнего завхоза потребовало
+      // бы подтверждения и очистило раскладку (14.12.2026).
       await call(
         'put',
         `/api/trips/${caretakerTripId}/participants/${strangerId}/roles`,
         organizerToken,
       )
         .send({ roleCodes: ['quartermaster'] })
+        .expect(200);
+      await call(
+        'put',
+        `/api/trips/${caretakerTripId}/participants/${memberId}/roles`,
+        organizerToken,
+      )
+        .send({ roleCodes: [] })
         .expect(200);
 
       const afterSwap = await planOf();
@@ -1717,11 +1753,13 @@ describe('Питание похода (e2e)', () => {
         .send({
           goalObjectId: Number(objectId),
           status: 'decided',
-          startsAt: new Date(Date.now() + 40 * 86_400_000).toISOString(),
-          endsAt: new Date(Date.now() + 42 * 86_400_000).toISOString(),
+          startsAt: tripDate(40, 7),
+          endsAt: tripDate(42, 19),
         })
         .expect(201);
       snapshotTripId = trip.body.id as string;
+
+      await assignQuartermaster(snapshotTripId, organizerId, organizerToken);
     });
 
     afterAll(async () => {
@@ -1906,11 +1944,24 @@ describe('Питание похода (e2e)', () => {
         .send({
           goalObjectId: Number(objectId),
           status: 'decided',
-          startsAt: new Date(Date.now() + 20 * 86_400_000).toISOString(),
-          endsAt: new Date(Date.now() + 24 * 86_400_000).toISOString(),
+          startsAt: tripDate(20, 7),
+          endsAt: tripDate(24, 19),
         })
         .expect(201);
       notifyTripId = trip.body.id as string;
+
+      await assignQuartermaster(notifyTripId, organizerId, organizerToken);
+
+      // Назначение завхоза пишет системную строку в чат «Питание» —
+      // для проверки закупки он должен быть пустым.
+      await dataSource.query(
+        `DELETE FROM messages
+          WHERE conversation_id IN (
+            SELECT id FROM conversations
+             WHERE trip_id = $1 AND kind = 'trip_meals'
+          )`,
+        [notifyTripId],
+      );
 
       // Состав — напрямую: приглашения проверены в `trips.e2e-spec.ts`.
       // Организатора сервер посадил сам при создании похода.

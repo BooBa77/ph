@@ -323,6 +323,25 @@ export class TripMealPackageDto {
   items: TripMealPackageItemDto[];
 }
 
+/**
+ * Скрытый на краю похода приём публичного слоя (14.12.2026).
+ *
+ * Завтрак и обед стартового дня скрываются, если их время раньше старта;
+ * на выездном дне приём скрыт, если его время позже конца. Данные в базе
+ * остаются, но в план, итоги и покупки приём не входит. `hasData` — в нём
+ * что-то было; тогда у дня показывается компактная пометка.
+ */
+export class TripHiddenMealDto {
+  @ApiProperty({ description: 'День', example: 1 })
+  dayIndex: number;
+
+  @ApiProperty({ description: 'Приём', enum: TRIP_MEAL_KINDS })
+  kind: TripMealKind;
+
+  @ApiProperty({ description: 'В скрытом приёме есть данные', example: true })
+  hasData: boolean;
+}
+
 /** Раскладка и фасовка похода целиком. */
 export class TripMealPlanDto {
   @ApiProperty({ description: 'Сколько дней в походе', example: 5 })
@@ -336,6 +355,23 @@ export class TripMealPlanDto {
 
   @ApiProperty({ description: 'Пакеты', type: [TripMealPackageDto] })
   packages: TripMealPackageDto[];
+
+  /**
+   * Назначен ли в походе завхоз (роль `quartermaster`). Пока никого нет,
+   * публичный слой не отдаётся: едоки пусты, приёмов и пакетов нет.
+   */
+  @ApiProperty({ description: 'В походе есть завхоз' })
+  quartermasterAssigned: boolean;
+
+  /** Смотрящий может назначить завхоза: организатор или соорганизатор. */
+  @ApiProperty({ description: 'Смотрящий может назначить завхоза' })
+  canAssignQuartermaster: boolean;
+
+  @ApiProperty({
+    description: 'Скрытые на краях похода приёмы публичного слоя',
+    type: [TripHiddenMealDto],
+  })
+  hiddenMeals: TripHiddenMealDto[];
 }
 
 /** Тело `PUT /api/trips/:id/meals/:day/:kind/form`. */

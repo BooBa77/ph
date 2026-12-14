@@ -222,12 +222,13 @@ describe('Готовность похода (e2e)', () => {
 
     // «Выпуск» (код `sport`) — только у официального похода: у обычного
     // выпуска нет, и пустой вкладки в меню ему не нужно.
+    // «Питание» есть только у решённого похода (14.12.2026): у «Планирую»
+    // вкладки нет, поэтому в списке её не ждём.
     await expect(tabsOf(ownerToken)).resolves.toEqual([
       'guest',
       'members',
       'transfer',
       'route',
-      'meals',
       'gear',
       'firstAid',
       'finance',
@@ -272,7 +273,7 @@ describe('Готовность похода (e2e)', () => {
       status: 'planning',
     }).expect(200);
 
-    await expect(tabsOf(ownerToken)).resolves.toHaveLength(9);
+    await expect(tabsOf(ownerToken)).resolves.toHaveLength(8);
   });
 
   it('однодневный поход ночей не даёт — вкладки «Ночёвки» нет', async () => {
@@ -290,6 +291,8 @@ describe('Готовность похода (e2e)', () => {
     const tabs = await tabsOf(ownerToken);
 
     expect(tabs).not.toContain('route');
+    // Поход здесь решённый: «Питание» у него есть. (Переход в «Планирую»
+    // выше падает из-за прежнего дефекта — это отдельная known-проблема.)
     expect(tabs).toContain('meals');
   });
 

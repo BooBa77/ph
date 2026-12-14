@@ -1,5 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayMaxSize, IsArray, IsString, MaxLength } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 
 import type { TripTab } from '../trip-tabs';
 import { TRIP_TABS } from '../trip-tabs';
@@ -69,6 +76,23 @@ export class SetParticipantRolesDto {
   @IsString({ each: true, message: 'Код роли должен быть строкой' })
   @MaxLength(50, { each: true, message: 'Код роли слишком длинный' })
   roleCodes: string[];
+
+  /**
+   * Подтверждение очистки публичной раскладки (14.12.2026).
+   *
+   * Снятие роли с последнего завхоза удаляет едоков, раскладку, фасовку,
+   * чек-лист и доли — но только с явным подтверждением. Без него сервер
+   * отвечает 409 и показывает, что именно будет удалено. Личное и чат
+   * не трогаются.
+   */
+  @ApiProperty({
+    description: 'Подтверждение: очистить общественную раскладку',
+    required: false,
+    example: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'Подтверждение должно быть true или false' })
+  confirmPublicMealCleanup?: boolean;
 }
 
 /**
