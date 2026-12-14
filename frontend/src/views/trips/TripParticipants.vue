@@ -445,10 +445,17 @@ const roleOptions = ref<RoleOption[]>([])
 const rolesTarget = ref<TripParticipant | null>(null)
 const selectedRoleCodes = ref<string[]>([])
 const isSavingRoles = ref(false)
+/**
+ * Снятие последнего завхоза требует второго подтверждения: сервер ответит
+ * 409 и скажет, что общественная раскладка удалится. Показываем это здесь,
+ * чтобы человек подтвердил осознанно (14.12.2026).
+ */
+const mealCleanupConfirm = ref(false)
 
 async function openRoles(person: TripParticipant) {
   rolesTarget.value = person
   selectedRoleCodes.value = person.roles.map((role) => role.code)
+  mealCleanupConfirm.value = false
   actionError.value = null
 
   if (roleOptions.value.length > 0) return
@@ -464,9 +471,10 @@ function toggleRole(code: string) {
   selectedRoleCodes.value = selectedRoleCodes.value.includes(code)
     ? selectedRoleCodes.value.filter((value) => value !== code)
     : [...selectedRoleCodes.value, code]
+  mealCleanupConfirm.value = false
 }
 
-async function saveRoles() {
+async function saveRoles(confirmCleanup = false) {
   if (!rolesTarget.value || isSavingRoles.value) return
 
   isSavingRoles.value = true
@@ -477,14 +485,27 @@ async function saveRoles() {
       props.trip.id,
       rolesTarget.value.userId,
       selectedRoleCodes.value,
+      confirmCleanup,
     )
     rolesTarget.value = null
+    mealCleanupConfirm.value = false
     // Роли меняют права: перечитываем состав и вкладки, а не собираем
     // новое состояние из ответа — прав у нас в ответе нет.
     emit('changed')
   } catch (cause) {
-    actionError.value =
-      cause instanceof ApiError ? cause.message : 'Не удалось сохранить роли'
+    // Снятие последнего завхоза: сервер просит подтверждение, и только
+    // после него удаляет общественную раскладку.
+    if (
+      !confirmCleanup &&
+      cause instanceof ApiError &&
+      cause.status === 409 &&
+      cause.message.includes('общественную раскладку')
+    ) {
+      mealCleanupConfirm.value = true
+    } else {
+      actionError.value =
+        cause instanceof ApiError ? cause.message : 'Не удалось сохранить роли'
+    }
   } finally {
     isSavingRoles.value = false
   }
@@ -1950,21 +1971,42 @@ async function inviteGroup(): Promise<void> {
           {{ actionError }}
         </p>
 
+        <div
+          v-if="mealCleanupConfirm"
+          class="mb-3 rounded-xl border border-red-300 bg-red-50 p-2 text-sm text-red-700"
+          data-test="roles-meal-cleanup"
+        >
+          Это последний завхоз. Общественная раскладка удалится: едоки, блюда
+          в приёмах, строки, пакеты, чек-лист и доли. Личная еда и чат
+          останутся.
+        </div>
+
         <div class="flex justify-end gap-2">
           <button
             type="button"
             class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
             data-test="roles-cancel"
-            @click="rolesTarget = null"
+            @click="rolesTarget = null; mealCleanupConfirm = false"
           >
             Отмена
           </button>
           <button
+            v-if="mealCleanupConfirm"
+            type="button"
+            :disabled="isSavingRoles"
+            class="cursor-pointer rounded-xl border border-red-600 bg-red-600 px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            data-test="roles-confirm-cleanup"
+            @click="saveRoles(true)"
+          >
+            {{ isSavingRoles ? 'Удаляем…' : 'Снять роль и удалить раскладку' }}
+          </button>
+          <button
+            v-else
             type="button"
             :disabled="isSavingRoles"
             class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             data-test="roles-save"
-            @click="saveRoles"
+            @click="saveRoles(false)"
           >
             {{ isSavingRoles ? 'Сохраняем…' : 'Сохранить' }}
           </button>

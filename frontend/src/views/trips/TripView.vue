@@ -182,7 +182,18 @@ function applyRequestedTab(): void {
   requestedTabApplied.value = requested
 
   const tab = displayTabs.value.find((item) => item.code === requested)
-  if (tab && tab.available) activeTab.value = tab.code
+  if (tab && tab.available) {
+    activeTab.value = tab.code
+
+    return
+  }
+
+  /**
+   * «Питание» у «Планирую», «Мечты» и отменённого похода отсутствует
+   * (14.12.2026). Прямой `?tab=meals` — не ошибка адреса, а устаревшая
+   * ссылка: уводим на обзор, а не оставляем пустую вкладку.
+   */
+  if (requested === 'meals') activeTab.value = 'guest'
 }
 
 /** Править «Участников» — значит назначать роли: разбирает бэкенд по ролям. */

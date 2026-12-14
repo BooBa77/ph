@@ -1183,11 +1183,24 @@ export interface TripMealPackage {
 }
 
 /** Раскладка и фасовка похода целиком. */
+export interface TripHiddenMeal {
+  dayIndex: number
+  kind: TripMealKind
+  /** В скрытом приёме есть данные: у дня показываем пометку. */
+  hasData: boolean
+}
+
 export interface TripMealPlan {
   dayCount: number
   eaters: TripEaters
   meals: TripMeal[]
   packages: TripMealPackage[]
+  /** В походе назначен завхоз: публичный слой отдаётся только при нём. */
+  quartermasterAssigned: boolean
+  /** Смотрящий может назначить завхоза (организатор/соорганизатор). */
+  canAssignQuartermaster: boolean
+  /** Приёмы на краях похода скрыты, данные сохранены. */
+  hiddenMeals: TripHiddenMeal[]
 }
 
 // ─────────────────────────── трансфер похода ───────────────────────────

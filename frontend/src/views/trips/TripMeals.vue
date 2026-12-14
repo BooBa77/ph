@@ -11,6 +11,7 @@ import {
   createMealPackage,
   fetchMealPlan,
   fetchMyMealPlan,
+  listParticipants,
   removeMealDish,
   removeMealLine,
   removeMealPackage,
@@ -25,6 +26,7 @@ import {
   setMealLine,
   setMyStatus,
   setParticipantDiet,
+  setParticipantRoles,
   updateMealPackage,
 } from '@/api/trips'
 import ProductPicker from '@/components/ui/ProductPicker.vue'
@@ -46,6 +48,7 @@ import {
   type TripMealPackage,
   type TripMealPlan,
   type TripMealProduct,
+  type TripParticipant,
 } from '@/types/trips'
 import { formatProductAmount, type Dish, type Product } from '@/types/meals'
 import { formatWeight } from '@/utils/gearWeight'
@@ -88,6 +91,61 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 /** Что сейчас в полёте: ключ действия, чтобы не жать дважды. */
 const busy = ref<string | null>(null)
+
+/**
+ * Публичный слой есть, только когда в походе назначен завхоз
+ * (14.12.2026). Пока роли нет, вкладка показывает личную еду и баннер
+ * организатору/соорганизатору.
+ */
+const publicAvailable = computed(
+  () => plan.value?.quartermasterAssigned !== false,
+)
+
+/** Кого назначить завхозом: выбор из участников. */
+const quartermasterPickerOpen = ref(false)
+const quartermasterParticipants = ref<TripParticipant[]>([])
+const quartermasterTarget = ref('')
+const isAssigningQuartermaster = ref(false)
+
+/** Скрытые на краях приёмы с данными: компактная пометка у дня. */
+const hiddenWithData = computed(() => {
+  const map = new Map<number, string[]>()
+
+  for (const row of plan.value?.hiddenMeals ?? []) {
+    if (!row.hasData) continue
+    const labels = map.get(row.dayIndex) ?? []
+    labels.push(TRIP_MEAL_LABELS[row.kind])
+    map.set(row.dayIndex, labels)
+  }
+
+  return map
+})
+
+function hiddenNote(dayIndex: number): string | null {
+  const labels = hiddenWithData.value.get(dayIndex)
+  if (!labels || labels.length === 0) return null
+
+  return `Скрыто: ${labels.join(', ')} — данные сохранены`
+}
+
+/** Приём скрыт на краю похода: публичной плашки нет. */
+function isHiddenMeal(dayIndex: number, kind: TripMealKind): boolean {
+  return (plan.value?.hiddenMeals ?? []).some(
+    (row) => row.dayIndex === dayIndex && row.kind === kind,
+  )
+}
+
+/**
+ * Какие приёмы рисовать в дне. Скрытый публичный приём плашки не получает,
+ * но если у человека там есть **личная** еда, плашка остаётся: личные
+ * приёмы не скрываем (14.12.2026).
+ */
+function visibleKinds(dayIndex: number): TripMealKind[] {
+  return TRIP_MEAL_KINDS.filter(
+    (kind) =>
+      !isHiddenMeal(dayIndex, kind) || Boolean(myMealOf(dayIndex, kind)),
+  )
+}
 
 /** Выбранное блюдо в форме добавления: ключ приёма → dishId. */
 const dishDrafts = ref<Record<string, string>>({})
@@ -1229,8 +1287,13 @@ const myShoppingOpen = ref(false)
  */
 function isMyEditHidden(key: string): boolean {
   const stored = openState.value.mine[key]
+  if (typeof stored === 'boolean') return stored
 
-  return typeof stored === 'boolean' ? stored : me.value?.eatsSeparately !== true
+  // Публичного слоя нет — личный и есть единственное содержимое вкладки,
+  // поэтому он развёрнут: иначе человек увидит пустой экран с баннером.
+  if (!publicAvailable.value) return myPlan.value === null
+
+  return me.value?.eatsSeparately !== true
 }
 
 function toggleMyEdit(key: string): void {
@@ -1519,6 +1582,54 @@ async function loadMyPlan(): Promise<void> {
   }
 }
 
+/**
+ * Баннер «Назначить завхоза» (14.12.2026).
+ *
+ * Пока роль `quartermaster` никому не назначена, публичный слой вкладки
+ * не показывается даже организатору. Назначение идёт через обычную ручку
+ * ролей: завхоз — существующая роль, отдельного поля нет.
+ */
+async function openQuartermasterPicker(): Promise<void> {
+  quartermasterPickerOpen.value = true
+  quartermasterTarget.value = ''
+  error.value = null
+
+  try {
+    const people = await listParticipants(props.trip.id)
+    quartermasterParticipants.value = people.filter(
+      (person) => person.status !== 'invited' && person.status !== 'declined',
+    )
+    quartermasterTarget.value = quartermasterParticipants.value[0]?.userId ?? ''
+  } catch (problem) {
+    error.value = messageOf(problem, 'Не удалось загрузить состав похода')
+  }
+}
+
+async function assignQuartermaster(): Promise<void> {
+  const person = quartermasterParticipants.value.find(
+    (row) => row.userId === quartermasterTarget.value,
+  )
+  if (!person || isAssigningQuartermaster.value) return
+
+  isAssigningQuartermaster.value = true
+  error.value = null
+
+  try {
+    // Роли заменяются целиком, поэтому текущие сохраняем и добавляем завхоза.
+    const codes = person.roles.map((role) => role.code)
+    if (!codes.includes('quartermaster')) codes.push('quartermaster')
+
+    await setParticipantRoles(props.trip.id, person.userId, codes)
+    quartermasterPickerOpen.value = false
+    await load()
+    await loadMyPlan()
+  } catch (problem) {
+    error.value = messageOf(problem, 'Не удалось назначить завхоза')
+  } finally {
+    isAssigningQuartermaster.value = false
+  }
+}
+
 // ─── список покупок ───
 
 /**
@@ -1569,8 +1680,38 @@ onMounted(() => {
     <p v-else-if="error" class="text-sm text-red-600" data-test="meals-error">{{ error }}</p>
 
     <template v-else-if="plan">
+      <!--
+        Завхоз не назначен (14.12.2026). Пока роли нет, публичный слой
+        не показывается никому, включая организатора: вкладка — только
+        личная еда. Организатор и соорганизатор видят кнопку назначения.
+      -->
+      <div
+        v-if="!publicAvailable"
+        class="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3"
+        data-test="quartermaster-banner"
+      >
+        <p class="min-w-0 flex-1 text-sm text-amber-900">
+          Завхоз не назначен. Пока роль «Завхоз» никому не дана, здесь видна
+          только личная еда — общественная раскладка, фасовка, чек-лист
+          и чат «Питание» появятся после назначения.
+        </p>
+        <button
+          v-if="plan.canAssignQuartermaster"
+          type="button"
+          class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+          data-test="assign-quartermaster"
+          @click="openQuartermasterPicker"
+        >
+          Назначить завхоза
+        </button>
+      </div>
+
       <!-- Едоки -->
-      <div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4" data-test="eaters">
+      <div
+        v-if="publicAvailable"
+        class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4"
+        data-test="eaters"
+      >
         <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 class="text-sm text-muted">Едоки</h2>
 
@@ -1723,9 +1864,22 @@ onMounted(() => {
             <span v-if="day.date" class="text-muted"> · {{ day.date }}</span>
           </h3>
 
+          <!--
+            Приёмы на краю похода скрыты по времени старта/финиша, но данные
+            не удалены (14.12.2026). Пометка появляется, только если в скрытом
+            приёме что-то было: пустой скрытый приём не о чем сообщать.
+          -->
+          <p
+            v-if="hiddenNote(day.index)"
+            class="text-xs text-muted"
+            data-test="meal-day-hidden"
+          >
+            {{ hiddenNote(day.index) }}
+          </p>
+
           <div class="flex flex-col gap-3">
             <article
-              v-for="kind in day.kinds"
+              v-for="kind in visibleKinds(day.index)"
               :key="kind"
               class="relative flex flex-col gap-2 rounded-xl border border-border bg-surface p-3"
               :data-test="`meal-${day.index}-${kind}`"
@@ -1742,7 +1896,7 @@ onMounted(() => {
                 class="absolute right-1.5 top-1.5 flex items-center gap-2"
                 data-test="meal-toggles"
               >
-                <span v-if="canEdit" class="flex items-center gap-1">
+                <span v-if="canEdit && publicAvailable" class="flex items-center gap-1">
                   <button
                     type="button"
                     class="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md border border-border text-muted transition-colors hover:border-primary hover:text-text"
@@ -2009,7 +2163,7 @@ onMounted(() => {
                   </span>
 
                   <div
-                    v-if="canEdit"
+                    v-if="canEdit && publicAvailable"
                     class="flex flex-wrap items-center gap-1"
                     data-test="meal-form"
                   >
@@ -2031,7 +2185,7 @@ onMounted(() => {
                     </button>
                   </div>
 
-                  <p v-if="mealOf(day.index, kind) && mealOf(day.index, kind)!.weightGrams > 0" class="text-xs text-muted" data-test="meal-weight">
+                  <p v-if="publicAvailable && mealOf(day.index, kind) && mealOf(day.index, kind)!.weightGrams > 0" class="text-xs text-muted" data-test="meal-weight">
                     Общие продукты: {{ formatWeight(mealOf(day.index, kind)?.weightGrams ?? 0) }}
                   </p>
 
@@ -2050,7 +2204,7 @@ onMounted(() => {
                   который заказчик попросил убрать совсем.
                 -->
                 <button
-                  v-if="canEdit && mealOf(day.index, kind) && !isPacksHidden()"
+                  v-if="publicAvailable && canEdit && mealOf(day.index, kind) && !isPacksHidden()"
                   type="button"
                   class="cursor-pointer self-start text-xs transition-colors"
                   :class="
@@ -2132,7 +2286,7 @@ onMounted(() => {
                   </div>
 
                   <!-- 3. Общие блюда -->
-                  <template v-if="canEdit && !isEditHidden(mealKey(day.index, kind))">
+                  <template v-if="publicAvailable && canEdit && !isEditHidden(mealKey(day.index, kind))">
                     <div class="flex flex-col gap-1">
                       <span class="text-xs uppercase tracking-wide text-muted">Блюда общие</span>
                       <select
@@ -2283,7 +2437,7 @@ onMounted(() => {
                 </ul>
               </template>
 
-              <template v-if="mealOf(day.index, kind)">
+              <template v-if="publicAvailable && mealOf(day.index, kind)">
                 <!-- Строки блюд: пары фасовки слева, блюдо справа -->
                 <div
                   v-for="dish in mealOf(day.index, kind)!.dishes"
@@ -2530,7 +2684,13 @@ onMounted(() => {
 
               </template>
 
-              <p v-else class="text-sm text-muted" data-test="meal-empty">Пусто</p>
+              <p
+                v-else-if="publicAvailable && !myMealOf(day.index, kind)"
+                class="text-sm text-muted"
+                data-test="meal-empty"
+              >
+                Пусто
+              </p>
             </article>
           </div>
         </section>
@@ -2588,6 +2748,11 @@ onMounted(() => {
             </li>
           </ul>
         </div>
+        <!--
+          Публичная фасовка есть только при назначенном завхозе. «Мои
+          продукты» выше остаются: личный слой живёт и без роли.
+        -->
+        <template v-if="publicAvailable">
         <p v-if="plan.packages.length === 0" class="text-sm text-muted" data-test="packages-empty">
           Пакетов пока нет.
         </p>
@@ -2724,11 +2889,12 @@ onMounted(() => {
             </li>
           </ul>
         </div>
+        </template>
       </details>
 
       <!-- Список покупок: модалка, содержимое грузит она сама -->
       <TripMealShoppingModal
-        v-if="shoppingOpen"
+        v-if="shoppingOpen && publicAvailable"
         :trip-id="trip.id"
         :common-eaters="plan.eaters.total"
         @close="shoppingOpen = false"
@@ -2742,8 +2908,59 @@ onMounted(() => {
         @close="myShoppingOpen = false"
       />
 
-      <!-- Чат питания: обсуждение раскладки и закупки -->
-      <TripChat :trip-id="trip.id" kind="trip_meals" />
+      <!-- Чат питания: обсуждение раскладки и закупки. Пока завхоза нет,
+           публичного слоя и чата не показываем (14.12.2026). -->
+      <TripChat v-if="publicAvailable" :trip-id="trip.id" kind="trip_meals" />
+
+      <!-- Назначение завхоза: выбор из участников похода -->
+      <div
+        v-if="quartermasterPickerOpen"
+        class="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4"
+        data-test="quartermaster-dialog"
+      >
+        <div class="flex w-full max-w-sm flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+          <h3 class="text-base font-medium text-text">Назначить завхоза</h3>
+          <p class="text-xs text-muted">
+            Завхоз ведёт общественную раскладку, фасовку и чек-лист. Роль —
+            существующая «Завхоз» в составе похода.
+          </p>
+
+          <select
+            v-model="quartermasterTarget"
+            class="w-full rounded-lg border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none"
+            data-test="quartermaster-select"
+          >
+            <option value="" disabled>Выбери участника</option>
+            <option
+              v-for="person in quartermasterParticipants"
+              :key="person.userId"
+              :value="person.userId"
+            >
+              {{ person.displayName }}{{ person.isOrganizer ? ' (организатор)' : '' }}
+            </option>
+          </select>
+
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:text-text"
+              data-test="quartermaster-cancel"
+              @click="quartermasterPickerOpen = false"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              :disabled="isAssigningQuartermaster || quartermasterTarget === ''"
+              class="cursor-pointer rounded-xl border border-primary bg-primary px-3 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              data-test="quartermaster-confirm"
+              @click="assignQuartermaster"
+            >
+              {{ isAssigningQuartermaster ? 'Назначаем…' : 'Назначить' }}
+            </button>
+          </div>
+        </div>
+      </div>
     </template>
   </section>
 </template>

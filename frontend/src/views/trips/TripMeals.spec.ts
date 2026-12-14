@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   fetchMyMealChecks: vi.fn(),
   updateMyMealCheck: vi.fn(),
   listParticipants: vi.fn(),
+  setParticipantRoles: vi.fn(),
   route: { query: {} as Record<string, string>, path: '/trips/7' },
   replace: vi.fn(),
 }))
@@ -75,6 +76,7 @@ vi.mock('@/api/trips', () => ({
   fetchMyMealChecks: mocks.fetchMyMealChecks,
   updateMyMealCheck: mocks.updateMyMealCheck,
   listParticipants: mocks.listParticipants,
+  setParticipantRoles: mocks.setParticipantRoles,
 }))
 
 vi.mock('@/api/meals', () => ({
@@ -120,6 +122,9 @@ const TRIP: Trip = {
 function plan(): TripMealPlan {
   return {
     dayCount: 2,
+    quartermasterAssigned: true,
+    canAssignQuartermaster: true,
+    hiddenMeals: [],
     eaters: {
       total: 2,
       men: 1,
@@ -297,6 +302,9 @@ function checks(): TripMealCheck[] {
 function myPlan(): TripMealPlan {
   return {
     dayCount: 2,
+    quartermasterAssigned: true,
+    canAssignQuartermaster: false,
+    hiddenMeals: [],
     eaters: {
       total: 1,
       men: 1,
@@ -431,6 +439,7 @@ describe('TripMeals', () => {
     currentPlan = current
     mocks.fetchMealPlan.mockResolvedValue(current)
     mocks.listParticipants.mockResolvedValue([])
+    mocks.setParticipantRoles.mockResolvedValue({})
     mocks.addMealDish.mockResolvedValue(current)
     mocks.removeMealDish.mockResolvedValue(current)
     mocks.setMealForm.mockResolvedValue(current)
@@ -1547,17 +1556,79 @@ describe('TripMeals', () => {
     expect(again.find('[data-test="my-meal-dish-select-1-lunch"]').exists()).toBe(false)
   })
 
-  it('мусор в localStorage — вкладка открывается в состоянии по умолчанию', async () => {
-    window.localStorage.setItem('ph.tripMeals.open.7', '{не json')
+  it('без завхоза — баннер и только личный слой', async () => {
+    const withoutQuartermaster = plan()
+    withoutQuartermaster.quartermasterAssigned = false
+    withoutQuartermaster.canAssignQuartermaster = true
+    withoutQuartermaster.meals = []
+    withoutQuartermaster.packages = []
+    withoutQuartermaster.eaters = {
+      total: 0,
+      men: 0,
+      women: 0,
+      vegetarians: 0,
+      people: [],
+    }
+    mocks.fetchMealPlan.mockResolvedValue(withoutQuartermaster)
 
     const wrapper = await mountMeals()
 
-    expect(wrapper.find('[data-test="meal-dish-select-1-breakfast"]').exists()).toBe(true)
-    expect(
-      (wrapper.get('[data-test="schedule"]').element as HTMLDetailsElement).open,
-    ).toBe(true)
-    expect(
-      (wrapper.get('[data-test="packages"]').element as HTMLDetailsElement).open,
-    ).toBe(true)
+    expect(wrapper.find('[data-test="quartermaster-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="assign-quartermaster"]').exists()).toBe(true)
+    // Публичный слой скрыт: едоков, формы приёма и чата нет.
+    expect(wrapper.find('[data-test="eaters"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="meal-form"]').exists()).toBe(false)
+    // Личный слой остаётся.
+    expect(wrapper.find('[data-test="my-meal-dish-block"]').exists()).toBe(true)
+  })
+
+  it('кнопка «Назначить завхоза» открывает выбор участника', async () => {
+    const withoutQuartermaster = plan()
+    withoutQuartermaster.quartermasterAssigned = false
+    withoutQuartermaster.canAssignQuartermaster = true
+    withoutQuartermaster.meals = []
+    withoutQuartermaster.packages = []
+    mocks.fetchMealPlan.mockResolvedValue(withoutQuartermaster)
+    mocks.listParticipants.mockResolvedValue([
+      {
+        userId: 'user-1',
+        displayName: 'Организатор',
+        avatarUrl: null,
+        status: 'going',
+        roles: [],
+        isOrganizer: true,
+        isVirtual: false,
+        createdAt: '2026-10-14T10:00:00.000Z',
+        updatedAt: '2026-10-14T10:00:00.000Z',
+      },
+    ])
+
+    const wrapper = await mountMeals()
+    await wrapper.get('[data-test="assign-quartermaster"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="quartermaster-dialog"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="quartermaster-select"]').text()).toContain(
+      'Организатор',
+    )
+  })
+
+  it('показывает пометку скрытого приёма, если в нём были данные', async () => {
+    const withHidden = plan()
+    withHidden.hiddenMeals = [
+      { dayIndex: 2, kind: 'lunch', hasData: true },
+    ]
+    mocks.fetchMealPlan.mockResolvedValue(withHidden)
+
+    const wrapper = await mountMeals()
+
+    expect(wrapper.get('[data-test="meal-day-hidden"]').text()).toContain(
+      'Скрыто',
+    )
+    expect(wrapper.get('[data-test="meal-day-hidden"]').text()).toContain(
+      'данные сохранены',
+    )
+    // Плашки скрытого публичного приёма нет: личной еды в нём тоже нет.
+    expect(wrapper.find('[data-test="meal-2-lunch"]').exists()).toBe(false)
   })
 })

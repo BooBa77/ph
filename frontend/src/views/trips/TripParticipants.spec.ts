@@ -4,6 +4,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { User } from '@/api/types'
+import { ApiError } from '@/api/errors'
 import type { ContactGroup } from '@/api/contacts'
 import { useAuthStore } from '@/stores/auth'
 import { useOfflineStore } from '@/stores/offline'
@@ -1057,9 +1058,46 @@ describe('TripParticipants', () => {
     await wrapper.find('[data-test="roles-save"]').trigger('click')
     await flushPromises()
 
-    expect(mocks.setParticipantRoles).toHaveBeenCalledWith('7', ME, ['quartermaster'])
+    expect(mocks.setParticipantRoles).toHaveBeenCalledWith('7', ME, ['quartermaster'], false)
     expect(wrapper.find('[data-test="roles-dialog"]').exists()).toBe(false)
     expect(wrapper.emitted('changed')).toBeTruthy()
+  })
+
+  it('снятие последнего завхоза просит подтверждение и повторяет запрос', async () => {
+    signIn(ORGANIZER)
+    const wrapper = await open(
+      [person({ userId: ORGANIZER, isOrganizer: true }), person({ displayName: 'Петя' })],
+      [],
+      TRIP,
+      true,
+    )
+
+    mocks.setParticipantRoles.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        'Снятие последнего завхоза удалит общественную раскладку. Подтвердите действие',
+      ),
+    )
+
+    await wrapper.find(`[data-test="roles-${ME}"]`).trigger('click')
+    await flushPromises()
+    // У организатора роль завхоза не стоит — ставим её, чтобы снять.
+    await wrapper.find('[data-test="role-option-quartermaster"]').trigger('change')
+    await flushPromises()
+    await wrapper.find('[data-test="role-option-quartermaster"]').trigger('change')
+    await wrapper.find('[data-test="roles-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="roles-meal-cleanup"]').exists()).toBe(true)
+    await wrapper.find('[data-test="roles-confirm-cleanup"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.setParticipantRoles).toHaveBeenLastCalledWith(
+      '7',
+      ME,
+      expect.any(Array),
+      true,
+    )
   })
 
   // ─── люди без аккаунта (31.10.2026) ───

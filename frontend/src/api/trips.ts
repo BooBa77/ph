@@ -221,10 +221,11 @@ export async function setParticipantRoles(
   tripId: string,
   userId: string,
   roleCodes: string[],
+  confirmPublicMealCleanup = false,
 ): Promise<TripParticipant> {
   return apiFetch<TripParticipant>(`/trips/${tripId}/participants/${userId}/roles`, {
     method: 'PUT',
-    body: JSON.stringify({ roleCodes }),
+    body: JSON.stringify({ roleCodes, confirmPublicMealCleanup }),
   })
 }
 
