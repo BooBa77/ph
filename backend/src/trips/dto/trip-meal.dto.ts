@@ -31,7 +31,7 @@ import {
 
 /** Ингредиент блюда в раскладке — на одного человека. */
 export class TripMealIngredientDto {
-  @ApiProperty({ description: 'Id продукта', example: 7 })
+  @ApiProperty({ description: 'Id продукта похода', example: 7 })
   productId: number;
 
   @ApiProperty({ description: 'Название продукта', example: 'Крупа гречневая' })
@@ -44,19 +44,51 @@ export class TripMealIngredientDto {
   amount: number;
 
   @ApiProperty({
+    description: 'Вес на человека: количество × вес единицы продукта похода',
+    example: 80,
+  })
+  grams: number;
+
+  @ApiProperty({
     description: 'Мясной ингредиент: считается без вегетарианцев',
     example: false,
   })
   isMeat: boolean;
 }
 
-/** Блюдо в приёме: рецепт на человека. */
+/**
+ * Блюдо в приёме — снимок рецепта на человека (14.12.2026).
+ *
+ * `id` — строка снимка, а не рецепта: по нему блюдо убирают из приёма
+ * и правят исключения. Правка и удаление рецепта в книге снимок
+ * не меняют.
+ */
 export class TripMealDishDto {
-  @ApiProperty({ description: 'Id блюда', example: '4' })
-  dishId: string;
+  @ApiProperty({ description: 'Id снимка блюда в приёме', example: '12' })
+  id: string;
+
+  /**
+   * Откуда пришёл рецепт. `null` — блюдо удалили из книги, снимок живёт
+   * своей жизнью. Нужен интерфейсу: по нему личная еда предлагает «взять
+   * общее блюдо из раскладки» (добавление в личный слой адресуется id
+   * рецепта) и понимает, что рецепт уже стоит в приёме.
+   */
+  @ApiProperty({
+    description: 'Id рецепта в книге, если он ещё есть; null — рецепт удалён',
+    nullable: true,
+    example: '4',
+  })
+  sourceDishId: string | null;
 
   @ApiProperty({ description: 'Название блюда', example: 'Гречка с тушёнкой' })
   title: string;
+
+  @ApiProperty({
+    description: 'Заметка из рецепта (как готовить)',
+    nullable: true,
+    example: 'варить 15 минут',
+  })
+  note: string | null;
 
   @ApiProperty({ description: 'Состав на одного', type: [TripMealIngredientDto] })
   ingredients: TripMealIngredientDto[];
@@ -69,7 +101,7 @@ export class TripMealDishDto {
   excludedProductIds: number[];
 }
 
-/** Тело `PUT .../meals/:day/:kind/dishes/:dishId/exclusions`. */
+/** Тело `PUT .../meals/:day/:kind/dishes/:mealDishId/exclusions`. */
 export class SetDishExclusionsDto {
   @ApiProperty({
     description: 'Продукты, которые убрать из блюда в этом приёме. Пусто — вернуть все',
@@ -315,7 +347,7 @@ export class SetMealFormDto {
 
 /** Тело `POST /api/trips/:id/meals/:day/:kind/dishes`. */
 export class AddMealDishDto {
-  @ApiProperty({ description: 'Id своего блюда', example: '4' })
+  @ApiProperty({ description: 'Id блюда из кулинарной книги', example: '4' })
   @IsString({ message: 'Блюдо должно быть id' })
   @Matches(/^\d+$/, { message: 'Блюдо должно быть id' })
   dishId: string;

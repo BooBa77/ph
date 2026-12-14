@@ -82,8 +82,8 @@ export class TripMealsController {
     return this.tripMeals.addDish(authUser.id, id, null, dayIndex, kind, dto.dishId);
   }
 
-  /** Убрать блюдо из приёма. */
-  @Delete(':id/meals/:dayIndex/:kind/dishes/:dishId')
+  /** Убрать блюдо из приёма: id — снимок, а не рецепт. */
+  @Delete(':id/meals/:dayIndex/:kind/dishes/:mealDishId')
   @ApiOperation({ summary: 'Убрать блюдо из приёма' })
   @ApiOkResponse({ type: TripMealPlanDto })
   async removeDish(
@@ -91,13 +91,20 @@ export class TripMealsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('dayIndex', ParseIntPipe) dayIndex: number,
     @Param('kind') kind: TripMealKind,
-    @Param('dishId') dishId: string,
+    @Param('mealDishId') mealDishId: string,
   ): Promise<TripMealPlanDto> {
-    return this.tripMeals.removeDish(authUser.id, id, null, dayIndex, kind, dishId);
+    return this.tripMeals.removeDish(
+      authUser.id,
+      id,
+      null,
+      dayIndex,
+      kind,
+      mealDishId,
+    );
   }
 
   /** Исключить ингредиенты блюда в этом приёме: «лук не любим». */
-  @Put(':id/meals/:dayIndex/:kind/dishes/:dishId/exclusions')
+  @Put(':id/meals/:dayIndex/:kind/dishes/:mealDishId/exclusions')
   @ApiOperation({ summary: 'Исключения ингредиентов в приёме' })
   @ApiOkResponse({ type: TripMealPlanDto })
   async setDishExclusions(
@@ -105,7 +112,7 @@ export class TripMealsController {
     @Param('id', ParseIntPipe) id: number,
     @Param('dayIndex', ParseIntPipe) dayIndex: number,
     @Param('kind') kind: TripMealKind,
-    @Param('dishId') dishId: string,
+    @Param('mealDishId') mealDishId: string,
     @Body() dto: SetDishExclusionsDto,
   ): Promise<TripMealPlanDto> {
     return this.tripMeals.setDishExclusions(
@@ -114,7 +121,7 @@ export class TripMealsController {
       null,
       dayIndex,
       kind,
-      dishId,
+      mealDishId,
       dto.productIds,
     );
   }

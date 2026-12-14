@@ -42,6 +42,14 @@ describe('Питание похода (e2e)', () => {
 
   let organizerDishId: string;
   let memberDishId: string;
+  /**
+   * Снимки блюд в приёмах (14.12.2026): блюдо в приёме — копия рецепта,
+   * и удаление с исключениями адресуются id снимка, а не id рецепта.
+   */
+  let breakfastDishId: string;
+  let secondBreakfastDishId: string;
+  let thirdBreakfastDishId: string;
+  let myBreakfastDishId: string;
 
   let lastCode: string | null = null;
 
@@ -114,6 +122,42 @@ describe('Питание похода (e2e)', () => {
     const response = await call('get', `/api/trips/${tripId}/meal-plan`, token).expect(200);
 
     return response.body as Record<string, unknown>;
+  }
+
+  /** План произвольного похода: у сценарных проверок свои походы. */
+  async function readPlanOf(trip: string): Promise<Record<string, unknown>> {
+    const response = await call(
+      'get',
+      `/api/trips/${trip}/meal-plan`,
+      organizerToken,
+    ).expect(200);
+
+    return response.body as Record<string, unknown>;
+  }
+
+  /**
+   * Убрать тестовые походы.
+   *
+   * Снимки блюд чистим первыми: `trip_meal_dish_ingredients` держит продукт
+   * похода через `RESTRICT`, а `trip_products` уходят каскадом с походом.
+   * При прямом `DELETE FROM trips` порядок каскадов не гарантирован, и
+   * удаление упирается в этот `RESTRICT` — поэтому состав убираем сами.
+   */
+  async function deleteTrips(ids: string[]): Promise<void> {
+    const existing = ids.filter((id) => Boolean(id));
+    if (existing.length === 0) return;
+
+    await dataSource.query(
+      `DELETE FROM trip_meal_dishes
+        WHERE meal_id IN (
+          SELECT id FROM trip_meals WHERE trip_id = ANY($1::bigint[])
+        )`,
+      [existing],
+    );
+    await dataSource.query(
+      'DELETE FROM trips WHERE id = ANY($1::bigint[])',
+      [existing],
+    );
   }
 
   /** Личная еда: свой слой у того, кто питается отдельно. */
@@ -230,6 +274,55 @@ describe('Питание похода (e2e)', () => {
     }
 
     return product;
+  }
+
+  /** Снимок блюда в приёме: id — строка снимка, title — название на момент добавления. */
+  function dishSnapshot(
+    plan: Record<string, unknown>,
+    dayIndex: number,
+    kind: string,
+    title: string,
+  ): {
+    id: string;
+    sourceDishId: string | null;
+    title: string;
+    note: string | null;
+    ingredients: Array<{
+      productId: number;
+      name: string;
+      unit: string;
+      amount: number;
+      grams: number;
+      isMeat: boolean;
+    }>;
+  } {
+    const meals = plan.meals as Array<{
+      dayIndex: number;
+      kind: string;
+      dishes: Array<{
+        id: string;
+        sourceDishId: string | null;
+        title: string;
+        note: string | null;
+        ingredients: Array<{
+          productId: number;
+          name: string;
+          unit: string;
+          amount: number;
+          grams: number;
+          isMeat: boolean;
+        }>;
+      }>;
+    }>;
+
+    const meal = meals.find((row) => row.dayIndex === dayIndex && row.kind === kind);
+    const dish = meal?.dishes.find((row) => row.title === title);
+
+    if (!dish) {
+      throw new Error(`В приёме ${dayIndex}/${kind} нет блюда «${title}»`);
+    }
+
+    return dish;
   }
 
   beforeAll(async () => {
@@ -354,9 +447,7 @@ describe('Питание похода (e2e)', () => {
 
   afterAll(async () => {
     if (dataSource?.isInitialized) {
-      await dataSource.query('DELETE FROM trips WHERE id = ANY($1::bigint[])', [
-        [tripId, ideaTripId].filter(Boolean),
-      ]);
+      await deleteTrips([tripId, ideaTripId].filter(Boolean));
       await dataSource.query(
         'DELETE FROM dishes WHERE owner_user_id = ANY($1::uuid[])',
         [[organizerId, memberId]],
@@ -395,6 +486,19 @@ describe('Питание похода (e2e)', () => {
       .expect(201);
 
     const plan = added.body as Record<string, unknown>;
+
+    // В приёме — снимок рецепта: свой id, название и состав, а не ссылка.
+    const snapshot = dishSnapshot(plan, 1, 'breakfast', organizerDishTitle);
+    breakfastDishId = snapshot.id;
+    expect(snapshot.sourceDishId).toBe(organizerDishId);
+    expect(snapshot.note).toBeNull();
+    expect(snapshot.ingredients).toHaveLength(2);
+    expect(snapshot.ingredients.map((row) => row.name)).toEqual(
+      expect.arrayContaining([gramName, canName]),
+    );
+    expect(
+      snapshot.ingredients.find((row) => row.name === gramName),
+    ).toMatchObject({ amount: 80, grams: 80, isMeat: false });
 
     // Крупа — на двоих: 80 × 2 = 160. Тушёнка — на одного: 100 × (2−1) = 100.
     expect(productOf(plan, gramName)).toMatchObject({
@@ -514,13 +618,24 @@ describe('Питание похода (e2e)', () => {
       .expect(200);
 
     // Общая раскладка: роль завхоза в силе. Блюдо своё, поэтому 201.
-    await call('post', `/api/trips/${tripId}/meals/1/dinner/dishes`, memberToken)
+    const added = await call(
+      'post',
+      `/api/trips/${tripId}/meals/1/dinner/dishes`,
+      memberToken,
+    )
       .send({ dishId: memberDishId })
       .expect(201);
-    // Убираем за собой: следующие проверки считают общий вес.
+    // Убираем за собой: следующие проверки считают общий вес. Удаляется
+    // снимок — по id рецепта блюдо из приёма уже не убрать.
+    const dinnerDishId = dishSnapshot(
+      added.body as Record<string, unknown>,
+      1,
+      'dinner',
+      memberDishTitle,
+    ).id;
     await call(
       'delete',
-      `/api/trips/${tripId}/meals/1/dinner/dishes/${memberDishId}`,
+      `/api/trips/${tripId}/meals/1/dinner/dishes/${dinnerDishId}`,
       memberToken,
     ).expect(200);
 
@@ -576,13 +691,11 @@ describe('Питание похода (e2e)', () => {
   });
 
   it('приём без данных исчезает: убрали блюда и строку', async () => {
-    for (const day of [1]) {
-      await call(
-        'delete',
-        `/api/trips/${tripId}/meals/${day}/breakfast/dishes/${organizerDishId}`,
-        organizerToken,
-      ).expect(200);
-    }
+    await call(
+      'delete',
+      `/api/trips/${tripId}/meals/1/breakfast/dishes/${breakfastDishId}`,
+      organizerToken,
+    ).expect(200);
 
     await call(
       'delete',
@@ -611,13 +724,19 @@ describe('Питание похода (e2e)', () => {
   });
 
   it('доли строки: фиксированная часть и эластичное «всё»', async () => {
-    await call(
+    const added = await call(
       'post',
       `/api/trips/${tripId}/meals/2/breakfast/dishes`,
       organizerToken,
     )
       .send({ dishId: organizerDishId })
       .expect(201);
+    secondBreakfastDishId = dishSnapshot(
+      added.body as Record<string, unknown>,
+      2,
+      'breakfast',
+      organizerDishTitle,
+    ).id;
 
     const created = await call(
       'post',
@@ -744,7 +863,7 @@ describe('Питание похода (e2e)', () => {
   it('ингредиент рецепта убирается в приёме и возвращается', async () => {
     const excluded = await call(
       'put',
-      `/api/trips/${tripId}/meals/2/breakfast/dishes/${organizerDishId}/exclusions`,
+      `/api/trips/${tripId}/meals/2/breakfast/dishes/${secondBreakfastDishId}/exclusions`,
       organizerToken,
     )
       .send({ productIds: [await tripProductId(canName)] })
@@ -754,7 +873,11 @@ describe('Питание похода (e2e)', () => {
       meals: Array<{
         dayIndex: number;
         kind: string;
-        dishes: Array<{ dishId: string; excludedProductIds: number[] }>;
+        dishes: Array<{
+          id: string;
+          sourceDishId: string | null;
+          excludedProductIds: number[];
+        }>;
         products: Array<{ name: string }>;
       }>;
     };
@@ -762,13 +885,14 @@ describe('Питание похода (e2e)', () => {
       (row) => row.dayIndex === 2 && row.kind === 'breakfast',
     )!;
 
+    expect(meal.dishes[0].id).toBe(secondBreakfastDishId);
     expect(meal.dishes[0].excludedProductIds).toEqual([await tripProductId(canName)]);
     // Убранный ингредиент исчез из строк приёма.
     expect(meal.products.some((row) => row.name === canName)).toBe(false);
 
     const restored = await call(
       'put',
-      `/api/trips/${tripId}/meals/2/breakfast/dishes/${organizerDishId}/exclusions`,
+      `/api/trips/${tripId}/meals/2/breakfast/dishes/${secondBreakfastDishId}/exclusions`,
       organizerToken,
     )
       .send({ productIds: [] })
@@ -798,13 +922,19 @@ describe('Питание похода (e2e)', () => {
   });
 
   it('кулёк приёма: все продукты в пакет с кодом', async () => {
-    await call(
+    const added = await call(
       'post',
       `/api/trips/${tripId}/meals/3/breakfast/dishes`,
       organizerToken,
     )
       .send({ dishId: organizerDishId })
       .expect(201);
+    thirdBreakfastDishId = dishSnapshot(
+      added.body as Record<string, unknown>,
+      3,
+      'breakfast',
+      organizerDishTitle,
+    ).id;
 
     const response = await call(
       'put',
@@ -908,12 +1038,12 @@ describe('Питание похода (e2e)', () => {
     // Убираем тушёнку из раскладки: блюда дня 2 и дня 3.
     await call(
       'delete',
-      `/api/trips/${tripId}/meals/2/breakfast/dishes/${organizerDishId}`,
+      `/api/trips/${tripId}/meals/2/breakfast/dishes/${secondBreakfastDishId}`,
       organizerToken,
     ).expect(200);
     await call(
       'delete',
-      `/api/trips/${tripId}/meals/3/breakfast/dishes/${organizerDishId}`,
+      `/api/trips/${tripId}/meals/3/breakfast/dishes/${thirdBreakfastDishId}`,
       organizerToken,
     ).expect(200);
 
@@ -1034,6 +1164,7 @@ describe('Питание похода (e2e)', () => {
       .expect(201);
 
     const before = await readPlan(organizerToken);
+    const lunchDishId = dishSnapshot(before, 5, 'lunch', organizerDishTitle).id;
     expect(mealProduct(before, 5, 'lunch', gramName).amount).toBe(80);
 
     // Убавляем 20 г — так делает крестик строки на фронте.
@@ -1051,7 +1182,7 @@ describe('Питание похода (e2e)', () => {
     // Убрали блюдо и поставили снова — убавка не переживает блюдо.
     await call(
       'delete',
-      `/api/trips/${tripId}/meals/5/lunch/dishes/${organizerDishId}`,
+      `/api/trips/${tripId}/meals/5/lunch/dishes/${lunchDishId}`,
       organizerToken,
     ).expect(200);
 
@@ -1187,14 +1318,21 @@ describe('Питание похода (e2e)', () => {
         .send({ dishId: organizerDishId })
         .expect(201);
 
-      const meal = (response.body.meals as Array<{
+      const plan = response.body as Record<string, unknown>;
+      const snapshot = dishSnapshot(
+        plan,
+        1,
+        'breakfast',
+        organizerDishTitle,
+      );
+      myBreakfastDishId = snapshot.id;
+      expect(snapshot.sourceDishId).toBe(organizerDishId);
+
+      const meal = (plan.meals as Array<{
         dayIndex: number;
         kind: string;
-        dishes: Array<{ dishId: string }>;
         products: Array<{ name: string; amount: number }>;
       }>).find((row) => row.dayIndex === 1 && row.kind === 'breakfast')!;
-
-      expect(meal.dishes.map((row) => row.dishId)).toContain(organizerDishId);
 
       // Количества — на одного: 80, а не 80 × 2. Мясное у вегетарианки — 0.
       expect(meal.products.find((row) => row.name === gramName)).toMatchObject({
@@ -1210,7 +1348,7 @@ describe('Питание похода (e2e)', () => {
 
       const response = await call(
         'put',
-        `/api/trips/${tripId}/my-meals/1/breakfast/dishes/${organizerDishId}/exclusions`,
+        `/api/trips/${tripId}/my-meals/1/breakfast/dishes/${myBreakfastDishId}/exclusions`,
         memberToken,
       )
         .send({ productIds: [canId] })
@@ -1219,12 +1357,16 @@ describe('Питание похода (e2e)', () => {
       const meal = (response.body.meals as Array<{
         dayIndex: number;
         kind: string;
-        dishes: Array<{ dishId: string; excludedProductIds: number[] }>;
+        dishes: Array<{
+          id: string;
+          sourceDishId: string | null;
+          excludedProductIds: number[];
+        }>;
         products: Array<{ productId: number }>;
       }>).find((row) => row.dayIndex === 1 && row.kind === 'breakfast')!;
 
       expect(
-        meal.dishes.find((row) => row.dishId === organizerDishId)
+        meal.dishes.find((row) => row.id === myBreakfastDishId)
           ?.excludedProductIds,
       ).toEqual([canId]);
       expect(meal.products.some((row) => row.productId === canId)).toBe(false);
@@ -1232,7 +1374,7 @@ describe('Питание похода (e2e)', () => {
       // Возврат: продукт снова в моём плане, рецепт не менялся.
       const back = await call(
         'put',
-        `/api/trips/${tripId}/my-meals/1/breakfast/dishes/${organizerDishId}/exclusions`,
+        `/api/trips/${tripId}/my-meals/1/breakfast/dishes/${myBreakfastDishId}/exclusions`,
         memberToken,
       )
         .send({ productIds: [] })
@@ -1241,12 +1383,16 @@ describe('Питание похода (e2e)', () => {
       const mealBack = (back.body.meals as Array<{
         dayIndex: number;
         kind: string;
-        dishes: Array<{ dishId: string; excludedProductIds: number[] }>;
+        dishes: Array<{
+          id: string;
+          sourceDishId: string | null;
+          excludedProductIds: number[];
+        }>;
         products: Array<{ productId: number }>;
       }>).find((row) => row.dayIndex === 1 && row.kind === 'breakfast')!;
 
       expect(
-        mealBack.dishes.find((row) => row.dishId === organizerDishId)
+        mealBack.dishes.find((row) => row.id === myBreakfastDishId)
           ?.excludedProductIds,
       ).toEqual([]);
       expect(mealBack.products.some((row) => row.productId === canId)).toBe(
@@ -1429,9 +1575,7 @@ describe('Питание похода (e2e)', () => {
 
     afterAll(async () => {
       if (caretakerTripId) {
-        await dataSource.query('DELETE FROM trips WHERE id = $1', [
-          caretakerTripId,
-        ]);
+        await deleteTrips([caretakerTripId]);
       }
     });
 
@@ -1523,6 +1667,188 @@ describe('Питание похода (e2e)', () => {
       )) as Array<{ dishes: string; lines: string }>;
       expect(Number(rows[0].dishes)).toBe(1);
       expect(Number(rows[0].lines)).toBe(1);
+    });
+  });
+
+  /**
+   * Снимок рецепта в приёме (14.12.2026).
+   *
+   * Решение заказчика: правка и удаление рецепта в кулинарной книге
+   * не меняют раскладку — ни текущую, ни прошедшую. Поэтому блюдо в приёме —
+   * копия названия, заметки и состава на момент добавления, а `source_dish_id`
+   * остаётся только происхождением и обнуляется при удалении книги.
+   *
+   * Применить исправленный рецепт можно, убрав блюдо из приёма и добавив
+   * заново: это новый снимок. Все обращения к блюду в приёме — по id снимка;
+   * id рецепта в старом адресе даёт 404.
+   */
+  describe('снимок рецепта, а не живая ссылка', () => {
+    let snapshotTripId: string;
+    let recipeId: string;
+    let ingredientId: string;
+    let recipeTitle: string;
+    let editedTitle: string;
+    const note = 'варить 5 минут, солить в конце';
+
+    beforeAll(async () => {
+      recipeTitle = `e2e-снимок-${Date.now()}`;
+      editedTitle = `${recipeTitle} (исправленный)`;
+
+      const dish = await call('post', '/api/dishes', organizerToken)
+        .send({ title: recipeTitle })
+        .expect(201);
+      recipeId = dish.body.id as string;
+
+      // Заметка задаётся правкой: в создании рецепта её нет.
+      await call('patch', `/api/dishes/${recipeId}`, organizerToken)
+        .send({ note })
+        .expect(200);
+
+      const ingredient = await call(
+        'post',
+        `/api/dishes/${recipeId}/ingredients`,
+        organizerToken,
+      )
+        .send({ productId: gramId, amount: 70 })
+        .expect(201);
+      ingredientId = ingredient.body.id as string;
+
+      const trip = await call('post', '/api/trips', organizerToken)
+        .send({
+          goalObjectId: Number(objectId),
+          status: 'decided',
+          startsAt: new Date(Date.now() + 40 * 86_400_000).toISOString(),
+          endsAt: new Date(Date.now() + 42 * 86_400_000).toISOString(),
+        })
+        .expect(201);
+      snapshotTripId = trip.body.id as string;
+    });
+
+    afterAll(async () => {
+      if (snapshotTripId) {
+        await deleteTrips([snapshotTripId]);
+      }
+      // Рецепт обычно уже удалён проверкой; если тест упал раньше — убираем.
+      await dataSource.query('DELETE FROM dishes WHERE id = $1', [recipeId]);
+    });
+
+    it('снимок живёт своей жизнью: правка и удаление книги план не меняют', async () => {
+      const added = await call(
+        'post',
+        `/api/trips/${snapshotTripId}/meals/1/breakfast/dishes`,
+        organizerToken,
+      )
+        .send({ dishId: recipeId })
+        .expect(201);
+
+      const first = dishSnapshot(
+        added.body as Record<string, unknown>,
+        1,
+        'breakfast',
+        recipeTitle,
+      );
+
+      // Блюдо в приёме — снимок: свой id, название, заметка и состав.
+      expect(first.id).not.toBe(recipeId);
+      expect(first.sourceDishId).toBe(recipeId);
+      expect(first.title).toBe(recipeTitle);
+      expect(first.note).toBe(note);
+      expect(first.ingredients).toHaveLength(1);
+      expect(first.ingredients[0]).toMatchObject({
+        name: gramName,
+        amount: 70,
+        grams: 70,
+        isMeat: false,
+      });
+
+      // Правка книги: название, заметка и количество меняются только в ней.
+      await call('patch', `/api/dishes/${recipeId}`, organizerToken)
+        .send({ title: editedTitle, note: `${note}!` })
+        .expect(200);
+      await call(
+        'patch',
+        `/api/dishes/ingredients/${ingredientId}`,
+        organizerToken,
+      )
+        .send({ amount: 90 })
+        .expect(200);
+
+      const afterEdit = await readPlanOf(snapshotTripId);
+      const unchanged = dishSnapshot(afterEdit, 1, 'breakfast', recipeTitle);
+
+      expect(unchanged.id).toBe(first.id);
+      expect(unchanged.title).toBe(recipeTitle);
+      expect(unchanged.note).toBe(note);
+      expect(unchanged.ingredients[0]).toMatchObject({ amount: 70, grams: 70 });
+
+      // По id рецепта блюдо из приёма не убирается: адресуется снимок.
+      await call(
+        'delete',
+        `/api/trips/${snapshotTripId}/meals/1/breakfast/dishes/${recipeId}`,
+        organizerToken,
+      ).expect(404);
+
+      // По id снимка — убирается.
+      await call(
+        'delete',
+        `/api/trips/${snapshotTripId}/meals/1/breakfast/dishes/${first.id}`,
+        organizerToken,
+      ).expect(200);
+
+      // Повторное добавление исправленного рецепта — новый снимок с новыми
+      // названием, заметкой и количеством.
+      const again = await call(
+        'post',
+        `/api/trips/${snapshotTripId}/meals/1/breakfast/dishes`,
+        organizerToken,
+      )
+        .send({ dishId: recipeId })
+        .expect(201);
+
+      const second = dishSnapshot(
+        again.body as Record<string, unknown>,
+        1,
+        'breakfast',
+        editedTitle,
+      );
+
+      expect(second.id).not.toBe(first.id);
+      expect(second.sourceDishId).toBe(recipeId);
+      expect(second.note).toBe(`${note}!`);
+      expect(second.ingredients[0]).toMatchObject({ amount: 90, grams: 90 });
+
+      // Удаление рецепта из книги: 204, снимок и план целы, источник обнулён.
+      await call('delete', `/api/dishes/${recipeId}`, organizerToken).expect(204);
+
+      const afterDelete = await readPlanOf(snapshotTripId);
+      const survivor = dishSnapshot(
+        afterDelete,
+        1,
+        'breakfast',
+        editedTitle,
+      );
+
+      expect(survivor.id).toBe(second.id);
+      expect(survivor.sourceDishId).toBeNull();
+      expect(survivor.title).toBe(editedTitle);
+      expect(survivor.note).toBe(`${note}!`);
+      expect(survivor.ingredients[0]).toMatchObject({ amount: 90, grams: 90 });
+
+      // В базе: источник NULL, состав на месте — каскад не тронул снимок.
+      const rows = (await dataSource.query(
+        `SELECT "source_dish_id" AS "source", "title"
+           FROM "trip_meal_dishes" WHERE "id" = $1`,
+        [second.id],
+      )) as Array<{ source: string | null; title: string }>;
+      expect(rows[0].source).toBeNull();
+      expect(rows[0].title).toBe(editedTitle);
+
+      const composition = (await dataSource.query(
+        `SELECT count(*)::int AS "count"
+           FROM "trip_meal_dish_ingredients" WHERE "meal_dish_id" = $1`,
+        [second.id],
+      )) as Array<{ count: number }>;
+      expect(composition[0].count).toBe(1);
     });
   });
 
@@ -1623,9 +1949,7 @@ describe('Питание похода (e2e)', () => {
 
     afterAll(async () => {
       if (notifyTripId) {
-        await dataSource.query('DELETE FROM trips WHERE id = $1', [
-          notifyTripId,
-        ]);
+        await deleteTrips([notifyTripId]);
       }
     });
 

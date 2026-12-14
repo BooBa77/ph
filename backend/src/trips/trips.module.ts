@@ -30,6 +30,7 @@ import { TripMealAllocation } from './entities/trip-meal-allocation.entity';
 import { TripProduct } from './entities/trip-product.entity';
 import { TripMealCheck } from './entities/trip-meal-check.entity';
 import { TripMealDishExclusion } from './entities/trip-meal-dish-exclusion.entity';
+import { TripMealDishIngredient } from './entities/trip-meal-dish-ingredient.entity';
 import { TripMealDish } from './entities/trip-meal-dish.entity';
 import { TripMealLine } from './entities/trip-meal-line.entity';
 import { TripMealPackage } from './entities/trip-meal-package.entity';
@@ -130,6 +131,8 @@ import { ObjectsService } from './objects.service';
       TripTrack,
       TripMeal,
       TripMealDish,
+      // Состав снимка блюда (14.12.2026): снимок рецепта, а не ссылка.
+      TripMealDishIngredient,
       TripMealLine,
       TripMealPackage,
       TripProduct,

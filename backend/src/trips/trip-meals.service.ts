@@ -14,7 +14,6 @@ import {
   Not,
   type EntityManager,
   type FindOperator,
-  type FindOptionsWhere,
 } from 'typeorm';
 
 import {
@@ -43,6 +42,7 @@ import { TripDateVariant } from './entities/trip-date-variant.entity';
 import { TripMealAllocation } from './entities/trip-meal-allocation.entity';
 import { TripMealCheck } from './entities/trip-meal-check.entity';
 import { TripMealDishExclusion } from './entities/trip-meal-dish-exclusion.entity';
+import { TripMealDishIngredient } from './entities/trip-meal-dish-ingredient.entity';
 import { TripMealDish } from './entities/trip-meal-dish.entity';
 import { TripMealLine } from './entities/trip-meal-line.entity';
 import { TripMealPackage } from './entities/trip-meal-package.entity';
@@ -76,9 +76,9 @@ const DAY_MS = 86_400_000;
  */
 type MealOwner = string | null;
 
-/** Строка продукта, собранная из рецептов и ручных строк одного приёма. */
+/** Строка продукта, собранная из снимков и ручных строк одного приёма. */
 interface ProductRow {
-  product: Product;
+  product: TripProduct;
   recipeAmount: number;
   manualAmount: number;
   isMeat: boolean;
@@ -419,13 +419,22 @@ export class TripMealsService {
   }
 
   /**
-   * Поставить блюдо в приём.
+   * Поставить блюдо в приём — **снимком рецепта**, а не ссылкой (14.12.2026).
    *
-   * В общую раскладку — только своё блюдо: чужие не видны никому.
-   * В личную — своё или **общее**, то есть блюдо, которое уже стоит
-   * в общей раскладке похода: участник, питающийся отдельно, берёт
-   * рецепт у группы, а не заводит его заново. Остальные чужие блюда
-   * не ставятся — 403, как и в общей раскладке.
+   * В приём копируются название, заметка и состав: правка или удаление
+   * рецепта в книге больше не переписывает ни текущий, ни прошедший поход.
+   * Чтобы применить исправленный рецепт, блюдо убирают из приёма и ставят
+   * заново — получится новый снимок (`source_dish_id` у него тот же).
+   *
+   * Продукты похода заводятся по составу рецепта в слое приёма: в личной
+   * еде копии личные, чужая раскладка от них не меняется.
+   *
+   * Права прежние. В общую раскладку — только своё блюдо: чужие не видны
+   * никому. В личную — своё или **общее**, то есть рецепт, снимок которого
+   * уже стоит в общей раскладке этого похода: участник, питающийся отдельно,
+   * берёт рецепт у группы, а не заводит его заново. Правило ищет снимок
+   * по `source_dish_id`, поэтому удалённый из книги рецепт его уже
+   * не включает — чужое блюдо без источника в личный слой не поставить.
    */
   async addDish(
     userId: string,
@@ -445,7 +454,7 @@ export class TripMealsService {
       if (dish.ownerUserId !== userId) {
         const shared =
           owner !== null &&
-          (await this.isDishInCommonPlan(manager, trip.id, dishId));
+          (await this.isDishInCommonPlan(manager, trip.id, dish.id));
         if (!shared) {
           throw new ForbiddenException(
             'В раскладку можно ставить только свои блюда: чужие не видны никому',
@@ -454,31 +463,72 @@ export class TripMealsService {
       }
 
       const meal = await this.upsertMeal(manager, trip.id, dayIndex, kind, owner);
+      // Один и тот же рецепт дважды в приёме не нужен: уникальный индекс
+      // `UQ_trip_meal_dishes_source` это и держит. Повтор — не ошибка:
+      // клиент мог дважды нажать «добавить».
       const exists = await manager.exists(TripMealDish, {
-        where: { mealId: meal.id, dishId },
+        where: { mealId: meal.id, sourceDishId: dish.id },
       });
-      if (!exists) {
-        await manager.insert(TripMealDish, { mealId: meal.id, dishId });
-        // Ингредиенты блюда живут в справочнике, а план похода — автономен:
-        // копируем их в поход, иначе блюдо нечего фасовать. В личной еде
-        // копии личные: чужая раскладка от них не меняется.
-        await this.materializeDishProducts(manager, trip.id, [dishId], owner);
-        await this.syncKulekForMeal(manager, meal);
+      if (exists) return;
+
+      const ingredients = await manager.find(DishIngredient, {
+        where: { dishId: dish.id },
+        relations: { product: true },
+        order: { id: 'ASC' },
+      });
+      const rows = await this.materializeDishProducts(
+        manager,
+        trip.id,
+        ingredients,
+        owner,
+      );
+
+      const snapshot = await manager.save(
+        manager.create(TripMealDish, {
+          mealId: meal.id,
+          sourceDishId: dish.id,
+          title: dish.title,
+          note: dish.note,
+        }),
+      );
+
+      // В снимке продукт один раз (`UNIQUE(meal_dish_id, trip_product_id)`):
+      // два ингредиента с одним продуктом похода складываем в одно количество.
+      const byProduct = new Map<number, { amount: number; isMeat: boolean }>();
+      for (const { ingredient, product } of rows) {
+        const row = byProduct.get(product.id) ?? { amount: 0, isMeat: false };
+        row.amount += ingredient.amount;
+        row.isMeat = row.isMeat || ingredient.isMeat;
+        byProduct.set(product.id, row);
       }
+
+      for (const [tripProductId, row] of byProduct) {
+        await manager.insert(TripMealDishIngredient, {
+          mealDishId: snapshot.id,
+          tripProductId,
+          // `numeric(10,3)`: сумма дробных количеств не должна приехать
+          // в базу хвостом плавающей точки.
+          amount: Math.round(row.amount * 1000) / 1000,
+          isMeat: row.isMeat,
+        });
+      }
+
+      await this.syncKulekForMeal(manager, meal);
     });
 
     return this.getPlan(userId, id, owner);
   }
 
   /**
-   * Убрать блюдо из приёма.
+   * Убрать блюдо из приёма — по id **снимка**, а не рецепта.
    *
    * **Убавки блюда уходят вместе с ним.** Уменьшенное количество
    * ингредиента живёт ручной строкой приёма (другого места для «взяли
    * меньше рецепта» нет). Если блюдо убрать, а строку оставить, повторно
    * выбранное блюдо придёт с уменьшенным ингредиентом — ровно этот баг
    * и ловим. Отрицательные строки могут появиться только убавкой, поэтому
-   * чистим именно их, не трогая обычные ручные добавления.
+   * чистим именно их, не трогая обычные ручные добавления. Состав снимка
+   * уходит каскадом, исключения — тоже.
    */
   async removeDish(
     userId: string,
@@ -486,14 +536,17 @@ export class TripMealsService {
     owner: MealOwner = null,
     dayIndex: number,
     kind: TripMealKind,
-    dishId: string,
+    mealDishId: string,
   ): Promise<TripMealPlanDto> {
     await this.mutate(userId, id, owner, async (manager, trip) => {
       const meal = await this.findMeal(manager, trip.id, dayIndex, kind, owner);
-      if (!meal) return;
+      if (!meal) {
+        throw new NotFoundException('В приёме пока нет блюд');
+      }
 
-      await this.dropDishReductions(manager, meal, dishId);
-      await manager.delete(TripMealDish, { mealId: meal.id, dishId });
+      const snapshot = await this.findMealDish(manager, meal, mealDishId);
+      await this.dropDishReductions(manager, meal, snapshot);
+      await manager.delete(TripMealDish, { id: snapshot.id });
       await this.cleanupAllocations(manager, meal);
       await this.markMealPackagesStale(manager, meal.id);
       await this.cleanupMeal(manager, meal.id);
@@ -502,26 +555,43 @@ export class TripMealsService {
     return this.getPlan(userId, id, owner);
   }
 
-  /** Отрицательные ручные строки этого блюда в приёме: убавки уходят с ним. */
+  /**
+   * Снимок блюда в приёме по id.
+   *
+   * Id приходит из адреса, поэтому проверяется формат: `bigint` с мусором
+   * в тексте уронил бы запрос в базу, а «нет такого блюда» — честный 404.
+   * Раньше в адресе был id рецепта; старый клиент получит 404, и это
+   * правильно: по id рецепта снимок не ищется.
+   */
+  private async findMealDish(
+    manager: EntityManager,
+    meal: TripMeal,
+    mealDishId: string,
+  ): Promise<TripMealDish> {
+    if (!/^\d+$/.test(mealDishId)) {
+      throw new NotFoundException('Это блюдо не в этом приёме');
+    }
+
+    const snapshot = await manager.findOne(TripMealDish, {
+      where: { id: mealDishId, mealId: meal.id },
+    });
+    if (!snapshot) {
+      throw new NotFoundException('Это блюдо не в этом приёме');
+    }
+
+    return snapshot;
+  }
+
+  /** Отрицательные ручные строки по составу снимка: убавки уходят с блюдом. */
   private async dropDishReductions(
     manager: EntityManager,
     meal: TripMeal,
-    dishId: string,
+    snapshot: TripMealDish,
   ): Promise<void> {
-    const ingredients = await manager.find(DishIngredient, {
-      where: { dishId },
-      relations: { product: true },
+    const ingredients = await manager.find(TripMealDishIngredient, {
+      where: { mealDishId: snapshot.id },
     });
-    if (ingredients.length === 0) return;
-
-    const idByName = await this.tripProductIdsByName(
-      manager,
-      meal.tripId,
-      meal.eaterUserId,
-    );
-    const productIds = ingredients
-      .map((ingredient) => idByName.get(ingredient.product.name))
-      .filter((productId): productId is number => productId !== undefined);
+    const productIds = [...new Set(ingredients.map((row) => row.tripProductId))];
     if (productIds.length === 0) return;
 
     await manager.delete(TripMealLine, {
@@ -980,7 +1050,13 @@ export class TripMealsService {
     return `${dayIndex}${letter[kind]}`;
   }
 
-  /** Продукты приёма: из блюд и из ручных строк. */
+  /**
+   * Продукты приёма: из состава снимков и из ручных строк.
+   *
+   * Состав читается из `trip_meal_dish_ingredients`, а не из книги: снимок
+   * и есть рецепт приёма. Исключение живёт в снимке, поэтому продукт
+   * из него вычитается здесь же.
+   */
   private async mealProductIds(
     manager: EntityManager,
     meal: TripMeal,
@@ -988,14 +1064,12 @@ export class TripMealsService {
     const dishes = await manager.find(TripMealDish, {
       where: { mealId: meal.id },
     });
-    const dishIds = dishes.map((row) => row.dishId);
-    const ingredients = dishIds.length
-      ? await manager.find(DishIngredient, {
-          where: { dishId: In(dishIds) },
-          relations: { product: true },
+    const mealDishIds = dishes.map((row) => row.id);
+    const ingredients = mealDishIds.length
+      ? await manager.find(TripMealDishIngredient, {
+          where: { mealDishId: In(mealDishIds) },
         })
       : [];
-    const mealDishIds = dishes.map((row) => row.id);
     const exclusions = mealDishIds.length
       ? await manager.find(TripMealDishExclusion, {
           where: { mealDishId: In(mealDishIds) },
@@ -1007,46 +1081,11 @@ export class TripMealsService {
       where: { mealId: meal.id },
     });
 
-    // Рецепт ссылается на справочник, а план — на продукт похода: пара
-    // «справочник → поход» строится по имени, имена там одинаковые.
-    const idByName = await this.tripProductIdsByName(
-      manager,
-      meal.tripId,
-      meal.eaterUserId,
-    );
-
     const fromDishes = ingredients
-      .map((ingredient) => idByName.get(ingredient.product.name))
-      .filter((productId): productId is number => productId !== undefined)
+      .map((ingredient) => ingredient.tripProductId)
       .filter((productId) => !excluded.has(productId));
 
     return [...new Set([...fromDishes, ...lines.map((line) => line.productId)])];
-  }
-
-  /**
-   * Карта «имя продукта → id продукта похода» для слоя.
-   *
-   * В личном слое видно и общее: свой продукт с тем же именем важнее
-   * общего — так личная «Гречка» не путается с общей.
-   */
-  private async tripProductIdsByName(
-    manager: EntityManager,
-    tripId: string,
-    owner: MealOwner,
-  ): Promise<Map<string, number>> {
-    const products = await manager.find(TripProduct, {
-      where: this.productScope(tripId, owner),
-    });
-
-    const map = new Map<string, number>();
-    for (const product of products) {
-      if (product.ownerUserId === null) map.set(product.name, product.id);
-    }
-    for (const product of products) {
-      if (product.ownerUserId !== null) map.set(product.name, product.id);
-    }
-
-    return map;
   }
 
   /**
@@ -1089,22 +1128,20 @@ export class TripMealsService {
     );
   }
 
-  /** Ингредиенты блюда переезжают в поход копиями, когда блюдо ставят в приём. */
+  /**
+   * Ингредиенты рецепта переезжают в поход копиями, когда блюдо ставят
+   * в приём: снимок ссылается уже на продукты похода, а не на справочник.
+   */
   private async materializeDishProducts(
     manager: EntityManager,
     tripId: string,
-    dishIds: string[],
+    ingredients: DishIngredient[],
     owner: MealOwner,
-  ): Promise<void> {
-    if (dishIds.length === 0) return;
-
-    const ingredients = await manager.find(DishIngredient, {
-      where: { dishId: In(dishIds) },
-      relations: { product: true },
-    });
+  ): Promise<Array<{ ingredient: DishIngredient; product: TripProduct }>> {
+    const rows: Array<{ ingredient: DishIngredient; product: TripProduct }> = [];
 
     for (const ingredient of ingredients) {
-      await this.ensureTripProduct(
+      const product = await this.ensureTripProduct(
         manager,
         tripId,
         {
@@ -1114,7 +1151,10 @@ export class TripMealsService {
         },
         owner,
       );
+      rows.push({ ingredient, product });
     }
+
+    return rows;
   }
 
   /** Эластичные доли кулька на продукты, которых в нём ещё нет. */
@@ -1229,6 +1269,11 @@ export class TripMealsService {
    * Рецепт не меняется — исключение живёт в строке приёма. Раскладка
    * вычитает ингредиент из состава и количеств, а доли пакетов по ушедшему
    * продукту чистятся. Пустой список — вернуть всё.
+   *
+   * Снимок адресуется своим id (`mealDishId`), а допустимые продукты берутся
+   * из **его состава**, а не из книги: рецепт могли поправить после того,
+   * как блюдо поставили в приём, и тогда книга и снимок расходятся. Чужой
+   * продукт — 400.
    */
   async setDishExclusions(
     userId: string,
@@ -1236,7 +1281,7 @@ export class TripMealsService {
     owner: MealOwner = null,
     dayIndex: number,
     kind: TripMealKind,
-    dishId: string,
+    mealDishId: string,
     productIds: number[],
   ): Promise<TripMealPlanDto> {
     await this.mutate(userId, id, owner, async (manager, trip) => {
@@ -1245,27 +1290,12 @@ export class TripMealsService {
         throw new NotFoundException('В приёме пока нет блюд');
       }
 
-      const row = await manager.findOne(TripMealDish, {
-        where: { mealId: meal.id, dishId },
-      });
-      if (!row) {
-        throw new NotFoundException('Это блюдо не в этом приёме');
-      }
+      const row = await this.findMealDish(manager, meal, mealDishId);
 
-      const ingredients = await manager.find(DishIngredient, {
-        where: { dishId },
-        relations: { product: true },
+      const ingredients = await manager.find(TripMealDishIngredient, {
+        where: { mealDishId: row.id },
       });
-      const idByName = await this.tripProductIdsByName(
-        manager,
-        trip.id,
-        owner,
-      );
-      const allowed = new Set(
-        ingredients
-          .map((ingredient) => idByName.get(ingredient.product.name))
-          .filter((productId): productId is number => productId !== undefined),
-      );
+      const allowed = new Set(ingredients.map((ingredient) => ingredient.tripProductId));
       const unique = [...new Set(productIds)];
       if (unique.some((productId) => !allowed.has(productId))) {
         throw new BadRequestException('Такого ингредиента нет в блюде');
@@ -1805,40 +1835,32 @@ export class TripMealsService {
     return owner === null ? IsNull() : owner;
   }
 
-  /** Продукты, видимые слою: общие всегда, свои — только владельцу. */
-  private productScope(
-    tripId: string,
-    owner: MealOwner,
-  ): FindOptionsWhere<TripProduct>[] {
-    const scope: FindOptionsWhere<TripProduct>[] = [
-      { tripId, ownerUserId: IsNull() },
-    ];
-    if (owner !== null) scope.push({ tripId, ownerUserId: owner });
-
-    return scope;
-  }
-
   /** Личный продукт чужого участника в план не поставить. */
   private productAllowed(product: TripProduct, owner: MealOwner): boolean {
     return product.ownerUserId === null || product.ownerUserId === owner;
   }
 
   /**
-   * Блюдо стоит в общей раскладке похода — значит, оно «общее»:
+   * Рецепт стоит в общей раскладке похода — значит, он «общий»:
    * участник с отдельным питанием берёт его в свой план, не заводя
    * рецепт заново.
+   *
+   * Ищется **снимок** с этим `source_dish_id` в общем слое
+   * (`meal.eater_user_id IS NULL`). У снимка без источника (рецепт удалён
+   * из книги) правила нет: связать его с книгой больше нечем, и чужое
+   * блюдо в личный слой так не поставить — это осознанный край.
    */
   private async isDishInCommonPlan(
     manager: EntityManager,
     tripId: string,
-    dishId: string,
+    sourceDishId: string,
   ): Promise<boolean> {
     return manager
       .createQueryBuilder(TripMealDish, 'mealDish')
       .innerJoin(TripMeal, 'meal', 'meal.id = mealDish.mealId')
       .where('meal.tripId = :tripId', { tripId })
       .andWhere('meal.eaterUserId IS NULL')
-      .andWhere('mealDish.dishId = :dishId', { dishId })
+      .andWhere('mealDish.sourceDishId = :sourceDishId', { sourceDishId })
       .getExists();
   }
 
@@ -2056,13 +2078,12 @@ export class TripMealsService {
 
     const dishes = await manager.find(TripMealDish, {
       where: { mealId: In(mealIds) },
-      relations: { dish: true },
       order: { id: 'ASC' },
     });
-    const dishIds = [...new Set(dishes.map((row) => row.dishId))];
-    const ingredients = dishIds.length
-      ? await manager.find(DishIngredient, {
-          where: { dishId: In(dishIds) },
+    const mealDishIds = dishes.map((row) => row.id);
+    const ingredients = mealDishIds.length
+      ? await manager.find(TripMealDishIngredient, {
+          where: { mealDishId: In(mealDishIds) },
           relations: { product: true },
           order: { id: 'ASC' },
         })
@@ -2073,28 +2094,10 @@ export class TripMealsService {
       relations: { product: true },
     });
 
-    // План живёт продуктами похода; справочник нужен только в рецептах.
-    // В личном слое видно и общее: своё имя важнее общего.
-    const tripProducts = await manager.find(TripProduct, {
-      where: this.productScope(trip.id, owner),
-    });
-    const tripProductsByName = new Map<string, TripProduct>();
-    for (const product of tripProducts) {
-      if (product.ownerUserId === null) {
-        tripProductsByName.set(product.name, product);
-      }
-    }
-    for (const product of tripProducts) {
-      if (product.ownerUserId !== null) {
-        tripProductsByName.set(product.name, product);
-      }
-    }
-
     const allocations = await manager.find(TripMealAllocation, {
       where: { mealId: In(mealIds) },
     });
 
-    const mealDishIds = dishes.map((row) => row.id);
     const exclusions = mealDishIds.length
       ? await manager.find(TripMealDishExclusion, {
           where: { mealDishId: In(mealDishIds) },
@@ -2107,11 +2110,11 @@ export class TripMealsService {
       exclusionsByDish.set(exclusion.mealDishId, set);
     }
 
-    const ingredientsByDish = new Map<number, DishIngredient[]>();
+    const ingredientsByDish = new Map<string, TripMealDishIngredient[]>();
     for (const ingredient of ingredients) {
-      const list = ingredientsByDish.get(Number(ingredient.dishId)) ?? [];
+      const list = ingredientsByDish.get(ingredient.mealDishId) ?? [];
       list.push(ingredient);
-      ingredientsByDish.set(Number(ingredient.dishId), list);
+      ingredientsByDish.set(ingredient.mealDishId, list);
     }
 
     return meals.map((meal) =>
@@ -2122,7 +2125,6 @@ export class TripMealsService {
         allocations: allocations.filter((row) => row.mealId === meal.id),
         exclusionsByDish,
         eaters,
-        tripProductsByName,
       }),
     );
   }
@@ -2131,48 +2133,42 @@ export class TripMealsService {
     meal: TripMeal,
     data: {
       dishes: TripMealDish[];
-      ingredientsByDish: Map<number, DishIngredient[]>;
+      ingredientsByDish: Map<string, TripMealDishIngredient[]>;
       lines: TripMealLine[];
       allocations: TripMealAllocation[];
       exclusionsByDish: Map<string, Set<number>>;
       eaters: TripEatersDto;
-      tripProductsByName: Map<string, TripProduct>;
     },
   ): TripMealDto {
     const products = new Map<number, ProductRow>();
     const dishDtos: TripMealDishDto[] = [];
 
-    for (const row of data.dishes) {
-      const dish = row.dish;
-      const ingredients = data.ingredientsByDish.get(Number(dish.id)) ?? [];
-      const excluded = data.exclusionsByDish.get(row.id) ?? new Set<number>();
+    for (const snapshot of data.dishes) {
+      const ingredients = data.ingredientsByDish.get(snapshot.id) ?? [];
+      const excluded =
+        data.exclusionsByDish.get(snapshot.id) ?? new Set<number>();
 
-      // Ингредиент рецепта ссылается на справочник; в плане он живёт
-      // продуктом похода с тем же именем.
-      const rows = ingredients
-        .map((ingredient) => ({
-          ingredient,
-          product: data.tripProductsByName.get(ingredient.product.name),
-        }))
-        .filter(
-          (row): row is { ingredient: DishIngredient; product: TripProduct } =>
-            row.product !== undefined,
-        );
-
+      // Состав снимка уже ссылается на продукты похода: книга рецептов
+      // в плане не читается вовсе. Название и заметка — тоже копии.
       dishDtos.push({
-        dishId: dish.id,
-        title: dish.title,
-        ingredients: rows.map(({ ingredient, product }) => ({
-          productId: product.id,
-          name: product.name,
-          unit: product.unit,
+        id: snapshot.id,
+        sourceDishId: snapshot.sourceDishId,
+        title: snapshot.title,
+        note: snapshot.note,
+        ingredients: ingredients.map((ingredient) => ({
+          productId: ingredient.product.id,
+          name: ingredient.product.name,
+          unit: ingredient.product.unit,
           amount: ingredient.amount,
+          // Граммы — вес продукта похода: amount × вес единицы.
+          grams: ingredient.amount * ingredient.product.weightPerUnitGrams,
           isMeat: ingredient.isMeat,
         })),
         excludedProductIds: [...excluded],
       });
 
-      for (const { ingredient, product } of rows) {
+      for (const ingredient of ingredients) {
+        const product = ingredient.product;
         if (excluded.has(product.id)) continue;
 
         const portion = ingredient.isMeat
@@ -2190,7 +2186,7 @@ export class TripMealsService {
 
         row.recipeAmount += recipeAmount;
         row.isMeat = row.isMeat || ingredient.isMeat;
-        row.fromDishes.add(dish.title);
+        row.fromDishes.add(snapshot.title);
         products.set(product.id, row);
       }
     }

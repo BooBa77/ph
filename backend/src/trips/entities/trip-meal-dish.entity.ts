@@ -12,19 +12,32 @@ import { Dish } from '../../meals/entities/dish.entity';
 import { TripMeal } from './trip-meal.entity';
 
 /**
- * Блюдо в приёме пищи.
+ * Блюдо в приёме пищи — **полный снимок рецепта**, а не ссылка (14.12.2026).
  *
- * Рецепт — блюдо из кулинарной книги (`dishes`): состав и вес на одного
- * человека. В походе количество = рецепт × едоков; мясные ингредиенты —
- * × (едоков − вегетарианцев). Копию рецепта не храним: блюдо поправили —
- * раскладка пересчиталась.
+ * До этого шага здесь лежал `dish_id` с `RESTRICT`, и блюдо в походе было
+ * живой ссылкой на книгу: правка рецепта переписывала и текущий, и
+ * прошедший поход. Заказчик решил иначе: правка и удаление рецепта в книге
+ * не меняют раскладку. Чтобы применить исправленный рецепт, его убирают
+ * из приёма и добавляют заново — новый снимок.
  *
- * `RESTRICT` на блюдо: удалить из книги блюдо, которое уже стоит в походе,
- * нельзя — приложение ответит понятным 409, а не потеряет блюдо из
- * раскладки молча.
+ * Поэтому `title` и `note` — копии на момент добавления, состав лежит
+ * в `trip_meal_dish_ingredients`, а `source_dish_id` — только происхождение:
+ *
+ * - по нему личная еда узнаёт, что рецепт стоит в общей раскладке похода
+ *   (правило «взять из общей раскладки»);
+ * - он обнуляется (`SET NULL`), когда рецепт удаляют из книги, — снимок
+ *   и правило при этом не ломаются.
+ *
+ * Частичный `UNIQUE (meal_id, source_dish_id)` не даёт поставить один
+ * и тот же рецепт дважды. У снимков без источника (`source_dish_id IS NULL`,
+ * например после удаления книги) уникальность не действует — их может быть
+ * несколько, и это нормально.
  */
 @Entity('trip_meal_dishes')
-@Index('UQ_trip_meal_dishes', ['mealId', 'dishId'], { unique: true })
+@Index('UQ_trip_meal_dishes_source', ['mealId', 'sourceDishId'], {
+  unique: true,
+  where: '"source_dish_id" IS NOT NULL',
+})
 export class TripMealDish {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -39,15 +52,24 @@ export class TripMealDish {
   })
   meal: TripMeal;
 
-  @Column({ name: 'dish_id', type: 'bigint' })
-  dishId: string;
+  /** Откуда пришёл рецепт; NULL — источник удалён из книги. */
+  @Column({ name: 'source_dish_id', type: 'bigint', nullable: true })
+  sourceDishId: string | null;
 
-  @ManyToOne(() => Dish, { onDelete: 'RESTRICT' })
+  @ManyToOne(() => Dish, { onDelete: 'SET NULL', nullable: true })
   @JoinColumn({
-    name: 'dish_id',
-    foreignKeyConstraintName: 'FK_trip_meal_dishes_dish',
+    name: 'source_dish_id',
+    foreignKeyConstraintName: 'FK_trip_meal_dishes_source_dish',
   })
-  dish: Dish;
+  sourceDish: Dish | null;
+
+  /** Название на момент добавления. */
+  @Column({ type: 'text' })
+  title: string;
+
+  /** Заметка (как готовить) на момент добавления. */
+  @Column({ type: 'text', nullable: true })
+  note: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
