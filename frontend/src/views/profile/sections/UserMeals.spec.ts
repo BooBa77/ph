@@ -237,11 +237,16 @@ describe('UserMeals', () => {
 
     const card = wrapper.get('[data-test="dish-card"]')
     expect((card.element as HTMLDetailsElement).open).toBe(true)
-    expect(card.get('[data-test="dish-card-title"]').text()).toBe('Каша с тушёнкой')
+    expect((card.get('[data-test="dish-title"]').element as HTMLInputElement).value).toBe(
+      'Каша с тушёнкой',
+    )
+    // Название одно на всю карточку: второго поля в теле нет.
+    expect(card.findAll('[data-test="dish-title"]')).toHaveLength(1)
 
     ;(card.element as HTMLDetailsElement).open = false
     await card.trigger('toggle')
 
+    expect(card.get('[data-test="dish-card-title"]').text()).toBe('Каша с тушёнкой')
     expect(
       JSON.parse(window.localStorage.getItem('ph.dishBook.open') ?? '{}'),
     ).toMatchObject({ 'dish:dish-1': false })

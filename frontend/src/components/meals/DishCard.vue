@@ -190,24 +190,37 @@ function saveAmount(ingredient: DishIngredient, event: Event): void {
       >
         <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-      <span class="min-w-0 flex-1 truncate text-base font-medium text-text" data-test="dish-card-title">
+
+      <!--
+        Название живёт ровно в одном месте: сверху. В свёрнутой карточке это
+        текст, в развёрнутой — поле правки. Второй input в теле давал
+        визуальный дубль «Борщевский / Борщевский» (замечание 14.12.2026).
+        Клик по полю не должен сворачивать карточку — отсюда `@click.stop`;
+        сворачивает шеврон.
+      -->
+      <input
+        v-if="open"
+        :value="dish.title"
+        type="text"
+        maxlength="120"
+        :disabled="busy"
+        aria-label="Название рецепта"
+        class="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1 py-1 text-base font-medium text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
+        data-test="dish-title"
+        @change="saveTitle"
+        @click.stop
+      />
+      <span
+        v-else
+        class="min-w-0 flex-1 truncate text-base font-medium text-text"
+        data-test="dish-card-title"
+      >
         {{ dish.title }}
       </span>
     </summary>
 
     <div class="flex min-w-0 flex-col gap-2 px-3 pb-3">
       <div class="flex flex-wrap items-center gap-2">
-        <input
-          :value="dish.title"
-          type="text"
-          maxlength="120"
-          :disabled="busy"
-          aria-label="Название рецепта"
-          class="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-base font-medium text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
-          data-test="dish-title"
-          @change="saveTitle"
-        />
-
         <select
           :value="currentGroup?.id ?? dish.groupId"
           :disabled="busy"
