@@ -28,7 +28,7 @@ import {
   movementColor,
   normalizeTrackUrl,
 } from './trip-tracks.link';
-import { TRACK_NAME_MAX } from './trip-tracks.types';
+import { TRACK_NAME_MAX, type TrackPhase } from './trip-tracks.types';
 import { TripsService } from './trips.service';
 
 /**
@@ -69,12 +69,18 @@ export class TripTracksService {
     private readonly nakarteTracks: NakarteTrackService,
   ) {}
 
-  /** Секция «Треки» для смотрящего: права, карта и видимые строки. */
+  /**
+   * Секция «Треки» для смотрящего: права, карта и видимые строки.
+   *
+   * С 14.12.2026 фазу задаёт сам поход: незавершённый показывает
+   * планируемые треки, завершённый — итоговые. Отменённому треки не
+   * нужны (409), как и раньше.
+   */
   async getTracks(userId: string, tripId: number): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
 
-    return this.build(userId, trip);
+    return this.build(userId, trip, phase);
   }
 
   /**
@@ -91,9 +97,17 @@ export class TripTracksService {
     dto: CreateTripTrackDto,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
 
-    await this.assertCanAdd(trip, userId);
+    if (phase === 'planned') {
+      this.assertOrganizer(
+        trip,
+        userId,
+        'Публиковать треки планируемого похода может только организатор',
+      );
+    } else {
+      await this.assertCanAdd(trip, userId);
+    }
 
     const name = normalizeName(dto.name);
     const nakarteUrl = normalizeTrackUrl(dto.nakarteUrl);
@@ -138,17 +152,18 @@ export class TripTracksService {
      * кто решает, — «на рассмотрении» у собственной строки выглядело бы
      * издевательством. Заодно карта появляется сразу после добавления.
      */
-    const autoApprove = trip.organizerUserId === userId;
+    const autoApprove = phase === 'planned' || trip.organizerUserId === userId;
 
     const inserted = returningRows<{ id: string }>(
       await this.dataSource.query(
         `INSERT INTO trip_tracks
-           (trip_id, author_user_id, name, nakarte_url, approved_at, approved_by)
-         VALUES ($1, $2, $3, $4,
-                 CASE WHEN $5::boolean THEN now() END,
-                 CASE WHEN $5::boolean THEN $2::uuid END)
+           (trip_id, author_user_id, name, nakarte_url, phase,
+            approved_at, approved_by)
+         VALUES ($1, $2, $3, $4, $5,
+                 CASE WHEN $6::boolean THEN now() END,
+                 CASE WHEN $6::boolean THEN $2::uuid END)
          RETURNING id`,
-        [trip.id, userId, name, nakarteUrl, autoApprove],
+        [trip.id, userId, name, nakarteUrl, phase, autoApprove],
       ),
     );
 
@@ -173,7 +188,7 @@ export class TripTracksService {
 
     this.events.emitTracks(String(trip.id), userId);
 
-    return this.build(userId, trip);
+    return this.build(userId, trip, phase);
   }
 
   /**
@@ -196,9 +211,17 @@ export class TripTracksService {
     file: Buffer,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
 
-    await this.assertCanAdd(trip, userId);
+    if (phase === 'planned') {
+      this.assertOrganizer(
+        trip,
+        userId,
+        'Публиковать треки планируемого похода может только организатор',
+      );
+    } else {
+      await this.assertCanAdd(trip, userId);
+    }
 
     const name = normalizeName(rawName ?? '');
     const text = file.toString('utf8');
@@ -218,17 +241,18 @@ export class TripTracksService {
       );
     }
 
-    const autoApprove = trip.organizerUserId === userId;
+    const autoApprove = phase === 'planned' || trip.organizerUserId === userId;
 
     const inserted = returningRows<{ id: string }>(
       await this.dataSource.query(
         `INSERT INTO trip_tracks
-           (trip_id, author_user_id, name, nakarte_url, approved_at, approved_by)
-         VALUES ($1, $2, $3, $4,
-                 CASE WHEN $5::boolean THEN now() END,
-                 CASE WHEN $5::boolean THEN $2::uuid END)
+           (trip_id, author_user_id, name, nakarte_url, phase,
+            approved_at, approved_by)
+         VALUES ($1, $2, $3, $4, $5,
+                 CASE WHEN $6::boolean THEN now() END,
+                 CASE WHEN $6::boolean THEN $2::uuid END)
          RETURNING id`,
-        [trip.id, userId, name, '', autoApprove],
+        [trip.id, userId, name, '', phase, autoApprove],
       ),
     );
 
@@ -254,7 +278,7 @@ export class TripTracksService {
 
     this.events.emitTracks(String(trip.id), userId);
 
-    return this.build(userId, trip);
+    return this.build(userId, trip, phase);
   }
 
   /**
@@ -267,7 +291,15 @@ export class TripTracksService {
     trackId: number,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
+
+    // Планируемые треки публикует сам организатор: принимать в них
+    // нечего, они уже видны гостям и участникам.
+    if (phase === 'planned') {
+      throw new ConflictException(
+        'Планируемый трек публикует организатор — принимать его не нужно',
+      );
+    }
 
     this.assertOrganizer(trip, userId);
 
@@ -288,11 +320,11 @@ export class TripTracksService {
 
     // Принятый трек должен быть на карте. Если при добавлении nakarte
     // не ответил и GPX не сохранился — пробуем ещё раз сейчас.
-    await this.ensureGpx(String(trip.id), String(trackId));
+    await this.ensureGpx(String(trip.id), String(trackId), phase);
 
     this.events.emitTracks(String(trip.id), userId);
 
-    return this.build(userId, trip);
+    return this.build(userId, trip, phase);
   }
 
   /**
@@ -315,9 +347,17 @@ export class TripTracksService {
     dto: UpdateTripTrackDto,
   ): Promise<TripTracksDto> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
 
-    const track = await this.findTrack(trip.id, trackId);
+    if (phase === 'planned') {
+      this.assertOrganizer(
+        trip,
+        userId,
+        'Править треки планируемого похода может только организатор',
+      );
+    }
+
+    const track = await this.findTrack(trip.id, trackId, phase);
 
     const isOrganizer = trip.organizerUserId === userId;
     const isAuthor = track.authorUserId === userId;
@@ -352,7 +392,7 @@ export class TripTracksService {
       sets.push(`movement_type = $${values.length}`);
     }
 
-    if (sets.length === 0) return this.build(userId, trip);
+    if (sets.length === 0) return this.build(userId, trip, phase);
 
     await this.dataSource.query(
       `UPDATE trip_tracks
@@ -363,7 +403,7 @@ export class TripTracksService {
 
     this.events.emitTracks(String(trip.id), userId);
 
-    return this.build(userId, trip);
+    return this.build(userId, trip, phase);
   }
 
   /**
@@ -378,16 +418,16 @@ export class TripTracksService {
     trackId: number,
   ): Promise<void> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
+    const phase = this.assertTracksAvailable(trip);
 
     this.assertOrganizer(trip, userId);
 
     const removed = returningRows<{ id: string }>(
       await this.dataSource.query(
         `DELETE FROM trip_tracks
-          WHERE id = $1 AND trip_id = $2
+          WHERE id = $1 AND trip_id = $2 AND phase = $3
           RETURNING id`,
-        [trackId, trip.id],
+        [trackId, trip.id, phase],
       ),
     );
 
@@ -420,8 +460,8 @@ export class TripTracksService {
     trackId: number,
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
-    this.assertCompleted(trip);
-    const track = await this.findTrack(trip.id, trackId);
+    const phase = this.assertTracksAvailable(trip);
+    const track = await this.findTrack(trip.id, trackId, phase);
 
     const isOrganizer = trip.organizerUserId === userId;
     const isAuthor = track.authorUserId === userId;
@@ -443,7 +483,11 @@ export class TripTracksService {
   }
 
 
-  private async build(userId: string, trip: Trip): Promise<TripTracksDto> {
+  private async build(
+    userId: string,
+    trip: Trip,
+    phase: TrackPhase,
+  ): Promise<TripTracksDto> {
     const participant = await this.dataSource.manager.findOne(TripParticipant, {
       where: { tripId: trip.id, userId },
     });
@@ -454,11 +498,19 @@ export class TripTracksService {
       participant.status !== 'declined' &&
       participant.status !== 'invited';
 
-    const canAdd = isOrganizer || isParticipant;
+    /**
+     * Планируемые треки публикует только организатор (14.12.2026):
+     * участники их видят и скачивают, но не добавляют. Итоговые — как
+     * раньше: добавляет любой активный участник.
+     */
+    const canAdd =
+      phase === 'planned' ? isOrganizer : isOrganizer || isParticipant;
 
-    const rows = await this.loadRows(trip.id);
+    const rows = await this.loadRows(trip.id, phase);
 
     const visible = rows.filter((row) => {
+      // Планируемые треки публичные: их видят все, кому виден поход.
+      if (phase === 'planned') return true;
       if (row.approvedAt !== null) return true;
       if (isOrganizer) return true;
 
@@ -517,11 +569,14 @@ export class TripTracksService {
 
     return {
       tripId: String(trip.id),
+      phase,
       canAdd,
       canManage: isOrganizer,
+      showDownloadHint:
+        phase === 'planned' && (isOrganizer || isParticipant),
       mapUrl,
       tracks: visible.map((row) =>
-        this.toDto(row, isOrganizer, userId, geometry.has(row.id)),
+        this.toDto(row, isOrganizer, userId, geometry.has(row.id), phase),
       ),
     };
   }
@@ -531,6 +586,7 @@ export class TripTracksService {
     canManage: boolean,
     viewerId: string,
     hasGpx: boolean,
+    phase: TrackPhase,
   ): TripTrackDto {
     return {
       id: String(row.id),
@@ -548,14 +604,19 @@ export class TripTracksService {
       approvedBy: row.approvedBy ?? null,
       canManage,
       // Объекты на треке указывает и его автор (12.12.2026): он знает
-      // часть маршрута лучше, чем кто-либо. Способ перемещения — отдельно.
-      canEdit: canManage || row.authorUserId === viewerId,
+      // часть маршрута лучше, чем кто-либо. У планируемого трека автор —
+      // организатор, и правит его только он (14.12.2026).
+      canEdit:
+        canManage || (phase === 'result' && row.authorUserId === viewerId),
       // Геометрия сохранена у нас: можно скачать GPX и рисовать карту.
       hasGpx,
     };
   }
 
-  private async loadRows(tripId: string): Promise<TrackRow[]> {
+  private async loadRows(
+    tripId: string,
+    phase: TrackPhase,
+  ): Promise<TrackRow[]> {
     return (await this.dataSource.query(
       `SELECT t.id,
               t.name,
@@ -571,14 +632,16 @@ export class TripTracksService {
          FROM trip_tracks t
          JOIN users u ON u.id = t.author_user_id
         WHERE t.trip_id = $1
+          AND t.phase = $2
         ORDER BY t.approved_at ASC NULLS LAST, t.created_at ASC, t.id ASC`,
-      [tripId],
+      [tripId, phase],
     )) as TrackRow[];
   }
 
   private async findTrack(
     tripId: string,
     trackId: number,
+    phase: TrackPhase,
   ): Promise<{
     id: string;
     name: string;
@@ -600,8 +663,8 @@ export class TripTracksService {
                 approved_at     AS "approvedAt",
                 author_user_id  AS "authorUserId"
            FROM trip_tracks
-          WHERE id = $1 AND trip_id = $2`,
-        [trackId, tripId],
+          WHERE id = $1 AND trip_id = $2 AND phase = $3`,
+        [trackId, tripId, phase],
       ),
     );
 
@@ -659,12 +722,16 @@ export class TripTracksService {
    * При принятии пробуем ещё раз: принятый трек должен попасть на карту.
    * Повторяемость важнее скорости — файл пишется один раз.
    */
-  private async ensureGpx(tripId: string, trackId: string): Promise<void> {
+  private async ensureGpx(
+    tripId: string,
+    trackId: string,
+    phase: TrackPhase,
+  ): Promise<void> {
     try {
       const existing = await this.storage.readTrackGpx(tripId, trackId);
       if (existing !== null) return;
 
-      const track = await this.findTrack(tripId, Number(trackId));
+      const track = await this.findTrack(tripId, Number(trackId), phase);
       const key = extractTrackKeys(track.nakarteUrl)[0];
       if (key === undefined) return;
 
@@ -686,20 +753,21 @@ export class TripTracksService {
   }
 
   /**
-   * Треки — только у завершённого похода (12.12.2026).
+   * Фаза треков по состоянию похода (14.12.2026).
    *
-   * Заказчик: «Отменённым походам альманахи, обложек и треков не нужны,
-   * даже по кнопке». Секция «Гостевой» показывается после завершения,
-   * поэтому и API отвечает 409 отменённому и незавершённому походу.
+   * Незавершённый поход показывает планируемые треки, завершённый —
+   * итоговые. Отменённому треки не нужны: заказчик 12.12.2026 сказал,
+   * что у отменённого похода «альманахи, обложек и треков не нужны,
+   * даже по кнопке», поэтому API отвечает 409.
    */
-  private assertCompleted(trip: Trip): void {
-    if (trip.completedAt !== null) return;
+  private assertTracksAvailable(trip: Trip): TrackPhase {
+    if (trip.cancelledAt != null) {
+      throw new ConflictException(
+        'Поход отменён: треки в нём не ведутся',
+      );
+    }
 
-    throw new ConflictException(
-      trip.cancelledAt !== null
-        ? 'Поход отменён: треки в нём не ведутся'
-        : 'Треки доступны после завершения похода',
-    );
+    return trip.completedAt != null ? 'result' : 'planned';
   }
 
   /** Добавляет любой участник, кроме отказавшегося и приглашённого гостя. */
@@ -722,12 +790,14 @@ export class TripTracksService {
   }
 
   /** Одобряет, ставит способ перемещения и удаляет только автор похода. */
-  private assertOrganizer(trip: Trip, userId: string): void {
+  private assertOrganizer(
+    trip: Trip,
+    userId: string,
+    message = 'Принимать, ставить способ и удалять треки может только автор похода',
+  ): void {
     if (trip.organizerUserId === userId) return;
 
-    throw new ForbiddenException(
-      'Принимать, ставить способ и удалять треки может только автор похода',
-    );
+    throw new ForbiddenException(message);
   }
 }
 

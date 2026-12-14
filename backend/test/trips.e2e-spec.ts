@@ -5210,4 +5210,228 @@ describe('Походы (e2e)', () => {
       expect(text).toContain('Файловый трек');
     });
   });
+
+  /**
+   * Треки планируемого похода (14.12.2026, миграция 135).
+   *
+   * Заказчик: организатор публикует их теми же механизмами, что и после
+   * похода; видят гости и участники; подпись «как скачать» — участникам;
+   * при завершении и отмене планируемые треки удаляются, а после
+   * завершения показывается существующая секция результатов.
+   */
+  describe('треки планируемого похода (14.12.2026)', () => {
+    let plannedTripId: string;
+    let plannedTrackId: string;
+    const DAY = 24 * 60 * 60 * 1000;
+
+    const plannedGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test">
+  <trk><name>Планируемая пешка</name><trkseg>
+    <trkpt lat="51.5" lon="103.6"/>
+    <trkpt lat="51.6" lon="103.7"/>
+  </trkseg></trk>
+</gpx>`;
+
+    beforeAll(async () => {
+      const created = await createTrip({
+        announcement: 'Треки планируемого похода',
+      });
+      plannedTripId = created.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${plannedTripId}/requests`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ direction: 'invite', userId: applicantId })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${plannedTripId}/requests/${applicantId}/accept`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ status: 'going' })
+        .expect(200);
+    });
+
+    it('организатор публикует, гости и участники видят, участник не добавляет', async () => {
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${plannedTripId}/tracks/gpx`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .field('name', 'Планируемая пешка')
+        .attach('file', Buffer.from(plannedGpx), 'planned.gpx')
+        .expect(200);
+
+      expect(added.body.phase).toBe('planned');
+      expect(added.body.canAdd).toBe(true);
+      expect(added.body.canManage).toBe(true);
+      // Организатор — участник похода, подпись ему тоже положена.
+      expect(added.body.showDownloadHint).toBe(true);
+      expect(added.body.tracks).toHaveLength(1);
+      expect(added.body.tracks[0]).toMatchObject({
+        name: 'Планируемая пешка',
+        approvedBy: userId,
+        canEdit: true,
+        hasGpx: true,
+      });
+      expect(added.body.tracks[0].approvedAt).toEqual(expect.any(String));
+      expect(added.body.mapUrl).not.toBeNull();
+      plannedTrackId = added.body.tracks[0].id as string;
+
+      // Гость видит список, карту и может скачать GPX; подписи ему нет.
+      const guest = await request(app.getHttpServer())
+        .get(`/api/trips/${plannedTripId}/tracks`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+
+      expect(guest.body.phase).toBe('planned');
+      expect(guest.body.canAdd).toBe(false);
+      expect(guest.body.canManage).toBe(false);
+      expect(guest.body.showDownloadHint).toBe(false);
+      expect(guest.body.tracks).toHaveLength(1);
+      expect(guest.body.tracks[0].id).toBe(plannedTrackId);
+      expect(guest.body.tracks[0].canEdit).toBe(false);
+
+      const downloaded = await request(app.getHttpServer())
+        .get(`/api/trips/${plannedTripId}/tracks/${plannedTrackId}/gpx`)
+        .set('Authorization', `Bearer ${strangerToken}`)
+        .expect(200);
+      expect(downloaded.headers['content-type']).toContain('gpx');
+
+      // Участник видит подпись «как скачать», но публиковать не может.
+      const member = await request(app.getHttpServer())
+        .get(`/api/trips/${plannedTripId}/tracks`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(200);
+
+      expect(member.body.phase).toBe('planned');
+      expect(member.body.canAdd).toBe(false);
+      expect(member.body.canManage).toBe(false);
+      expect(member.body.showDownloadHint).toBe(true);
+      expect(member.body.tracks).toHaveLength(1);
+      expect(member.body.tracks[0].canEdit).toBe(false);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${plannedTripId}/tracks`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({
+          name: 'Чужой планируемый',
+          nakarteUrl: 'https://nakarte.me/#nktl=guest_KEY',
+        })
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .patch(`/api/trips/${plannedTripId}/tracks/${plannedTrackId}`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .send({ description: '[[object:49]]' })
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .delete(`/api/trips/${plannedTripId}/tracks/${plannedTrackId}`)
+        .set('Authorization', `Bearer ${applicantToken}`)
+        .expect(403);
+
+      // Планируемый трек уже виден всем — принимать его нечего.
+      await request(app.getHttpServer())
+        .post(`/api/trips/${plannedTripId}/tracks/${plannedTrackId}/approve`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(409);
+    });
+
+    it('у «Мечты» организатор тоже публикует планируемый трек', async () => {
+      const created = await createTrip({
+        status: 'idea',
+        announcement: 'Мечта с треком',
+      });
+      const ideaTripId = created.body.id as string;
+
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${ideaTripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          name: 'Мечтательная пешка',
+          nakarteUrl: 'https://nakarte.me/#nktl=idea_KEY',
+        })
+        .expect(200);
+
+      expect(added.body.phase).toBe('planned');
+      expect(added.body.canAdd).toBe(true);
+      expect(added.body.canManage).toBe(true);
+      expect(added.body.tracks).toHaveLength(1);
+    });
+
+    it('при завершении похода планируемые треки удаляются, показывается result', async () => {
+      const created = await createTrip({
+        status: 'decided',
+        announcement: 'Завершаем с планируемым треком',
+        startsAt: new Date(Date.now() - 5 * DAY).toISOString(),
+        endsAt: new Date(Date.now() - DAY).toISOString(),
+      });
+      const tripId = created.body.id as string;
+
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/tracks/gpx`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .field('name', 'Планируемый к завершению')
+        .attach('file', Buffer.from(plannedGpx), 'planned.gpx')
+        .expect(200);
+
+      expect(added.body.phase).toBe('planned');
+      expect(added.body.tracks).toHaveLength(1);
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/complete`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const remaining = await dataSource.query(
+        `SELECT count(*)::int AS count
+           FROM trip_tracks
+          WHERE trip_id = $1 AND phase = 'planned'`,
+        [tripId],
+      );
+      expect(remaining[0].count).toBe(0);
+
+      const after = await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(after.body.phase).toBe('result');
+      expect(after.body.tracks).toEqual([]);
+    });
+
+    it('при отмене похода планируемые треки удаляются, секция отвечает 409', async () => {
+      const created = await createTrip({
+        announcement: 'Отменяем с планируемым треком',
+      });
+      const tripId = created.body.id as string;
+
+      const added = await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          name: 'Планируемый к отмене',
+          nakarteUrl: 'https://nakarte.me/#nktl=cancel_KEY',
+        })
+        .expect(200);
+
+      expect(added.body.phase).toBe('planned');
+
+      await request(app.getHttpServer())
+        .post(`/api/trips/${tripId}/cancel`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      const remaining = await dataSource.query(
+        `SELECT count(*)::int AS count
+           FROM trip_tracks
+          WHERE trip_id = $1 AND phase = 'planned'`,
+        [tripId],
+      );
+      expect(remaining[0].count).toBe(0);
+
+      await request(app.getHttpServer())
+        .get(`/api/trips/${tripId}/tracks`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(409);
+    });
+  });
 });

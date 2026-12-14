@@ -18,6 +18,18 @@ export const TRACK_MOVEMENT_TYPES = [
 export type TrackMovementType = (typeof TRACK_MOVEMENT_TYPES)[number];
 
 /**
+ * Фаза трека (14.12.2026).
+ *
+ * `planned` — трек планируемого похода: организатор публикует его до
+ * завершения, видят гости и участники. `result` — итоговый трек после
+ * похода. При `complete()` и `cancel()` планируемые строки и их GPX
+ * удаляются; завершённый поход показывает только `result`.
+ */
+export const TRACK_PHASES = ['planned', 'result'] as const;
+
+export type TrackPhase = (typeof TRACK_PHASES)[number];
+
+/**
  * Подписи для интерфейса. На сервере нужны только в ответе и в проверке,
  * но держим рядом с кодами: новая строка без подписи — сразу видно.
  */

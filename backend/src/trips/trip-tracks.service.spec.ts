@@ -73,9 +73,14 @@ describe('TripTracksService', () => {
     manager = { findOne: vi.fn() };
     dataSource = { manager, query: vi.fn().mockResolvedValue([]) };
     trips = {
+      // По умолчанию — завершённый поход: прежние тесты треков
+      // проверяют итоговую фазу (`result`). Планируемая фаза — в тестах
+      // ниже через `openTrip()`.
       getVisibleTrip: vi.fn().mockResolvedValue({
         id: TRIP_ID,
         organizerUserId: AUTHOR,
+        completedAt: '2026-12-12T10:00:00.000Z',
+        cancelledAt: null,
       }),
     };
     events = { emitTracks: vi.fn() };
@@ -100,6 +105,16 @@ describe('TripTracksService', () => {
     manager.findOne.mockImplementation(async (entity: unknown) =>
       entity === TripParticipant && status !== null ? { status } : null,
     );
+  }
+
+  /** Незавершённый поход: секция показывает планируемые треки. */
+  function openTrip(): void {
+    trips.getVisibleTrip.mockResolvedValue({
+      id: TRIP_ID,
+      organizerUserId: AUTHOR,
+      completedAt: null,
+      cancelledAt: null,
+    });
   }
 
   /** Ответы базы: список треков. */
@@ -190,7 +205,8 @@ describe('TripTracksService', () => {
         MEMBER,
         'Пешая часть',
         'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
-        // Трек участника ждёт решения автора похода.
+        // Завершённый поход: итоговая фаза, трек участника ждёт решения.
+        'result',
         false,
       ],
     );
@@ -221,6 +237,7 @@ describe('TripTracksService', () => {
         AUTHOR,
         'Пешая часть',
         'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        'result',
         // Автор похода сам решает — трек сразу принят и попадает на карту.
         true,
       ],
@@ -344,7 +361,7 @@ describe('TripTracksService', () => {
 
     expect(dataSource.query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO trip_tracks'),
-      [TRIP_ID, MEMBER, 'Файл', '', false],
+      [TRIP_ID, MEMBER, 'Файл', '', 'result', false],
     );
     expect(storage.saveTrackGpx).toHaveBeenCalledWith(
       TRIP_ID,
@@ -628,5 +645,120 @@ describe('TripTracksService', () => {
       service.remove(MEMBER, Number(TRIP_ID), 5),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(events.emitTracks).not.toHaveBeenCalled();
+  });
+
+  it('планируемый поход: гость видит треки и скачивает, подписи нет', async () => {
+    openTrip();
+    participant(null);
+    rows([
+      row({
+        id: '1',
+        authorUserId: AUTHOR,
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+      }),
+    ]);
+
+    const section = await service.getTracks(
+      '7f1f0f1e-1111-4111-8111-111111111111',
+      Number(TRIP_ID),
+    );
+
+    expect(section.phase).toBe('planned');
+    expect(section.canAdd).toBe(false);
+    expect(section.canManage).toBe(false);
+    // Скачивание гостю доступно, а подпись «как скачать» — участнику.
+    expect(section.showDownloadHint).toBe(false);
+    expect(section.tracks).toHaveLength(1);
+    expect(section.tracks[0]?.canEdit).toBe(false);
+    expect(section.mapUrl).toContain('nktl=walk_KEY');
+  });
+
+  it('планируемый поход: участник видит подпись, но добавить не может', async () => {
+    openTrip();
+    participant('going');
+    rows([
+      row({
+        id: '1',
+        authorUserId: AUTHOR,
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+      }),
+    ]);
+
+    const section = await service.getTracks(MEMBER, Number(TRIP_ID));
+
+    expect(section.phase).toBe('planned');
+    expect(section.canAdd).toBe(false);
+    expect(section.canManage).toBe(false);
+    expect(section.showDownloadHint).toBe(true);
+    expect(section.tracks[0]?.canEdit).toBe(false);
+
+    await expect(
+      service.addTrack(MEMBER, Number(TRIP_ID), {
+        name: 'Сплав',
+        nakarteUrl: 'https://nakarte.me/#nktl=raft_KEY',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      expect.anything(),
+    );
+  });
+
+  it('планируемый поход: организатор публикует трек сразу принятым', async () => {
+    openTrip();
+    participant(null);
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO trip_tracks')) return [{ id: '9' }];
+      if (sql.includes('FROM trip_tracks t')) {
+        return [
+          row({
+            id: '9',
+            authorUserId: AUTHOR,
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: AUTHOR,
+          }),
+        ];
+      }
+      return [];
+    });
+
+    const section = await service.addTrack(AUTHOR, Number(TRIP_ID), {
+      name: 'Пешая часть',
+      nakarteUrl: 'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+    });
+
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO trip_tracks'),
+      [
+        TRIP_ID,
+        AUTHOR,
+        'Пешая часть',
+        'https://nakarte.me/#m=12/51.5/103.6&nktl=walk_KEY',
+        'planned',
+        true,
+      ],
+    );
+    expect(section.phase).toBe('planned');
+    expect(section.canAdd).toBe(true);
+    expect(section.canManage).toBe(true);
+    expect(section.showDownloadHint).toBe(true);
+    expect(section.tracks[0]).toMatchObject({
+      canManage: true,
+      canEdit: true,
+      approvedAt: '2026-12-12T09:00:00.000Z',
+    });
+    expect(section.mapUrl).not.toBeNull();
+  });
+
+  it('планируемый трек принимать не нужно — 409', async () => {
+    openTrip();
+    participant(null);
+
+    await expect(
+      service.approve(AUTHOR, Number(TRIP_ID), 5),
+    ).rejects.toThrow('Планируемый трек публикует организатор');
   });
 });

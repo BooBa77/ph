@@ -127,6 +127,7 @@ import {
 import { localDayRange, nextWeekendRange, previousWeekendRange } from './weekend';
 import { tripNameOf } from './trip-name';
 import { TripEventsService } from './trip-events.service';
+import { StorageService } from '../storage/storage.service';
 import { ConversationsService } from './conversations.service';
 import { NotificationsService } from './notifications.service';
 import { readTripCacheState } from './trip-cache-state';
@@ -328,6 +329,12 @@ export class TripsService {
      * о новом сообщении из вкладки чата.
      */
     private readonly notifications: NotificationsService,
+    /**
+     * GPX планируемых треков удаляются вместе с походом (14.12.2026):
+     * при завершении и отмене строки `trip_tracks.phase='planned'` уходят
+     * в транзакции, а файлы — после коммита, как и остальные файлы домена.
+     */
+    private readonly storage: StorageService,
   ) {}
 
   /**
@@ -2704,6 +2711,7 @@ export class TripsService {
     // Объект-держатель: присваивание внутри транзакции TypeScript не видит
     // у локальной переменной и сужает её до `null`.
     const completed: { trip: Trip | null } = { trip: null };
+    const plannedTrackIds: string[] = [];
 
     const response = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findOwnedTrip(manager, userId, id);
@@ -2749,6 +2757,15 @@ export class TripsService {
        */
       await this.dropManualObjectVisits(manager, String(trip.id));
 
+      /**
+       * Треки планируемого похода больше не нужны (14.12.2026): поход
+       * состоялся, показывается существующая секция треков-результатов.
+       * Строки уходят в той же транзакции, файлы — после коммита.
+       */
+      plannedTrackIds.push(
+        ...(await this.dropPlannedTracks(manager, String(trip.id))),
+      );
+
       // Типы — не персистентное поле: без этого ответ был бы беднее,
       // чем `GET /trips/:id`, и шапка потеряла бы подписи до перезахода.
       await this.fillTypes(manager, [saved]);
@@ -2757,6 +2774,8 @@ export class TripsService {
 
       return TripResponseDto.from(saved);
     });
+
+    await this.removeTrackFiles(String(id), plannedTrackIds);
 
     /**
      * Альманах собирается сам (12.12.2026).
@@ -2786,6 +2805,49 @@ export class TripsService {
     this.events.emitTrip(String(id), userId);
 
     return response;
+  }
+
+  /**
+   * Удалить строки планируемых треков похода (14.12.2026).
+   *
+   * Вызывается в транзакциях `complete()` и `cancel()`: возвращает id
+   * удалённых строк, чтобы после коммита убрать их GPX. Итоговые треки
+   * (`phase='result'`) не трогаем — у завершённого похода они и есть
+   * секция результатов.
+   */
+  private async dropPlannedTracks(
+    manager: EntityManager,
+    tripId: string,
+  ): Promise<string[]> {
+    const rows = (await manager.query(
+      `DELETE FROM trip_tracks
+        WHERE trip_id = $1 AND phase = 'planned'
+        RETURNING id`,
+      [tripId],
+    )) as Array<{ id: string }>;
+
+    return rows.map((row) => String(row.id));
+  }
+
+  /**
+   * Убрать GPX удалённых планируемых треков после коммита.
+   *
+   * Ошибка файла не должна отменять завершение или отмену похода: строки
+   * уже удалены, а оставшийся файл — мусор в хранилище, не данные похода.
+   */
+  private async removeTrackFiles(
+    tripId: string,
+    trackIds: readonly string[],
+  ): Promise<void> {
+    await Promise.all(
+      trackIds.map(async (trackId) => {
+        try {
+          await this.storage.deleteTrackGpx(tripId, trackId);
+        } catch {
+          // см. комментарий выше: строки уже нет, повторить уборку нечем.
+        }
+      }),
+    );
   }
 
   /**
@@ -2837,8 +2899,8 @@ export class TripsService {
    * человека, что поход уже отменён.
    */
   async cancel(userId: string, id: number): Promise<TripResponseDto> {
-    const { response, notificationRecipients } = await this.dataSource.transaction(
-      async (manager) => {
+    const { response, notificationRecipients, plannedTrackIds } =
+      await this.dataSource.transaction(async (manager) => {
         const trip = await this.findOwnedTrip(manager, userId, id);
 
         assertTripOpen(trip);
@@ -2849,6 +2911,16 @@ export class TripsService {
 
         trip.cancelledAt = new Date();
         const saved = await manager.save(trip);
+
+        /**
+         * Отменённому походу треки не нужны (12.12.2026), а планируемые
+         * треки без похода — тем более (14.12.2026). Удаляем вместе с
+         * отменой; файлы — после коммита.
+         */
+        const plannedTrackIds = await this.dropPlannedTracks(
+          manager,
+          String(saved.id),
+        );
 
         /**
          * Карточка `trip_cancelled` (§3.3) — активному составу без автора.
@@ -2867,9 +2939,14 @@ export class TripsService {
           },
         );
 
-        return { response: TripResponseDto.from(saved), notificationRecipients };
-      },
-    );
+        return {
+          response: TripResponseDto.from(saved),
+          notificationRecipients,
+          plannedTrackIds,
+        };
+      });
+
+    await this.removeTrackFiles(String(id), plannedTrackIds);
 
     // Шапка и меню вкладок на открытом экране перечитывают поход: правки
     // закрылись, «Редактировать» и «Завершить» должны исчезнуть сразу.

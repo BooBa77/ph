@@ -14,7 +14,9 @@ import { User } from '../../users/entities/user.entity';
 import { Trip } from './trip.entity';
 import {
   TRACK_MOVEMENT_TYPES,
+  TRACK_PHASES,
   type TrackMovementType,
+  type TrackPhase,
 } from '../trip-tracks.types';
 
 /**
@@ -47,6 +49,10 @@ import {
   'chk_trip_tracks_movement',
   `"movement_type" IN (${sqlValues(TRACK_MOVEMENT_TYPES)})`,
 )
+@Check(
+  'chk_trip_tracks_phase',
+  `"phase" IN (${sqlValues(TRACK_PHASES)})`,
+)
 export class TripTrack {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -76,6 +82,17 @@ export class TripTrack {
 
   @Column({ name: 'nakarte_url', type: 'text' })
   nakarteUrl: string;
+
+  /**
+   * Фаза трека (14.12.2026). `planned` — трек до похода, `result` —
+   * итоговый после завершения. Старые строки получили `result` миграцией.
+   */
+  @Column({
+    type: 'varchar',
+    length: 16,
+    default: 'result',
+  })
+  phase: TrackPhase;
 
   @Column({
     name: 'movement_type',

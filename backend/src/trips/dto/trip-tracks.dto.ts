@@ -10,8 +10,10 @@ import {
   TRACK_DESCRIPTION_MAX,
   TRACK_MOVEMENT_TYPES,
   TRACK_NAME_MAX,
+  TRACK_PHASES,
   TRACK_URL_MAX,
   type TrackMovementType,
+  type TrackPhase,
 } from '../trip-tracks.types';
 
 /**
@@ -110,8 +112,28 @@ export class TripTracksDto {
   @ApiProperty({ description: 'Id похода' })
   tripId: string;
 
+  /**
+   * Фаза секции (14.12.2026): у незавершённого похода — `planned`,
+   * у завершённого — `result`. Один и тот же экран показывает ту,
+   * которую вернул сервер.
+   */
+  @ApiProperty({
+    description: 'Фаза треков: planned — до похода, result — после',
+    enum: TRACK_PHASES,
+  })
+  phase: TrackPhase;
+
   @ApiProperty({ description: 'Смотрящий может добавить трек' })
   canAdd: boolean;
+
+  /**
+   * Подпись «как скачать трек» (14.12.2026): её видят только участники
+   * планируемого похода. Скачать GPX при этом может и гость.
+   */
+  @ApiProperty({
+    description: 'Показать участнику подпись, как скачать планируемый трек',
+  })
+  showDownloadHint: boolean;
 
   @ApiProperty({ description: 'Смотрящий — автор похода: одобряет и удаляет' })
   canManage: boolean;
