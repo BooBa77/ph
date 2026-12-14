@@ -176,6 +176,19 @@ export class PublicActivityTripDto {
 }
 
 /**
+ * Кулинарная книга в публичном профиле (14.12.2026).
+ *
+ * Пока только цифра: по ней вкладка «Кулинарная книга» решает, показывать
+ * ли себя. Сами рецепты приезжают отдельным `GET /users/:id/dishes` —
+ * они тяжелее (состав и вес), и грузить их всем, кто открыл профиль,
+ * незачем. Ключ называется `dishes`: фронт ждёт `dishes.publishedCount`.
+ */
+export class PublicDishesDto {
+  @ApiProperty({ description: 'Сколько рецептов человек опубликовал', example: 2 })
+  publishedCount: number;
+}
+
+/**
  * Ответ `GET /api/users/:id/public-sections`.
  *
  * Один запрос на все публичные разделы: страница профиля и её подразделы
@@ -238,4 +251,10 @@ export class UserPublicSectionsDto {
     type: () => PublicTracesDto,
   })
   traces: PublicTracesDto;
+
+  @ApiProperty({
+    description: 'Опубликованные рецепты: по счётчику показывается вкладка книги',
+    type: () => PublicDishesDto,
+  })
+  dishes: PublicDishesDto;
 }

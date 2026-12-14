@@ -85,11 +85,24 @@ export class UserPublicProfileDto {
   @ApiProperty({ description: 'Сколько объектов создал человек', example: 3 })
   objectsCount: number;
 
+  /**
+   * Сколько рецептов человек опубликовал (14.12.2026).
+   *
+   * Заказчик: вкладка «Кулинарная книга» в чужом профиле показывается,
+   * только если там есть что смотреть. Считается прямо в запросе профиля
+   * по той же причине, что и `objectsCount`: меню решает видимость пункта
+   * по ответу `GET /users/:id`, второго запроса ради цифры не нужно.
+   * Неопубликованные рецепты не считаются — их не видит никто.
+   */
+  @ApiProperty({ description: 'Сколько рецептов опубликовал человек', example: 2 })
+  publishedDishesCount: number;
+
   static from(
     user: User,
     isSelf: boolean,
     hasSharedTrip = false,
     objectsCount = 0,
+    publishedDishesCount = 0,
   ): UserPublicProfileDto {
     return {
       id: user.id,
@@ -100,6 +113,7 @@ export class UserPublicProfileDto {
       isSelf,
       hasSharedTrip,
       objectsCount,
+      publishedDishesCount,
     };
   }
 }

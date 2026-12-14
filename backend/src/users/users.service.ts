@@ -130,6 +130,26 @@ export class UsersService {
   }
 
   /**
+   * Сколько рецептов человек опубликовал (14.12.2026).
+   *
+   * Публичный профиль показывает вкладку «Кулинарная книга» только при
+   * ненулевом счётчике. Считаем по `dishes.is_published`, а не по размеру
+   * ответа `GET /users/:id/dishes`: цифра нужна раньше, чем откроется
+   * вкладка, и без запроса за самими рецептами. Неопубликованные не видны
+   * никому и в счёт не входят.
+   */
+  async countPublishedDishes(userId: string): Promise<number> {
+    const rows: Array<{ count: number }> = await this.dataSource.query(
+      `SELECT count(*)::int AS count
+         FROM dishes
+        WHERE owner_user_id = $1 AND is_published = true`,
+      [userId],
+    );
+
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  /**
    * Создать пользователя.
    *
    * @param data — данные профиля

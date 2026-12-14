@@ -10,6 +10,7 @@ import {
 import { SportExperienceResponseDto } from './dto/sport-experience-response.dto';
 import { SportExperience } from './entities/sport-experience.entity';
 import { TracesService } from './traces.service';
+import { UsersService } from './users.service';
 import type { TripStatus } from '../trips/trip.types';
 import { tripVisibleToViewerSql } from '../trips/trip-visibility';
 
@@ -148,6 +149,7 @@ export class PublicSectionsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly traces: TracesService,
+    private readonly users: UsersService,
   ) {}
 
   /**
@@ -171,6 +173,7 @@ export class PublicSectionsService {
       sportExperience,
       activityTrips,
       traces,
+      publishedDishesCount,
     ] = await Promise.all([
       this.tripsOf(params),
       isSelf ? Promise.resolve([] as TripRow[]) : this.sharedTripsOf(params),
@@ -178,6 +181,7 @@ export class PublicSectionsService {
       this.sportExperienceOf(personUserId),
       this.activityTripsOf(params),
       this.traces.tracesOf(viewerUserId, personUserId),
+      this.users.countPublishedDishes(personUserId),
     ]);
 
     return {
@@ -187,6 +191,7 @@ export class PublicSectionsService {
       sportExperience: SportExperienceResponseDto.from(sportExperience),
       activityTrips: activityTrips.map((row) => this.toActivityTrip(row)),
       traces,
+      dishes: { publishedCount: publishedDishesCount },
     };
   }
 

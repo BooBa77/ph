@@ -74,6 +74,14 @@ const PRODUCTS = [
   { name: 'Картофель', unit: 'g', weightPerUnitGrams: 1 },
   { name: 'Лук', unit: 'g', weightPerUnitGrams: 1 },
   { name: 'Морковь', unit: 'g', weightPerUnitGrams: 1 },
+
+  // Стартовые рецепты книги (14.12.2026). Те же строки идемпотентно
+  // вставляет миграция 132: стартовые не должны зависеть от того,
+  // запускали ли сид.
+  { name: 'Сушёный лук', unit: 'g', weightPerUnitGrams: 1 },
+  { name: 'Кириешки', unit: 'pack', weightPerUnitGrams: 40 },
+  { name: 'Фасоль консервированная', unit: 'can', weightPerUnitGrams: 400 },
+  { name: 'Майонез', unit: 'g', weightPerUnitGrams: 1 },
 ];
 
 const client = new pg.Client({ connectionString: url });

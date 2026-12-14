@@ -18,6 +18,7 @@ import { TracesService } from './traces.service';
 import { AvatarService } from './avatar.service';
 import { UsersController } from './users.controller';
 import { StorageModule } from '../storage/storage.module';
+import { MealsModule } from '../meals/meals.module';
 
 /**
  * Люди и родные.
@@ -43,6 +44,10 @@ import { StorageModule } from '../storage/storage.module';
       UserGroupMember,
     ]),
     StorageModule,
+    // Опубликованные рецепты в чужом профиле (14.12.2026): `GET
+    // /users/:id/dishes` собирает `MealsService`. Модуль питания про
+    // пользователей ничего не знает, поэтому цикла нет.
+    MealsModule,
   ],
   controllers: [UsersController],
   providers: [

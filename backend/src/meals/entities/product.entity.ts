@@ -50,6 +50,18 @@ export class Product {
   @Column({ name: 'weight_per_unit_grams', type: 'int' })
   weightPerUnitGrams: number;
 
+  /**
+   * Продукт в справочнике (админка 14.12.2026).
+   *
+   * Архивный продукт не предлагается в поиске и не выбирается в рецепт,
+   * но старые рецепты и походы продолжают считаться: физического удаления
+   * нет. Вес можно менять (рецепты пересчитаются, прошлые походы — нет:
+   * в них свои копии продуктов), единицу — только пока продукт нигде
+   * не используется.
+   */
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

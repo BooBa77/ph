@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
@@ -29,6 +30,10 @@ import {
   UpdateDishDto,
   UpdateIngredientDto,
 } from './dto/meal.dto';
+import {
+  DishSearchListDto,
+  DishSearchQueryDto,
+} from './dto/dish-search.dto';
 import { MealsService } from './meals.service';
 
 /**
@@ -48,6 +53,22 @@ export class DishesController {
   @ApiOkResponse({ type: DishListDto })
   async list(@CurrentUser() authUser: AuthUser): Promise<DishListDto> {
     return this.mealsService.listDishes(authUser.id);
+  }
+
+  /**
+   * Поиск по опубликованным чужим блюдам.
+   *
+   * Объявлен до `:id`-маршрутов: литеральный путь `search` иначе попал бы
+   * в `ParseIntPipe` и вернул 400 вместо списка.
+   */
+  @Get('search')
+  @ApiOperation({ summary: 'Поиск опубликованных блюд' })
+  @ApiOkResponse({ type: DishSearchListDto })
+  async search(
+    @CurrentUser() authUser: AuthUser,
+    @Query() query: DishSearchQueryDto,
+  ): Promise<DishSearchListDto> {
+    return this.mealsService.searchDishes(authUser.id, query);
   }
 
   /** Новое блюдо. Состав добавляется по продуктам. */
@@ -83,6 +104,51 @@ export class DishesController {
     @Param('id', ParseIntPipe) id: number,
   ): Promise<void> {
     return this.mealsService.deleteDish(authUser.id, id);
+  }
+
+  /**
+   * Взять копию чужого опубликованного блюда.
+   *
+   * Своё — 400, неопубликованное чужое — 404 (его для смотрящего нет).
+   * Копий сколько угодно; рейтинг источника считает людей, а не копии.
+   */
+  @Post(':id/copy')
+  @ApiOperation({ summary: 'Скопировать опубликованное блюдо' })
+  @ApiCreatedResponse({ type: DishDto })
+  async copy(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<DishDto> {
+    return this.mealsService.copyDish(authUser.id, id);
+  }
+
+  /**
+   * Поставить дизлайк опубликованному чужому блюду.
+   *
+   * 200, а не 201: это переключатель, а не создание сущности — фронт
+   * обновляет счётчик по ответу.
+   */
+  @Post(':id/dislike')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Поставить дизлайк' })
+  @ApiOkResponse({ description: 'Рейтинг и состояние дизлайка' })
+  async dislike(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<{ rating: number; isDisliked: boolean }> {
+    return this.mealsService.setDislike(authUser.id, id, true);
+  }
+
+  /** Снять дизлайк. */
+  @Delete(':id/dislike')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Снять дизлайк' })
+  @ApiOkResponse({ description: 'Рейтинг и состояние дизлайка' })
+  async undislike(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<{ rating: number; isDisliked: boolean }> {
+    return this.mealsService.setDislike(authUser.id, id, false);
   }
 
   /**

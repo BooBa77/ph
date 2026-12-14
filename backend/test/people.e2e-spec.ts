@@ -267,14 +267,38 @@ describe('Публичный профиль (e2e)', () => {
       .expect(200);
 
     // Точечно по ключам: аллергии, диета, спортивный опыт и служебные
-    // поля — не для чужих глаз.
+    // поля — не для чужих глаз. `objectsCount` и `publishedDishesCount`
+    // здесь с 06.12.2026 и 14.12.2026: по ним меню решает, показывать ли
+    // пункты «Объекты» и «Кулинарная книга».
     expect(Object.keys(response.body).sort()).toEqual(
-      ['avatarUrl', 'createdAt', 'displayName', 'hasSharedTrip', 'id', 'isSelf', 'location'].sort(),
+      [
+        'avatarUrl',
+        'createdAt',
+        'displayName',
+        'hasSharedTrip',
+        'id',
+        'isSelf',
+        'location',
+        'objectsCount',
+        'publishedDishesCount',
+      ].sort(),
     );
     expect(response.body).not.toHaveProperty('allergies');
     expect(response.body).not.toHaveProperty('isVegetarian');
     expect(response.body).not.toHaveProperty('sportExperience');
     expect(response.body).not.toHaveProperty('deletedAt');
+  });
+
+  it('счётчики профиля — числа, а не флаги', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/users/${ownerId}`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+
+    // У человека в этом тесте нет опубликованных рецептов: вкладка
+    // «Кулинарная книга» не покажется, но поле есть всегда.
+    expect(response.body.publishedDishesCount).toBe(0);
+    expect(typeof response.body.objectsCount).toBe('number');
   });
 
   it('свой профиль помечен isSelf', async () => {
@@ -349,6 +373,11 @@ describe('Публичный профиль (e2e)', () => {
     ]);
     expect(body.tripMates[0].tripsCount).toBe(1);
     expect(body.tripMates[0].displayName).toBeTruthy();
+
+    // Кулинарная книга (14.12.2026): пока только счётчик опубликованного —
+    // по нему фронт показывает вкладку. Сами рецепты приезжают отдельным
+    // `GET /users/:id/dishes`.
+    expect(body.dishes).toEqual({ publishedCount: 0 });
 
     // В карточке только публичная выжимка: сумм и залога нет.
     expect(Object.keys(body.trips[0]).sort()).toEqual(

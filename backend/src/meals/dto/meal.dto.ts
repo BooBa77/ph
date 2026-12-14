@@ -6,6 +6,7 @@ import { PRODUCT_UNITS } from '../meal.types';
 import type { Dish } from '../entities/dish.entity';
 import type { DishIngredient } from '../entities/dish-ingredient.entity';
 import type { Product } from '../entities/product.entity';
+import { DishGroupDto } from './dish-group.dto';
 
 /** Продукт справочника. */
 export class ProductDto {
@@ -25,7 +26,7 @@ export class ProductDto {
   @ApiProperty({ description: 'Вес одной единицы, граммы', example: 340 })
   weightPerUnitGrams: number;
 
-  static from(product: Product): ProductDto {
+  static from(product: Pick<Product, 'id' | 'name' | 'unit' | 'weightPerUnitGrams'>): ProductDto {
     return {
       id: product.id,
       name: product.name,
@@ -86,6 +87,12 @@ export class DishIngredientDto {
  *
  * `totalGrams` считает бэкенд, а не клиент: та же формула нужна раскладке
  * (Ф7), и две копии однажды разошлись бы.
+ *
+ * С 14.12.2026 карточка знает и о книге: в какой группе лежит рецепт,
+ * опубликован ли он и как его оценили. `rating` не хранится числом —
+ * считается из `downloaded_by` и `disliked_by` при чтении. Флаги
+ * `isDownloaded`/`isDisliked` — **относительно смотрящего**: один и тот же
+ * рецепт двум людям отвечает по-разному, и это правильно.
  */
 export class DishDto {
   @ApiProperty({ description: 'Id блюда', example: '4' })
@@ -97,6 +104,37 @@ export class DishDto {
   @ApiProperty({ description: 'Заметка', nullable: true })
   note: string | null;
 
+  @ApiProperty({ description: 'Группа книги', example: 3 })
+  groupId: number;
+
+  @ApiProperty({ description: 'Опубликовано — видно другим', example: false })
+  isPublished: boolean;
+
+  @ApiProperty({
+    description: 'Когда опубликовано. null — не публиковали',
+    nullable: true,
+    example: null,
+  })
+  publishedAt: string | null;
+
+  @ApiProperty({
+    description: 'Рейтинг: сколько взяли копию минус сколько не понравилось',
+    example: 2,
+  })
+  rating: number;
+
+  @ApiProperty({
+    description: 'Смотрящий уже брал копию этого блюда',
+    example: false,
+  })
+  isDownloaded: boolean;
+
+  @ApiProperty({
+    description: 'Смотрящий поставил дизлайк',
+    example: false,
+  })
+  isDisliked: boolean;
+
   @ApiProperty({ description: 'Состав', type: [DishIngredientDto] })
   ingredients: DishIngredientDto[];
 
@@ -106,24 +144,51 @@ export class DishDto {
   @ApiProperty({ description: 'Создан', example: '2026-10-21T08:00:00.000Z' })
   createdAt: string;
 
-  static from(dish: Dish, ingredients: DishIngredient[]): DishDto {
+  static from(
+    dish: Dish,
+    ingredients: DishIngredient[],
+    viewerUserId: string,
+  ): DishDto {
     const rows = ingredients.map((ingredient) => DishIngredientDto.from(ingredient));
+    const downloadedBy = dish.downloadedBy ?? [];
+    const dislikedBy = dish.dislikedBy ?? [];
 
     return {
       id: dish.id,
       title: dish.title,
       note: dish.note,
+      groupId: dish.groupId,
+      isPublished: dish.isPublished ?? false,
+      publishedAt:
+        dish.publishedAt === null || dish.publishedAt === undefined
+          ? null
+          : new Date(dish.publishedAt).toISOString(),
+      rating: downloadedBy.length - dislikedBy.length,
+      isDownloaded: downloadedBy.includes(viewerUserId),
+      isDisliked: dislikedBy.includes(viewerUserId),
       ingredients: rows,
       totalGrams: rows.reduce((sum, row) => sum + row.grams, 0),
-      createdAt: dish.createdAt.toISOString(),
+      createdAt: new Date(dish.createdAt).toISOString(),
     };
   }
 }
 
-/** Мои блюда. */
+/**
+ * Мои блюда вместе с книгой.
+ *
+ * Группы и `defaultGroupId` приезжают тем же ответом: экран книги — это
+ * один экран, и второй запрос за группами дал бы два состояния загрузки
+ * на одном экране. Поле `dishes` осталось прежним — контракт не ломается.
+ */
 export class DishListDto {
   @ApiProperty({ description: 'Блюда', type: [DishDto] })
   dishes: DishDto[];
+
+  @ApiProperty({ description: 'Группы книги', type: [DishGroupDto] })
+  groups: DishGroupDto[];
+
+  @ApiProperty({ description: 'Группа «Прочее»', example: 16 })
+  defaultGroupId: number;
 }
 
 /** Тело `POST /api/dishes`. */
@@ -136,6 +201,16 @@ export class CreateDishDto {
   @IsString({ message: 'Название должно быть строкой' })
   @MaxLength(120, { message: 'Название не должно превышать 120 символов' })
   title: string;
+
+  @ApiProperty({
+    description: 'Группа книги. Не задано — «Прочее»',
+    example: 12,
+    required: false,
+  })
+  @IsOptional()
+  @IsInt({ message: 'Группа должна быть id из книги' })
+  @Min(1, { message: 'Группа должна быть id из книги' })
+  groupId?: number;
 }
 
 /** Тело `PATCH /api/dishes/:id`. */
@@ -156,6 +231,25 @@ export class UpdateDishDto {
   @IsString({ message: 'Заметка должна быть строкой' })
   @MaxLength(500, { message: 'Заметка не должна превышать 500 символов' })
   note?: string | null;
+
+  @ApiProperty({
+    description: 'Перенести в другую группу книги',
+    example: 14,
+    required: false,
+  })
+  @IsOptional()
+  @IsInt({ message: 'Группа должна быть id из книги' })
+  @Min(1, { message: 'Группа должна быть id из книги' })
+  groupId?: number;
+
+  @ApiProperty({
+    description:
+      'Публикация: true — только в четырёх системных группах и с составом; false — снять',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'Публикация должна быть true или false' })
+  isPublished?: boolean;
 }
 
 /** Тело `POST /api/dishes/:id/ingredients`. */

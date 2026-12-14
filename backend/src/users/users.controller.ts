@@ -38,6 +38,8 @@ import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { UserResponseDto } from './dto/user-response.dto';
 import { UserPublicProfileDto } from './dto/user-public.dto';
 import { UserPublicSectionsDto } from './dto/user-public-sections.dto';
+import { UserPublicDishesDto } from '../meals/dto/public-dishes.dto';
+import { MealsService } from '../meals/meals.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UploadAvatarDto } from './dto/upload-avatar.dto';
 import {
@@ -91,6 +93,7 @@ export class UsersController {
     private readonly virtualClaims: VirtualClaimService,
     private readonly publicSections: PublicSectionsService,
     private readonly userGroups: UserGroupsService,
+    private readonly meals: MealsService,
   ) {}
 
   /**
@@ -237,6 +240,36 @@ export class UsersController {
   }
 
   /**
+   * Опубликованные рецепты человека по системным группам (14.12.2026).
+   *
+   * Вкладка «Кулинарная книга» в чужом профиле. Только опубликованное
+   * и только системные группы автора: личные группы — внутренняя
+   * раскладка книги. Пустые группы не отдаются, вкладку показывает
+   * `publishedDishesCount` из `GET /users/:id`.
+   *
+   * Роут объявлен **до** `GET :id`: `:id/dishes` и `:id` — разные пути,
+   * но порядок держим рядом с `:id/public-sections`, чтобы литеральные
+   * сегменты не оказались ниже параметрического.
+   *
+   * 404 — как у публичного профиля: удалённый или человек без аккаунта
+   * не существует для постороннего.
+   */
+  @Get(':id/dishes')
+  @ApiOperation({ summary: 'Опубликованные рецепты человека' })
+  @ApiOkResponse({ type: UserPublicDishesDto })
+  async getPublicDishes(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<UserPublicDishesDto> {
+    const user = await this.usersService.findById(id);
+    if (!user || user.deletedAt !== null || user.isVirtual) {
+      throw new NotFoundException('Пользователь не найден');
+    }
+
+    return this.meals.dishesOfUser(user.id, authUser.id);
+  }
+
+  /**
    * Публичный профиль человека — для страницы «Контакты».
    *
    * Отдаёт **не** свой профиль: ни пищевых ограничений, ни аллергий,
@@ -273,11 +306,19 @@ export class UsersController {
     // (06.12.2026): пустой раздел в чужом профиле — обманка.
     const objectsCount = await this.usersService.countCreatedObjects(user.id);
 
+    // То же для «Кулинарной книги» (14.12.2026): вкладка появляется, только
+    // когда человек что-то опубликовал. Неопубликованные рецепты не видны
+    // никому и в счёт не входят.
+    const publishedDishesCount = await this.usersService.countPublishedDishes(
+      user.id,
+    );
+
     return UserPublicProfileDto.from(
       user,
       isSelf,
       hasSharedTrip,
       objectsCount,
+      publishedDishesCount,
     );
   }
 
