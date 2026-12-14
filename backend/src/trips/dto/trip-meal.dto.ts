@@ -29,7 +29,7 @@ import {
   type TripMealPackageKind,
 } from '../trip.types';
 
-/** Ингредиент блюда в раскладке — на одного человека. */
+/** Ингредиент блюда в раскладке — количество в приёме. */
 export class TripMealIngredientDto {
   @ApiProperty({ description: 'Id продукта похода', example: 7 })
   productId: number;
@@ -40,12 +40,16 @@ export class TripMealIngredientDto {
   @ApiProperty({ description: 'Единица продукта', enum: PRODUCT_UNITS })
   unit: ProductUnit;
 
-  @ApiProperty({ description: 'Количество на человека', example: 80 })
+  @ApiProperty({
+    description:
+      'Количество в приёме: ceil(рецепт × едоков), мясное — без вегетарианцев',
+    example: 160,
+  })
   amount: number;
 
   @ApiProperty({
-    description: 'Вес на человека: количество × вес единицы продукта похода',
-    example: 80,
+    description: 'Вес в приёме: количество × вес единицы продукта похода',
+    example: 160,
   })
   grams: number;
 
@@ -148,7 +152,8 @@ export class TripMealProductDto {
   weightPerUnitGrams: number;
 
   @ApiProperty({
-    description: 'Сколько дали рецепты (рецепт × едоков; мясное — без вегетарианцев)',
+    description:
+      'Сколько дали рецепты: ceil(рецепт × едоков) по каждому ингредиенту; мясное — без вегетарианцев',
     example: 480,
   })
   recipeAmount: number;

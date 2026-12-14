@@ -414,8 +414,8 @@ describe('Питание похода (e2e)', () => {
 
     canId = (
       await dataSource.query(
-        `INSERT INTO products (name, unit, weight_per_unit_grams)
-         VALUES ($1, 'can', 340) RETURNING id`,
+        `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
+         VALUES ($1, 'can', 340, true) RETURNING id`,
         [canName],
       )
     )[0].id;
@@ -462,7 +462,7 @@ describe('Питание похода (e2e)', () => {
       `/api/dishes/${organizerDishId}/ingredients`,
       organizerToken,
     )
-      .send({ productId: canId, amount: 100, isMeat: true })
+      .send({ productId: canId, amount: 0.3 })
       .expect(201);
 
     const memberDish = await call('post', '/api/dishes', memberToken)
@@ -532,17 +532,21 @@ describe('Питание похода (e2e)', () => {
     );
     expect(
       snapshot.ingredients.find((row) => row.name === gramName),
-    ).toMatchObject({ amount: 80, grams: 80, isMeat: false });
+    ).toMatchObject({ amount: 160, grams: 160, isMeat: false });
+    // Тушёнка — на одного (второй едок вегетарианец): 0,3 × 1 = 0,3 → 1 банка.
+    expect(
+      snapshot.ingredients.find((row) => row.name === canName),
+    ).toMatchObject({ amount: 1, grams: 340, isMeat: true });
 
-    // Крупа — на двоих: 80 × 2 = 160. Тушёнка — на одного: 100 × (2−1) = 100.
+    // Крупа — на двоих: 80 × 2 = 160. Тушёнка — на одного: 0,3 × (2−1) → 1.
     expect(productOf(plan, gramName)).toMatchObject({
       recipeAmount: 160,
       amount: 160,
       isMeat: false,
     });
     expect(productOf(plan, canName)).toMatchObject({
-      recipeAmount: 100,
-      amount: 100,
+      recipeAmount: 1,
+      amount: 1,
       isMeat: true,
     });
   });
@@ -715,13 +719,13 @@ describe('Питание похода (e2e)', () => {
     ).toBe(true);
 
     // Крупа: 80 (каша) + 50 (салат) на одного = 130 рецептовых
-    // и 200 ручных (строка абсолютная) = 330. Тушёнка: 100 × 1 = 100.
+    // и 200 ручных (строка абсолютная) = 330. Тушёнка: 0,3 × 1 → 1 банка.
     expect(productOf(plan, gramName)).toMatchObject({
       recipeAmount: 130,
       manualAmount: 200,
       amount: 330,
     });
-    expect(productOf(plan, canName)).toMatchObject({ amount: 100 });
+    expect(productOf(plan, canName)).toMatchObject({ amount: 1 });
   });
 
   it('приём без данных исчезает: убрали блюда и строку', async () => {
@@ -1368,24 +1372,44 @@ describe('Питание похода (e2e)', () => {
         products: Array<{ name: string; amount: number }>;
       }>).find((row) => row.dayIndex === 1 && row.kind === 'breakfast')!;
 
-      // Количества — на одного: 80, а не 80 × 2. Мясное у вегетарианки — 0.
+      // Количества — на одного: 80, а не 80 × 2. Мясного в личной еде
+      // вегетарианца нет вовсе: не «0 банок», а ни ингредиента, ни продукта.
       expect(meal.products.find((row) => row.name === gramName)).toMatchObject({
         amount: 80,
       });
-      expect(meal.products.find((row) => row.name === canName)).toMatchObject({
-        amount: 0,
-      });
+      expect(meal.products.some((row) => row.name === canName)).toBe(false);
+      expect(snapshot.ingredients.map((row) => row.name)).toEqual([gramName]);
     });
+
+    it('личная еда вегетарианца: мясное не показывается, количество округлено вверх', async () => {
+      const plan = await readMyPlan(memberToken);
+      const meal = (plan.meals as Array<{
+        dayIndex: number;
+        kind: string;
+        dishes: Array<{
+          title: string;
+          ingredients: Array<{ name: string; amount: number; isMeat: boolean }>;
+        }>;
+        products: Array<{ name: string; amount: number; isMeat: boolean }>;
+      }>).find((row) => row.dayIndex === 1 && row.kind === 'breakfast')!;
+
+      const dish = meal.dishes.find((row) => row.title === organizerDishTitle)!;
+      // Состав — только немясное; 0,3 банки не висит рядом с нулевым итогом.
+      expect(dish.ingredients.map((row) => row.name)).toEqual([gramName]);
+      expect(dish.ingredients[0]).toMatchObject({ amount: 80, isMeat: false });
+      expect(meal.products.some((row) => row.isMeat)).toBe(false);
+    });
+
     it('ингредиент блюда убирается в моём приёме и возвращается', async () => {
-      // В личном завтраке стоит общее блюдо: мясное вегетарианке не нужно.
-      const canId = await tripProductId(canName);
+      // В личном завтраке стоит общее блюдо: убираем видимую крупу.
+      const gramTripId = await tripProductId(gramName);
 
       const response = await call(
         'put',
         `/api/trips/${tripId}/my-meals/1/breakfast/dishes/${myBreakfastDishId}/exclusions`,
         memberToken,
       )
-        .send({ productIds: [canId] })
+        .send({ productIds: [gramTripId] })
         .expect(200);
 
       const meal = (response.body.meals as Array<{
@@ -1402,8 +1426,8 @@ describe('Питание похода (e2e)', () => {
       expect(
         meal.dishes.find((row) => row.id === myBreakfastDishId)
           ?.excludedProductIds,
-      ).toEqual([canId]);
-      expect(meal.products.some((row) => row.productId === canId)).toBe(false);
+      ).toEqual([gramTripId]);
+      expect(meal.products.some((row) => row.productId === gramTripId)).toBe(false);
 
       // Возврат: продукт снова в моём плане, рецепт не менялся.
       const back = await call(
@@ -1429,7 +1453,7 @@ describe('Питание похода (e2e)', () => {
         mealBack.dishes.find((row) => row.id === myBreakfastDishId)
           ?.excludedProductIds,
       ).toEqual([]);
-      expect(mealBack.products.some((row) => row.productId === canId)).toBe(
+      expect(mealBack.products.some((row) => row.productId === gramTripId)).toBe(
         true,
       );
     });

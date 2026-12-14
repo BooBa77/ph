@@ -565,7 +565,9 @@ export class TripMealsService {
       for (const { ingredient, product } of rows) {
         const row = byProduct.get(product.id) ?? { amount: 0, isMeat: false };
         row.amount += ingredient.amount;
-        row.isMeat = row.isMeat || ingredient.isMeat;
+        // Мясность — из справочника на момент снимка: дальше флаг продукта
+        // может измениться, но прошлый поход уже не переписывается.
+        row.isMeat = row.isMeat || ingredient.product.isMeat;
         byProduct.set(product.id, row);
       }
 
@@ -2212,6 +2214,10 @@ export class TripMealsService {
         allocations: allocations.filter((row) => row.mealId === meal.id),
         exclusionsByDish,
         eaters,
+        // Личная еда вегетарианца: мясные ингредиенты и продукты ему
+        // не показываем вовсе. Раньше они висели с нулём, и состав
+        // показывал «0,3 банки» при нулевом итоге (замечание 14.12.2026).
+        hideMeat: owner !== null && eaters.vegetarians > 0,
       }),
     );
   }
@@ -2225,15 +2231,35 @@ export class TripMealsService {
       allocations: TripMealAllocation[];
       exclusionsByDish: Map<string, Set<number>>;
       eaters: TripEatersDto;
+      /** Личный слой вегетарианца: мясного не показываем вовсе. */
+      hideMeat: boolean;
     },
   ): TripMealDto {
     const products = new Map<number, ProductRow>();
     const dishDtos: TripMealDishDto[] = [];
 
     for (const snapshot of data.dishes) {
-      const ingredients = data.ingredientsByDish.get(snapshot.id) ?? [];
+      const ingredients = (data.ingredientsByDish.get(snapshot.id) ?? []).filter(
+        (ingredient) => !(data.hideMeat && ingredient.isMeat),
+      );
       const excluded =
         data.exclusionsByDish.get(snapshot.id) ?? new Set<number>();
+
+      /**
+       * Количество в приёме — округлённое вверх, а не рецепт на человека.
+       *
+       * Заказчик 14.12.2026: состав показывал «0,3 банки», а строка продукта
+       * и итог — 0. Теперь состав и раскладка считают одним правилом:
+       * `ceil(рецепт × едоков)`, мясное — на едоков без вегетарианцев.
+       * Для 0,3 банки на одного это одна банка и в составе, и в покупках.
+       */
+      const mealAmount = (ingredient: TripMealDishIngredient): number => {
+        const portion = ingredient.isMeat
+          ? Math.max(0, data.eaters.total - data.eaters.vegetarians)
+          : data.eaters.total;
+
+        return Math.ceil(ingredient.amount * portion);
+      };
 
       // Состав снимка уже ссылается на продукты похода: книга рецептов
       // в плане не читается вовсе. Название и заметка — тоже копии.
@@ -2242,15 +2268,19 @@ export class TripMealsService {
         sourceDishId: snapshot.sourceDishId,
         title: snapshot.title,
         note: snapshot.note,
-        ingredients: ingredients.map((ingredient) => ({
-          productId: ingredient.product.id,
-          name: ingredient.product.name,
-          unit: ingredient.product.unit,
-          amount: ingredient.amount,
-          // Граммы — вес продукта похода: amount × вес единицы.
-          grams: ingredient.amount * ingredient.product.weightPerUnitGrams,
-          isMeat: ingredient.isMeat,
-        })),
+        ingredients: ingredients.map((ingredient) => {
+          const amount = mealAmount(ingredient);
+
+          return {
+            productId: ingredient.product.id,
+            name: ingredient.product.name,
+            unit: ingredient.product.unit,
+            amount,
+            // Граммы — вес продукта похода: количество в приёме × вес единицы.
+            grams: amount * ingredient.product.weightPerUnitGrams,
+            isMeat: ingredient.isMeat,
+          };
+        }),
         excludedProductIds: [...excluded],
       });
 
@@ -2258,10 +2288,9 @@ export class TripMealsService {
         const product = ingredient.product;
         if (excluded.has(product.id)) continue;
 
-        const portion = ingredient.isMeat
-          ? Math.max(0, data.eaters.total - data.eaters.vegetarians)
-          : data.eaters.total;
-        const recipeAmount = ingredient.amount * portion;
+        const amount = mealAmount(ingredient);
+        // Ноль в приём не идёт: у вегетарианца мясное не покупается.
+        if (amount <= 0) continue;
 
         const row = products.get(product.id) ?? {
           product,
@@ -2271,7 +2300,7 @@ export class TripMealsService {
           fromDishes: new Set<string>(),
         };
 
-        row.recipeAmount += recipeAmount;
+        row.recipeAmount += amount;
         row.isMeat = row.isMeat || ingredient.isMeat;
         row.fromDishes.add(snapshot.title);
         products.set(product.id, row);
@@ -2301,9 +2330,9 @@ export class TripMealsService {
     const productDtos: TripMealProductDto[] = [...products.values()]
       .sort((left, right) => left.product.name.localeCompare(right.product.name))
       .map((row) => {
-        // В походе не бывает полутора банок: рецепт дробный, а количество
-        // в приёме — целое, округлённое вверх (0,33 × 4 = 1,32 → 2).
-        const recipeAmount = Math.ceil(row.recipeAmount);
+        // `recipeAmount` уже целый: округление идёт по каждому ингредиенту
+        // снимка, поэтому состав и строка продукта совпадают.
+        const recipeAmount = row.recipeAmount;
         const amount = recipeAmount + row.manualAmount;
         const rows = allocationsByProduct.get(row.product.id) ?? [];
         const fixed = rows
@@ -2325,7 +2354,7 @@ export class TripMealsService {
           name: row.product.name,
           unit: row.product.unit,
           weightPerUnitGrams: row.product.weightPerUnitGrams,
-          recipeAmount: row.recipeAmount,
+          recipeAmount,
           manualAmount: row.manualAmount,
           amount,
           isMeat: row.isMeat,
