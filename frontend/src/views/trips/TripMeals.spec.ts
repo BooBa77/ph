@@ -158,10 +158,19 @@ function plan(): TripMealPlan {
         form: 'cook',
         dishes: [
           {
-            dishId: 'd1',
+            id: 'd1',
+            sourceDishId: 'd1',
             title: 'Каша',
+            note: 'варить 15 минут',
             ingredients: [
-              { productId: 1, name: 'Крупа', unit: 'g', amount: 80, isMeat: false },
+              {
+                productId: 1,
+                name: 'Крупа',
+                unit: 'g',
+                amount: 80,
+                grams: 80,
+                isMeat: false,
+              },
             ],
             excludedProductIds: [],
           },
@@ -314,11 +323,27 @@ function myPlan(): TripMealPlan {
         form: 'cook',
         dishes: [
           {
-            dishId: 'dm1',
+            id: 'dm1',
+            sourceDishId: 'dm1',
             title: 'Мой суп',
+            note: null,
             ingredients: [
-              { productId: 11, name: 'Сыр', unit: 'g', amount: 40, isMeat: false },
-              { productId: 13, name: 'Соль', unit: 'g', amount: 5, isMeat: false },
+              {
+                productId: 11,
+                name: 'Сыр',
+                unit: 'g',
+                amount: 40,
+                grams: 40,
+                isMeat: false,
+              },
+              {
+                productId: 13,
+                name: 'Соль',
+                unit: 'g',
+                amount: 5,
+                grams: 5,
+                isMeat: false,
+              },
             ],
             excludedProductIds: [],
           },
@@ -499,6 +524,27 @@ describe('TripMeals', () => {
     await flushPromises()
 
     expect(mocks.addMealDish).toHaveBeenCalledWith('7', 1, 'lunch', 'd2')
+  })
+
+  it('в карточке блюда показывает заметку снимка', async () => {
+    const wrapper = await mountMeals()
+
+    const note = wrapper.find('[data-test="meal-dish-note"]')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toBe('варить 15 минут')
+  })
+
+  it('общее блюдо из раскладки берётся в личный приём по id рецепта', async () => {
+    const wrapper = await mountMeals()
+
+    // В общей раскладке стоит снимок d1 с sourceDishId 'd1'; в личный слой
+    // добавляется рецепт, поэтому в списке — id источника, а не снимка.
+    await wrapper
+      .find('[data-test="my-meal-dish-select-1-breakfast"]')
+      .setValue('d1')
+    await flushPromises()
+
+    expect(mocks.addMyMealDish).toHaveBeenCalledWith('7', 1, 'breakfast', 'd1')
   })
 
   it('без права правки нет ни формы, ни добавления', async () => {
@@ -1089,6 +1135,7 @@ describe('TripMeals', () => {
       name: 'Соль',
       unit: 'g',
       amount: 5,
+      grams: 5,
       isMeat: false,
     })
     currentPlan.meals[0]!.products.push({

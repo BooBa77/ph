@@ -371,20 +371,27 @@ async function toggleVirtualDiet(
 }
 
 /**
- * Блюда, которые уже стоят в общей раскладке.
+ * Рецепты, которые уже стоят в общей раскладке.
  *
  * Их можно взять в свою еду: рецепт группы — общий, даже если книга
  * рецептов у каждого своя. Поэтому личный слой не прячет то, что готовит
  * весь поход.
+ *
+ * Снимок помнит, из какого рецепта он сделан (`sourceDishId`), и в личный
+ * приём добавляется именно рецепт — сервер снова скопирует его состав.
+ * Снимок без источника (рецепт удалили из книги) предлагать нечего:
+ * добавлять в приём нечего, а название уже есть в своих блюдах.
  */
 const sharedDishes = computed(() => {
   const rows = new Map<string, string>()
 
   for (const meal of plan.value?.meals ?? []) {
-    for (const dish of meal.dishes) rows.set(dish.dishId, dish.title)
+    for (const dish of meal.dishes) {
+      if (dish.sourceDishId !== null) rows.set(dish.sourceDishId, dish.title)
+    }
   }
 
-  return [...rows].map(([dishId, title]) => ({ dishId, title }))
+  return [...rows].map(([sourceDishId, title]) => ({ sourceDishId, title }))
 })
 
 const start = computed(() =>
@@ -448,19 +455,19 @@ function toggleDishIngredient(
     dish.ingredients.every((row) => excluded.includes(row.productId))
 
   if (emptied) {
-    void run(`${dish.dishId}:empty`, () =>
-      removeMealDish(props.trip.id, dayIndex, kind, dish.dishId),
+    void run(`${dish.id}:empty`, () =>
+      removeMealDish(props.trip.id, dayIndex, kind, dish.id),
     )
 
     return
   }
 
-  void run(`${dish.dishId}:${productId}:exclude`, () =>
+  void run(`${dish.id}:${productId}:exclude`, () =>
     setMealDishExclusions(
       props.trip.id,
       dayIndex,
       kind,
-      dish.dishId,
+      dish.id,
       excluded,
     ),
   )
@@ -512,20 +519,25 @@ function changeForm(meal: TripMeal, form: TripMealForm) {
 
 function addDish(dayIndex: number, kind: TripMealKind) {
   const key = mealKey(dayIndex, kind)
-  const dishId = dishDraft(key)
-  if (!dishId) return
+  const recipeId = dishDraft(key)
+  if (!recipeId) return
 
   void run(`${key}:dish`, async () => {
-    const next = await addMealDish(props.trip.id, dayIndex, kind, dishId)
+    const next = await addMealDish(props.trip.id, dayIndex, kind, recipeId)
     dishDrafts.value[key] = ''
 
     return next
   })
 }
 
-function removeDish(dayIndex: number, kind: TripMealKind, dishId: string) {
-  void run(`${mealKey(dayIndex, kind)}:dish:${dishId}`, () =>
-    removeMealDish(props.trip.id, dayIndex, kind, dishId),
+/** Убрать блюдо из приёма — по id снимка, а не рецепта. */
+function removeDish(
+  dayIndex: number,
+  kind: TripMealKind,
+  mealDishId: string,
+) {
+  void run(`${mealKey(dayIndex, kind)}:dish:${mealDishId}`, () =>
+    removeMealDish(props.trip.id, dayIndex, kind, mealDishId),
   )
 }
 
@@ -546,7 +558,8 @@ function dishesFor(meal: TripMeal | undefined): Dish[] {
   if (!meal) return dishes.value
 
   return dishes.value.filter(
-    (dish) => !meal.dishes.some((row) => row.dishId === String(dish.id)),
+    (dish) =>
+      !meal.dishes.some((row) => row.sourceDishId === String(dish.id)),
   )
 }
 
@@ -1268,8 +1281,9 @@ function myMealWeight(dayIndex: number, kind: TripMealKind): number {
 /**
  * Рецепты для личного приёма: свои из книги плюс общие из раскладки похода.
  *
- * Дубль по id снимается: одно и то же блюдо может быть и своим, и общим —
- * выбирать его дважды незачем.
+ * Дубль по id рецепта снимается: одно и то же блюдо может быть и своим,
+ * и общим — выбирать его дважды незачем. Уже стоящее в приёме блюдо
+ * узнаём по `sourceDishId` снимка.
  */
 function myDishesFor(
   meal: TripMeal | undefined,
@@ -1277,12 +1291,16 @@ function myDishesFor(
   const rows = [
     ...dishes.value.map((dish) => ({ id: dish.id, title: dish.title })),
     ...sharedDishes.value.map((dish) => ({
-      id: dish.dishId,
+      id: dish.sourceDishId,
       title: dish.title,
     })),
   ]
   const unique = new Map(rows.map((row) => [row.id, row]))
-  const taken = new Set(meal?.dishes.map((dish) => dish.dishId) ?? [])
+  const taken = new Set(
+    (meal?.dishes ?? [])
+      .map((dish) => dish.sourceDishId)
+      .filter((id): id is string => id !== null),
+  )
 
   return [...unique.values()].filter((row) => !taken.has(row.id))
 }
@@ -1303,11 +1321,11 @@ async function runMy(key: string, action: () => Promise<TripMealPlan>) {
 
 function addMyDish(dayIndex: number, kind: TripMealKind): void {
   const key = mealKey(dayIndex, kind)
-  const dishId = myDishDrafts.value[key]
-  if (!dishId) return
+  const recipeId = myDishDrafts.value[key]
+  if (!recipeId) return
 
   void runMy(`${key}:my-dish`, async () => {
-    const next = await addMyMealDish(props.trip.id, dayIndex, kind, dishId)
+    const next = await addMyMealDish(props.trip.id, dayIndex, kind, recipeId)
     myDishDrafts.value[key] = ''
 
     return next
@@ -1317,10 +1335,10 @@ function addMyDish(dayIndex: number, kind: TripMealKind): void {
 function removeMyDish(
   dayIndex: number,
   kind: TripMealKind,
-  dishId: string,
+  mealDishId: string,
 ): void {
-  void runMy(`${mealKey(dayIndex, kind)}:my-dish:${dishId}`, () =>
-    removeMyMealDish(props.trip.id, dayIndex, kind, dishId),
+  void runMy(`${mealKey(dayIndex, kind)}:my-dish:${mealDishId}`, () =>
+    removeMyMealDish(props.trip.id, dayIndex, kind, mealDishId),
   )
 }
 
@@ -1347,17 +1365,17 @@ function toggleMyDishIngredient(
     dish.ingredients.every((row) => excluded.includes(row.productId))
 
   if (emptied) {
-    removeMyDish(dayIndex, kind, dish.dishId)
+    removeMyDish(dayIndex, kind, dish.id)
 
     return
   }
 
-  void runMy(`${dish.dishId}:${productId}:my-exclude`, () =>
+  void runMy(`${dish.id}:${productId}:my-exclude`, () =>
     setMyMealDishExclusions(
       props.trip.id,
       dayIndex,
       kind,
-      dish.dishId,
+      dish.id,
       excluded,
     ),
   )
@@ -2176,18 +2194,28 @@ onMounted(() => {
               <template v-if="myMealOf(day.index, kind)">
                 <div
                   v-for="dish in myMealOf(day.index, kind)!.dishes"
-                  :key="`my-dish-${dish.dishId}`"
+                  :key="`my-dish-${dish.id}`"
                   class="grid gap-x-4 md:grid-cols-[12rem_1fr]"
                   data-test="my-meal-dish"
                 >
                   <div class="flex flex-col gap-1 md:col-start-2">
                     <div class="flex items-start justify-between gap-2">
-                      <span class="font-medium text-blue-700">{{ dish.title }}</span>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="font-medium text-blue-700">{{ dish.title }}</span>
+                        <!-- Заметка из снимка: подсказка, как готовить -->
+                        <span
+                          v-if="dish.note"
+                          class="whitespace-pre-line text-xs text-blue-600"
+                          data-test="my-meal-dish-note"
+                        >
+                          {{ dish.note }}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         class="cursor-pointer text-xs text-blue-600 underline transition-colors hover:text-blue-800"
-                        :data-test="`my-meal-dish-remove-${dish.dishId}`"
-                        @click="removeMyDish(day.index, kind, dish.dishId)"
+                        :data-test="`my-meal-dish-remove-${dish.id}`"
+                        @click="removeMyDish(day.index, kind, dish.id)"
                       >
                         убрать
                       </button>
@@ -2219,7 +2247,7 @@ onMounted(() => {
                               ? 'Вернуть ингредиент'
                               : 'Убрать ингредиент'
                           "
-                          :data-test="`my-dish-ing-${dish.dishId}-${ingredient.productId}`"
+                          :data-test="`my-dish-ing-${dish.id}-${ingredient.productId}`"
                           @click="toggleMyDishIngredient(day.index, kind, dish, ingredient.productId)"
                         >
                           {{ dish.excludedProductIds.includes(ingredient.productId) ? '+' : '×' }}
@@ -2259,19 +2287,29 @@ onMounted(() => {
                 <!-- Строки блюд: пары фасовки слева, блюдо справа -->
                 <div
                   v-for="dish in mealOf(day.index, kind)!.dishes"
-                  :key="dish.dishId"
+                  :key="dish.id"
                   class="flex flex-col gap-1"
                   data-test="meal-dish"
                 >
                   <div class="grid gap-x-4 md:grid-cols-[12rem_1fr]">
                     <div class="flex items-start justify-between gap-2 md:col-start-2">
-                      <span class="font-medium text-text">{{ dish.title }}</span>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="font-medium text-text">{{ dish.title }}</span>
+                        <!-- Заметка — снимок рецепта: подсказка, как готовить -->
+                        <span
+                          v-if="dish.note"
+                          class="whitespace-pre-line text-xs text-muted"
+                          data-test="meal-dish-note"
+                        >
+                          {{ dish.note }}
+                        </span>
+                      </div>
                       <button
                         v-if="canEdit"
                         type="button"
                         class="cursor-pointer text-xs text-muted underline transition-colors hover:text-text"
-                        :data-test="`meal-dish-remove-${dish.dishId}`"
-                        @click="removeDish(day.index, kind, dish.dishId)"
+                        :data-test="`meal-dish-remove-${dish.id}`"
+                        @click="removeDish(day.index, kind, dish.id)"
                       >
                         убрать
                       </button>
@@ -2296,7 +2334,7 @@ onMounted(() => {
                       v-for="row in ingredientRows(mealOf(day.index, kind), ingredient)"
                       :key="row.key"
                       class="flex flex-col gap-1 md:grid md:grid-cols-[12rem_1fr] md:gap-x-4"
-                      :data-test="`ing-row-${dish.dishId}-${ingredient.productId}-${row.position}`"
+                      :data-test="`ing-row-${dish.id}-${ingredient.productId}-${row.position}`"
                     >
                       <!--
                         Продукт идёт первым: на телефоне это одна колонка,
@@ -2318,7 +2356,7 @@ onMounted(() => {
                               ? 'border-dashed border-border text-muted line-through'
                               : 'border-border text-text'
                           "
-                          :data-test="shareTest('dish-ing', dish.dishId + '-' + ingredient.productId, row)"
+                          :data-test="shareTest('dish-ing', dish.id + '-' + ingredient.productId, row)"
                         >
                           {{ ingredient.name }}
                           {{ formatProductAmount(row.amount, ingredient.unit) }}
@@ -2333,7 +2371,7 @@ onMounted(() => {
                               ? 'Вернуть ингредиент'
                               : removeHint(row, mealOf(day.index, kind), 'ингредиент')
                           "
-                          :data-test="`ing-action-${dish.dishId}-${ingredient.productId}-${row.position}`"
+                          :data-test="`ing-action-${dish.id}-${ingredient.productId}-${row.position}`"
                           @click="ingredientAction(day.index, kind, dish, ingredient, row)"
                         >
                           {{ dish.excludedProductIds.includes(ingredient.productId) ? '+' : '×' }}
@@ -2350,7 +2388,7 @@ onMounted(() => {
                       >
                         <select
                           :value="row.packageId"
-                          :data-test="shareTest('ing-pack', dish.dishId + '-' + ingredient.productId, row)"
+                          :data-test="shareTest('ing-pack', dish.id + '-' + ingredient.productId, row)"
                           class="col-span-3 min-w-0 rounded border border-border bg-field px-1 py-0.5 text-xs text-text md:col-span-1 md:flex-1"
                           @change="setIngredientPack(day.index, kind, ingredient.productId, row, $event)"
                         >
@@ -2367,7 +2405,7 @@ onMounted(() => {
                         <select
                           :value="amountValue(row)"
                           :disabled="row.isFree || isKulekRow(mealOf(day.index, kind), row)"
-                          :data-test="shareTest('ing-amount', dish.dishId + '-' + ingredient.productId, row)"
+                          :data-test="shareTest('ing-amount', dish.id + '-' + ingredient.productId, row)"
                           class="col-span-1 min-w-0 rounded border border-border bg-field px-1 py-0.5 text-xs text-text disabled:opacity-50 md:w-16 md:shrink-0"
                           @change="setIngredientAmount(day.index, kind, ingredient.productId, row, $event)"
                         >

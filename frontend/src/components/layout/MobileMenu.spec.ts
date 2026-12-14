@@ -76,6 +76,13 @@ function makeRouter(): Router {
         meta: { sidebar: 'person', personSection: 'objects' },
       },
       {
+        // «Кулинарная книга» чужого профиля (14.12.2026).
+        path: '/people/:id/dishes',
+        name: 'person-dishes',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'dishes' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
@@ -366,6 +373,31 @@ describe('MobileMenu', () => {
     const links = wrapper.findAll('[data-test="mobile-menu-link"]')
     expect(links.map((link) => link.text())).toContain('Объекты')
     expect(links.map((link) => link.attributes('href'))).toContain('/people/u-1/objects')
+  })
+
+  /**
+   * «Кулинарная книга» в гамбургере (14.12.2026): тот же пункт, что
+   * в колонке, и то же правило — только при опубликованных рецептах.
+   */
+  it('добавляет «Кулинарную книгу», если у человека есть опубликованные рецепты', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson({
+      id: 'u-1',
+      displayName: 'Анна',
+      avatarUrl: null,
+      location: 'Иркутск',
+      createdAt: '2026-03-01T10:00:00.000Z',
+      isSelf: false,
+      hasSharedTrip: false,
+      publishedDishesCount: 3,
+    })
+
+    const { wrapper } = await mountMenu(router, '/people/u-1/dishes')
+    await openMenu(wrapper)
+
+    const links = wrapper.findAll('[data-test="mobile-menu-link"]')
+    expect(links.map((link) => link.text())).toContain('Кулинарная книга')
+    expect(links.map((link) => link.attributes('href'))).toContain('/people/u-1/dishes')
   })
 
   it('не даёт прокручивать страницу под открытой панелью', async () => {

@@ -1113,12 +1113,24 @@ export interface TripMealDishIngredient {
   name: string
   unit: ProductUnit
   amount: number
+  /** Вес на человека: количество × вес единицы продукта похода. */
+  grams: number
   isMeat: boolean
 }
 
+/**
+ * Блюдо в приёме — снимок рецепта на человека (14.12.2026).
+ *
+ * `id` — строка снимка: по нему блюдо убирают из приёма и правят
+ * исключения. Правка и удаление рецепта в книге снимок не меняют.
+ */
 export interface TripMealDish {
-  dishId: string
+  id: string
+  /** Id рецепта в книге; null — рецепт удалён, снимок остался. */
+  sourceDishId: string | null
   title: string
+  /** Заметка из рецепта на момент добавления. */
+  note: string | null
   ingredients: TripMealDishIngredient[]
   /** Ингредиенты, убранные в этом приёме; рецепт не меняется. */
   excludedProductIds: number[]

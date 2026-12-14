@@ -1,8 +1,9 @@
 /**
- * Питание на фронте: продукты и блюда.
+ * Питание на фронте: продукты, блюда, группы книги и поиск рецептов.
  *
- * Значения `unit` — ровно те строки, что принимает и отдаёт бэкенд
- * (`backend/src/meals/meal.types.ts`). Подписи единиц живут только здесь.
+ * Значения `unit` и `templateCode` — ровно те строки, что принимает
+ * и отдаёт бэкенд (`backend/src/meals/meal.types.ts`). Подписи единиц
+ * и системных групп живут только здесь.
  */
 
 export const PRODUCT_UNITS = ['g', 'piece', 'can', 'pack'] as const
@@ -31,6 +32,71 @@ export interface Product {
   weightPerUnitGrams: number
 }
 
+/**
+ * Код системной группы кулинарной книги (14.12.2026).
+ *
+ * Пять разделов есть у каждого человека всегда: их нельзя переименовать,
+ * удалить или переставить. Личные группы стоят между «Напитки» и «Прочее»,
+ * «Прочее» — всегда последнее.
+ */
+export const DISH_TEMPLATE_CODES = ['porridge', 'soup', 'salad', 'drink', 'other'] as const
+export type DishTemplateCode = (typeof DISH_TEMPLATE_CODES)[number]
+
+/** Названия системных групп: их нельзя менять (как и на сервере). */
+export const DISH_TEMPLATE_LABELS: Record<DishTemplateCode, string> = {
+  porridge: 'Каши',
+  soup: 'Супы',
+  salad: 'Салаты',
+  drink: 'Напитки',
+  other: 'Прочее',
+}
+
+/**
+ * Группы, в которых разрешена публикация.
+ *
+ * «Прочее» и личные группы — не общеизвестный раздел: рецепт в них
+ * не публикуется, и сервер снимает публикацию при переносе.
+ */
+export const PUBLISHABLE_DISH_TEMPLATES = ['porridge', 'soup', 'salad', 'drink'] as const
+export type PublishableDishTemplate = (typeof PUBLISHABLE_DISH_TEMPLATES)[number]
+
+/** Системные группы в фиксированном порядке показа. */
+export const SYSTEM_DISH_TEMPLATES: readonly DishTemplateCode[] = [
+  'porridge',
+  'soup',
+  'salad',
+  'drink',
+]
+
+/**
+ * Подсказка при непубликуемой группе — ровно тот текст, что просил заказчик.
+ *
+ * Хранится рядом с типами, а не в шаблоне: та же строка нужна в двух местах
+ * (карточка рецепта и проверка перед публикацией), и копия разошлась бы.
+ */
+export const DISH_PUBLISH_GROUP_HINT =
+  'Для публикации рецепта отнесите его к общеизвестной группе (Каши, Супы, Салаты или Напитки)'
+
+/** Группа кулинарной книги. */
+export interface DishGroup {
+  id: number
+  name: string
+  /** Системная группа: её нельзя переименовать, удалить или переставить. */
+  isSystem: boolean
+  /** Код системной группы; `null` — личная группа. */
+  templateCode: DishTemplateCode | null
+  sortOrder: number
+  /** Сколько рецептов лежит в группе. */
+  dishCount: number
+}
+
+/** Ответ `GET /api/dish-groups` и всех ручек, которые возвращают список. */
+export interface DishGroupsResponse {
+  groups: DishGroup[]
+  /** Куда сервер положит рецепт без группы. */
+  defaultGroupId: number
+}
+
 /** Строка состава блюда. */
 export interface DishIngredient {
   id: string
@@ -51,13 +117,187 @@ export interface Dish {
   id: string
   title: string
   note: string | null
+  /** Группа книги: системная или личная. */
+  groupId: number
   ingredients: DishIngredient[]
   /** Вес блюда по составу, граммы (считает бэкенд). */
   totalGrams: number
+  /** Рецепт опубликован: виден в поиске другим людям. */
+  isPublished: boolean
+  /** Когда опубликован; `null` — не публиковался ни разу. */
+  publishedAt: string | null
+  /** Рейтинг: сколько взяли копию минус сколько поставили дизлайк. */
+  rating: number
+  /** Копию этого рецепта смотревший уже брал. */
+  isDownloaded: boolean
+  /** Смотревший поставил дизлайк. */
+  isDisliked: boolean
   createdAt: string
+}
+
+/** Ответ `GET /api/dishes` — книга целиком. */
+export interface DishBook extends DishGroupsResponse {
+  dishes: Dish[]
+}
+
+/** Блюдо, созданное или изменённое на сервере. */
+export interface DishInput {
+  title: string
+  note?: string | null
+  groupId?: number
+}
+
+/** Что можно поменять у блюда. */
+export interface DishPatch {
+  title?: string
+  note?: string | null
+  groupId?: number
+  isPublished?: boolean
+}
+
+/** Ответ на постановку и снятие дизлайка. */
+export interface DishDislikeResult {
+  rating: number
+  isDisliked: boolean
+}
+
+/** Автор рецепта в поиске: только публичная часть профиля. */
+export interface DishAuthor {
+  id: string
+  displayName: string
+  avatarUrl: string | null
+}
+
+/** Рецепт в результатах поиска — блюдо вместе с автором. */
+export interface DishSearchItem extends Dish {
+  author: DishAuthor
+}
+
+/** Ответ `GET /api/dishes/search`. */
+export interface DishSearchResult {
+  dishes: DishSearchItem[]
+  total: number
+  limit: number
+  offset: number
+}
+
+/** Порядок выдачи в поиске. */
+export const DISH_SORTS = ['date', 'popular'] as const
+export type DishSort = (typeof DISH_SORTS)[number]
+
+export const DISH_SORT_LABELS: Record<DishSort, string> = {
+  date: 'по дате публикации',
+  popular: 'по популярности',
+}
+
+/**
+ * Параметры поиска.
+ *
+ * `groups` — коды системных групп; пустой список означает «все группы».
+ * `include`/`exclude` — id продуктов, `authors` — id людей, чьи рецепты
+ * не показывать.
+ */
+export interface DishSearchParams {
+  groups?: readonly string[]
+  meat?: boolean
+  include?: readonly number[]
+  exclude?: readonly number[]
+  authors?: readonly string[]
+  q?: string
+  sort?: DishSort
+  limit?: number
+  offset?: number
+}
+
+/** Группа в чужой опубликованной книге: только непустые показывает интерфейс. */
+export interface UserDishGroup {
+  id: number
+  name: string
+  templateCode: DishTemplateCode | null
+  dishes: Dish[]
+}
+
+/** Ответ `GET /api/users/:id/dishes`. */
+export interface UserDishBook {
+  groups: UserDishGroup[]
+}
+
+/** Продукт в админке: архив и признак «используется в рецептах». */
+export interface AdminProduct extends Product {
+  isActive: boolean
+  /**
+   * На продукт ссылаются строки состава: единицу и вес тогда менять нельзя,
+   * иначе поедут граммы уже собранных рецептов.
+   */
+  isUsed: boolean
+}
+
+/** Создание продукта в админке. */
+export interface AdminProductInput {
+  name: string
+  unit: ProductUnit
+  weightPerUnitGrams: number
+}
+
+/** Правка продукта в админке. */
+export interface AdminProductPatch {
+  name?: string
+  unit?: ProductUnit
+  weightPerUnitGrams?: number
+  isActive?: boolean
 }
 
 /** Количество с единицей: «200 г», «2 бан.». */
 export function formatProductAmount(amount: number, unit: ProductUnit): string {
   return `${amount} ${PRODUCT_UNIT_LABELS[unit]}`
+}
+
+/**
+ * Название группы для показа.
+ *
+ * У системной группы всегда каноничное имя, даже если сервер когда-нибудь
+ * отдаст другое: порядок и названия «Каши, Супы, Салаты, Напитки» —
+ * договорённость, а не пользовательские данные.
+ */
+export function dishGroupTitle(group: {
+  name: string
+  templateCode: DishTemplateCode | null
+}): string {
+  return group.templateCode ? DISH_TEMPLATE_LABELS[group.templateCode] : group.name
+}
+
+/** Публиковать рецепт можно только в четырёх общеизвестных группах. */
+export function isPublishableTemplate(code: DishTemplateCode | null): boolean {
+  return (
+    code !== null && (PUBLISHABLE_DISH_TEMPLATES as readonly string[]).includes(code)
+  )
+}
+
+/**
+ * Порядок групп книги: системные по коду, личные между «Напитки» и «Прочее»,
+ * «Прочее» последним.
+ *
+ * Сервер уже отдаёт их в этом порядке, но сортировка на клиенте страхует
+ * от старого кеша и от ответа, собранного запросом без `ORDER BY`: секции
+ * не должны перескакивать между загрузками.
+ */
+export function sortDishGroups(groups: readonly DishGroup[]): DishGroup[] {
+  /** [полка, порядок внутри полки]: 0 — системные, 1 — личные, 2 — «Прочее». */
+  const slot = (group: DishGroup): [number, number] => {
+    if (group.templateCode === 'other') return [2, 0]
+
+    const systemIndex = SYSTEM_DISH_TEMPLATES.indexOf(group.templateCode as DishTemplateCode)
+    if (systemIndex >= 0) return [0, systemIndex]
+
+    return [1, group.sortOrder]
+  }
+
+  return [...groups].sort((left, right) => {
+    const [leftSlot, leftOrder] = slot(left)
+    const [rightSlot, rightOrder] = slot(right)
+
+    if (leftSlot !== rightSlot) return leftSlot - rightSlot
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder
+    return left.id - right.id
+  })
 }

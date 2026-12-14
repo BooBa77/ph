@@ -59,6 +59,14 @@ export interface PublicUser {
    * отсутствие читается как «ноль объектов».
    */
   objectsCount?: number
+  /**
+   * Сколько рецептов человек опубликовал (14.12.2026).
+   *
+   * По нему меню решает, показывать ли раздел «Кулинарная книга»: пустая
+   * книга не должна вести в пустой раздел. Необязательное поле — как
+   * `objectsCount`: старые фикстуры и кеш без него читаются как «ноль».
+   */
+  publishedDishesCount?: number
 }
 
 /**
@@ -196,6 +204,9 @@ export interface PublicTraces {
  * `traces` — «Следы» (05.12.2026): объекты из тех же походов и ручных
  * отметок, по районам и типам. Из закрытых походов сюда попадают только
  * открытые смотрящему: имя объекта и есть «где был».
+ *
+ * `dishes` — сколько рецептов опубликовано (14.12.2026). Отдельного списка
+ * здесь нет: саму книгу грузит `GET /users/:id/dishes`, когда раздел открыт.
  */
 export interface PublicProfileSections {
   trips: PublicProfileTrip[]
@@ -204,6 +215,11 @@ export interface PublicProfileSections {
   sportExperience: SportExperience | null
   activityTrips: PublicActivityTrip[]
   traces: PublicTraces
+  /**
+   * Признак опубликованной кулинарной книги. Необязательное поле: старые
+   * ответы и фикстуры без него читаются как «рецептов нет».
+   */
+  dishes?: { publishedCount: number }
 }
 
 /**

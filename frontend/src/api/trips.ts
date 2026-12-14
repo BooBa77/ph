@@ -534,7 +534,12 @@ export async function setMealForm(
   })
 }
 
-/** POST .../dishes — поставить своё блюдо. */
+/**
+ * POST .../dishes — поставить блюдо из книги в приём.
+ *
+ * `dishId` — id рецепта: сервер скопирует название, заметку и состав
+ * в снимок приёма.
+ */
 export async function addMealDish(
   tripId: string,
   dayIndex: number,
@@ -547,15 +552,15 @@ export async function addMealDish(
   })
 }
 
-/** DELETE .../dishes/:dishId — убрать блюдо. */
+/** DELETE .../dishes/:mealDishId — убрать блюдо из приёма. */
 export async function removeMealDish(
   tripId: string,
   dayIndex: number,
   kind: TripMealKind,
-  dishId: string,
+  mealDishId: string,
 ): Promise<TripMealPlan> {
   return apiFetch<TripMealPlan>(
-    `${mealPath(tripId, dayIndex, kind)}/dishes/${dishId}`,
+    `${mealPath(tripId, dayIndex, kind)}/dishes/${mealDishId}`,
     { method: 'DELETE' },
   )
 }
@@ -710,16 +715,16 @@ export async function updateMealCheck(
   return response.checks
 }
 
-/** PUT .../dishes/:dishId/exclusions — убрать ингредиенты в этом приёме. */
+/** PUT .../dishes/:mealDishId/exclusions — убрать ингредиенты в этом приёме. */
 export async function setMealDishExclusions(
   tripId: string,
   dayIndex: number,
   kind: TripMealKind,
-  dishId: string,
+  mealDishId: string,
   productIds: number[],
 ): Promise<TripMealPlan> {
   return apiFetch<TripMealPlan>(
-    `${mealPath(tripId, dayIndex, kind)}/dishes/${dishId}/exclusions`,
+    `${mealPath(tripId, dayIndex, kind)}/dishes/${mealDishId}/exclusions`,
     { method: 'PUT', body: JSON.stringify({ productIds }) },
   )
 }
@@ -746,7 +751,7 @@ export async function fetchMyMealPlan(tripId: string): Promise<TripMealPlan> {
   return apiFetch<TripMealPlan>(`/trips/${tripId}/my-meal-plan`)
 }
 
-/** POST .../my-meals/:day/:kind/dishes — блюдо в личный приём. */
+/** POST .../my-meals/:day/:kind/dishes — блюдо из книги в личный приём. */
 export async function addMyMealDish(
   tripId: string,
   dayIndex: number,
@@ -759,29 +764,29 @@ export async function addMyMealDish(
   })
 }
 
-/** DELETE .../my-meals/:day/:kind/dishes/:dishId — убрать блюдо. */
+/** DELETE .../my-meals/:day/:kind/dishes/:mealDishId — убрать блюдо. */
 export async function removeMyMealDish(
   tripId: string,
   dayIndex: number,
   kind: TripMealKind,
-  dishId: string,
+  mealDishId: string,
 ): Promise<TripMealPlan> {
   return apiFetch<TripMealPlan>(
-    `${myMealPath(tripId, dayIndex, kind)}/dishes/${dishId}`,
+    `${myMealPath(tripId, dayIndex, kind)}/dishes/${mealDishId}`,
     { method: 'DELETE' },
   )
 }
 
-/** PUT .../my-meals/:day/:kind/dishes/:dishId/exclusions — «это я не ем». */
+/** PUT .../my-meals/:day/:kind/dishes/:mealDishId/exclusions — «это я не ем». */
 export async function setMyMealDishExclusions(
   tripId: string,
   dayIndex: number,
   kind: TripMealKind,
-  dishId: string,
+  mealDishId: string,
   productIds: number[],
 ): Promise<TripMealPlan> {
   return apiFetch<TripMealPlan>(
-    `${myMealPath(tripId, dayIndex, kind)}/dishes/${dishId}/exclusions`,
+    `${myMealPath(tripId, dayIndex, kind)}/dishes/${mealDishId}/exclusions`,
     { method: 'PUT', body: JSON.stringify({ productIds }) },
   )
 }

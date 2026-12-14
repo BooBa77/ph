@@ -35,10 +35,19 @@ export const useViewedPersonStore = defineStore('viewedPerson', () => {
    */
   const hasObjects = computed(() => (person.value?.objectsCount ?? 0) > 0)
 
+  /**
+   * Есть ли у человека опубликованные рецепты (14.12.2026).
+   *
+   * Пункт «Кулинарная книга» в чужом профиле виден только при непустой
+   * опубликованной книге. Считает сервер (`publishedDishesCount`
+   * в `GET /users/:id`).
+   */
+  const hasDishes = computed(() => (person.value?.publishedDishesCount ?? 0) > 0)
+
   /** Страница профиля загрузила человека (или сбросила при ошибке/уходе). */
   function setPerson(next: PublicUser | null) {
     person.value = next
   }
 
-  return { person, displayName, avatarUrl, isSelf, hasObjects, setPerson }
+  return { person, displayName, avatarUrl, isSelf, hasObjects, hasDishes, setPerson }
 })

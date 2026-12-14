@@ -55,13 +55,24 @@ vi.mock('@/api/objects', () => ({
   listObjectsByAuthor: vi.fn(),
 }))
 
+/**
+ * Кулинарная книга чужого человека (14.12.2026) грузится своим запросом,
+ * как и объекты: она не входит в `public-sections`.
+ */
+vi.mock('@/api/meals', () => ({
+  listUserDishes: vi.fn(),
+  copyDish: vi.fn(),
+}))
+
 import * as conversationsApi from '@/api/conversations'
+import * as mealsApi from '@/api/meals'
 import * as objectsApi from '@/api/objects'
 import * as api from '@/api/users'
 
 const mocked = vi.mocked(api)
 const opened = vi.mocked(conversationsApi)
 const objects = vi.mocked(objectsApi)
+const meals = vi.mocked(mealsApi)
 
 /**
  * Строка ленты — минимум полей, которые читает профиль.
@@ -224,6 +235,12 @@ async function open(
         meta: { personSection: 'objects' },
       },
       {
+        path: '/people/:id/dishes',
+        name: 'person-dishes',
+        component: PersonProfile,
+        meta: { personSection: 'dishes' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: PersonProfile,
@@ -257,6 +274,7 @@ describe('PersonProfile', () => {
     mocked.getPublicProfileSections.mockResolvedValue(makeSections())
     objects.listObjectsByAuthor.mockResolvedValue([])
     opened.openDirectConversation.mockResolvedValue(feedRow({ id: '42' }))
+    meals.listUserDishes.mockResolvedValue({ groups: [] })
   })
 
   it('показывает имя, город и «на сайте с»', async () => {
@@ -586,6 +604,92 @@ describe('PersonProfile', () => {
     const { wrapper } = await open('/people/u-1/objects')
 
     expect(wrapper.find('[data-test="created-object"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="person-sections-error"]').exists()).toBe(false)
+  })
+
+  /**
+   * «Кулинарная книга» (14.12.2026).
+   *
+   * Публичный раздел, но со своим запросом: книга не входит в
+   * `public-sections`, поэтому обязана открываться, даже если походы
+   * и достижения не пришли. Показываем только непустые группы.
+   */
+  it('раздел «Кулинарная книга» показывает опубликованные рецепты по группам', async () => {
+    meals.listUserDishes.mockResolvedValue({
+      groups: [
+        {
+          id: 1,
+          name: 'Каши',
+          templateCode: 'porridge',
+          dishes: [
+            {
+              id: 'd1',
+              title: 'Гречневая каша',
+              note: 'варить 15 минут',
+              groupId: 1,
+              ingredients: [
+                {
+                  id: 'i1',
+                  product: { id: 1, name: 'Гречка', unit: 'g', weightPerUnitGrams: 1 },
+                  amount: 200,
+                  grams: 200,
+                  isMeat: false,
+                },
+              ],
+              totalGrams: 200,
+              isPublished: true,
+              publishedAt: '2026-12-10T08:00:00.000Z',
+              rating: 5,
+              isDownloaded: false,
+              isDisliked: false,
+              createdAt: '2026-12-10T08:00:00.000Z',
+            },
+          ],
+        },
+        { id: 2, name: 'Супы', templateCode: 'soup', dishes: [] },
+      ],
+    })
+
+    const { wrapper } = await open('/people/u-1/dishes')
+
+    expect(meals.listUserDishes).toHaveBeenCalledWith('u-1')
+    expect(wrapper.get('[data-test="person-section-title"]').text()).toBe('Кулинарная книга')
+    expect(wrapper.findAll('[data-test="person-dishes-group"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="dish-result-title"]').text()).toBe('Гречневая каша')
+    expect(wrapper.find('[data-test="dish-result-copy"]').exists()).toBe(true)
+  })
+
+  it('книга открывается, даже если публичные разделы упали', async () => {
+    mocked.getPublicProfileSections.mockRejectedValue(new ApiError(500, 'Сервер недоступен'))
+    meals.listUserDishes.mockResolvedValue({
+      groups: [
+        {
+          id: 4,
+          name: 'Напитки',
+          templateCode: 'drink',
+          dishes: [
+            {
+              id: 'd2',
+              title: 'Компот',
+              note: null,
+              groupId: 4,
+              ingredients: [],
+              totalGrams: 0,
+              isPublished: true,
+              publishedAt: '2026-12-11T08:00:00.000Z',
+              rating: 0,
+              isDownloaded: false,
+              isDisliked: false,
+              createdAt: '2026-12-11T08:00:00.000Z',
+            },
+          ],
+        },
+      ],
+    })
+
+    const { wrapper } = await open('/people/u-1/dishes')
+
+    expect(wrapper.find('[data-test="dish-result-title"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="person-sections-error"]').exists()).toBe(false)
   })
 

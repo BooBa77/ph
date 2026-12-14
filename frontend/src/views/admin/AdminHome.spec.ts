@@ -27,6 +27,11 @@ function makeRouter(): Router {
           { path: '', name: 'admin-home', component: { template: '<div />' } },
           { path: 'gear', name: 'admin-gear', component: { template: '<div />' } },
           {
+            path: 'products',
+            name: 'admin-products',
+            component: { template: '<div />' },
+          },
+          {
             path: 'activities',
             name: 'admin-activities',
             component: { template: '<div />' },
@@ -106,13 +111,15 @@ describe('AdminHome', () => {
     expect(wrapper.find('[data-test="admin-forbidden"]').exists()).toBe(false)
     expect(links.map((link) => link.attributes('href'))).toEqual([
       '/admin/gear',
+      '/admin/products',
       '/admin/activities',
       '/admin/objects/exchange',
       '/admin/community',
     ])
     expect(links[0]?.text()).toContain('Типы снаряжения')
-    expect(links[1]?.text()).toContain('Модерация иконок')
-    expect(links[2]?.text()).toContain('nature.baikal.ru')
-    expect(links[3]?.text()).toContain('Географическое сообщество')
+    expect(links[1]?.text()).toContain('Продукты')
+    expect(links[2]?.text()).toContain('Модерация иконок')
+    expect(links[3]?.text()).toContain('nature.baikal.ru')
+    expect(links[4]?.text()).toContain('Географическое сообщество')
   })
 })

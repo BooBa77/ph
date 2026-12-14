@@ -39,6 +39,14 @@ describe('маршруты админки', () => {
       '/admin',
       '/admin/community',
     ])
+
+    // Справочник продуктов (14.12.2026) — тоже ребёнок /admin: пункт меню
+    // должен подсвечиваться на /admin/products.
+    expect(router.resolve('/admin/products').name).toBe('admin-products')
+    expect(router.resolve('/admin/products').matched.map((record) => record.path)).toEqual([
+      '/admin',
+      '/admin/products',
+    ])
   })
 
   it('авторизацию требует родитель, а не каждый ребёнок', () => {
@@ -75,5 +83,32 @@ describe('маршрут объектов', () => {
 
   it('раздел закрыт авторизацией', () => {
     expect(router.resolve('/objects').meta.requiresAuth).toBe(true)
+  })
+})
+
+/**
+ * Кулинарная книга (14.12.2026): поиск рецептов — подраздел профиля,
+ * книга человека — публичный раздел чужого профиля со своим адресом.
+ */
+describe('маршруты кулинарной книги', () => {
+  it('/profile/meals/search — подраздел профиля', () => {
+    const resolved = router.resolve('/profile/meals/search')
+
+    expect(resolved.name).toBe('profile-meals-search')
+    expect(resolved.matched.map((record) => record.path)).toEqual([
+      '/profile',
+      '/profile/meals/search',
+    ])
+    // `requiresAuth` наследуется от родителя в `resolved.meta` — это то,
+    // что видит guard; отдельного флага у ребёнка нет.
+    expect(resolved.matched.some((record) => record.meta.requiresAuth === true)).toBe(true)
+  })
+
+  it('/people/:id/dishes — раздел чужого профиля', () => {
+    const resolved = router.resolve('/people/u-1/dishes')
+
+    expect(resolved.name).toBe('person-dishes')
+    expect(resolved.meta.personSection).toBe('dishes')
+    expect(resolved.meta.sidebar).toBe('person')
   })
 })

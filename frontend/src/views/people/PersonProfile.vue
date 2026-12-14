@@ -7,6 +7,7 @@ import { ApiError } from '@/api/errors'
 import { listObjectsByAuthor } from '@/api/objects'
 import { getPublicProfileSections, getPublicUser, type PublicProfileSections } from '@/api/users'
 import CreatedObjectsList from '@/components/objects/CreatedObjectsList.vue'
+import PersonDishes from '@/components/people/PersonDishes.vue'
 import PersonTripList from '@/components/people/PersonTripList.vue'
 import PersonTripMates from '@/components/people/PersonTripMates.vue'
 import PersonAchievements from '@/components/people/PersonAchievements.vue'
@@ -61,6 +62,13 @@ import type { GeoObject } from '@/types/trips'
  * `PersonAchievements`. С 03.12.2026 там же ниже — завершённые походы
  * человека («Активность в PeakHunter»): закрытый поход остаётся в списке,
  * но без имени цели.
+ *
+ * **«Кулинарная книга» (14.12.2026).** Опубликованные рецепты человека —
+ * ещё один публичный раздел, но, в отличие от остальных, со своим запросом
+ * `GET /users/:id/dishes`: книга может быть большой, а `public-sections`
+ * уже тянет походы, достижения и одногруппников. Пункт меню появляется
+ * только при `publishedDishesCount > 0`; сама страница показывает лишь
+ * непустые группы.
  *
  * **Два запроса, а не один.** Профиль (`GET /users/:id`) и публичные
  * разделы (`GET /users/:id/public-sections`) грузятся отдельно: если
@@ -365,6 +373,10 @@ onUnmounted(() => viewed.setPerson(null))
           <p v-else-if="section === 'objects'" class="text-sm text-muted">
             Объекты, которые {{ person.displayName }} добавил в справочник.
           </p>
+          <p v-else-if="section === 'dishes'" class="text-sm text-muted">
+            Опубликованные рецепты {{ person.displayName }}. Любой рецепт можно взять себе
+            копией.
+          </p>
         </div>
 
         <!--
@@ -381,9 +393,20 @@ onUnmounted(() => viewed.setPerson(null))
           empty="Этот человек пока не добавил ни одного объекта."
         />
 
+        <!--
+          «Кулинарная книга» (14.12.2026) — как и «Объекты», своим запросом:
+          `public-sections` про рецепты ничего не знает, и падение достижений
+          с походами не должно закрывать книгу.
+        -->
+        <PersonDishes
+          v-if="section === 'dishes'"
+          :person-id="person.id"
+          :can-copy="!person.isSelf"
+        />
+
         <!-- Раздел «Объекты» не ждёт `public-sections`: у него свой запрос. -->
         <p
-          v-if="sectionsLoading && section !== 'objects'"
+          v-if="sectionsLoading && section !== 'objects' && section !== 'dishes'"
           class="text-sm text-muted"
           data-test="person-sections-loading"
         >
@@ -391,7 +414,7 @@ onUnmounted(() => viewed.setPerson(null))
         </p>
 
         <div
-          v-else-if="sectionsError && section !== 'objects'"
+          v-else-if="sectionsError && section !== 'objects' && section !== 'dishes'"
           class="flex flex-col items-start gap-2"
           data-test="person-sections-error"
         >
@@ -413,7 +436,7 @@ onUnmounted(() => viewed.setPerson(null))
           `v-else` «Одногруппников» и под списком объектов висела бы чужая
           пустая подпись (поймано живьём 05.12.2026).
         -->
-        <template v-else-if="sections && section !== 'objects'">
+        <template v-else-if="sections && section !== 'objects' && section !== 'dishes'">
           <PersonTripList
             v-if="section === 'trips'"
             :trips="sections.trips"

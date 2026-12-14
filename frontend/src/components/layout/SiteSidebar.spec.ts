@@ -93,6 +93,13 @@ function makeRouter(): Router {
         meta: { sidebar: 'person', personSection: 'objects' },
       },
       {
+        // «Кулинарная книга» чужого профиля (14.12.2026).
+        path: '/people/:id/dishes',
+        name: 'person-dishes',
+        component: { template: '<div />' },
+        meta: { sidebar: 'person', personSection: 'dishes' },
+      },
+      {
         path: '/people/:id',
         name: 'person',
         component: { template: '<div />' },
@@ -344,6 +351,34 @@ describe('SiteSidebar', () => {
 
     expect(wrapper.find('[data-test="sidebar-person-objects"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Объекты')
+  })
+
+  /**
+   * «Кулинарная книга» чужого профиля (14.12.2026).
+   *
+   * Опубликованная книга — исключение из «личных разделов нет», но пункт
+   * виден только при непустой книге: `publishedDishesCount` из
+   * `GET /users/:id`.
+   */
+  it('у человека с опубликованными рецептами появляется «Кулинарная книга»', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson({ publishedDishesCount: 2 }))
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1/dishes')
+
+    const link = wrapper.get('[data-test="sidebar-person-dishes"]')
+    expect(link.attributes('href')).toBe('/people/u-1/dishes')
+    expect(link.attributes('aria-label')).toBe('Кулинарная книга')
+    expect(link.classes()).toContain('text-primary')
+  })
+
+  it('без опубликованных рецептов пункта «Кулинарная книга» нет', async () => {
+    const router = makeRouter()
+    useViewedPersonStore().setPerson(makePerson())
+
+    const { wrapper } = await mountSidebar(router, '/people/u-1')
+
+    expect(wrapper.find('[data-test="sidebar-person-dishes"]').exists()).toBe(false)
   })
 
   it('подсвечивает открытый раздел чужого профиля, а не «Профиль»', async () => {    const router = makeRouter()

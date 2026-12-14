@@ -72,6 +72,14 @@ const router = createRouter({
           component: () => import('@/views/profile/sections/UserMeals.vue'),
         },
         {
+          // Поиск рецептов по опубликованным книгам (14.12.2026). Отдельный
+          // адрес, а не вкладка внутри книги: на выдачу можно дать ссылку,
+          // а фильтры не сбрасываются при возврате «назад» из рецепта.
+          path: 'meals/search',
+          name: 'profile-meals-search',
+          component: () => import('@/views/profile/sections/UserMealsSearch.vue'),
+        },
+        {
           // Чек-листы: шаблоны снаряжения, продуктов и аптечки. В поход
           // из шаблона попадает копия, поэтому это раздел профиля, а не
           // похода — шаблон живёт вне походов.
@@ -144,6 +152,16 @@ const router = createRouter({
       name: 'person-trips',
       component: () => import('@/views/people/PersonProfile.vue'),
       meta: { requiresAuth: true, sidebar: 'person', personSection: 'trips' },
+    },
+    {
+      // «Кулинарная книга» чужого человека (14.12.2026): опубликованные
+      // рецепты по системным группам. Отдельный адрес, как у остальных
+      // публичных разделов: ссылку можно дать, меню подсвечивает пункт.
+      // Видимость пункта решает `publishedDishesCount` из `/users/:id`.
+      path: '/people/:id/dishes',
+      name: 'person-dishes',
+      component: () => import('@/views/people/PersonProfile.vue'),
+      meta: { requiresAuth: true, sidebar: 'person', personSection: 'dishes' },
     },
     {
       path: '/people/:id/shared-trips',
@@ -270,6 +288,13 @@ const router = createRouter({
           path: 'gear',
           name: 'admin-gear',
           component: () => import('@/views/admin/GearTypesAdmin.vue'),
+        },
+        {
+          // Справочник продуктов питания (14.12.2026): создание, правка,
+          // архив. Удаления нет — на продукт ссылаются рецепты.
+          path: 'products',
+          name: 'admin-products',
+          component: () => import('@/views/admin/AdminProducts.vue'),
         },
         {
           // Обмен справочником книгой XLSX (04.12.2026): выгрузка, проверка,
