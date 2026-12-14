@@ -30,6 +30,7 @@ function makeProduct(overrides: Partial<AdminProduct> = {}): AdminProduct {
     name: 'Гречка',
     unit: 'g',
     weightPerUnitGrams: 1,
+    isMeat: false,
     isActive: true,
     isUsed: false,
     ...overrides,
@@ -142,12 +143,13 @@ describe('AdminProducts', () => {
     expect(mocked.updateAdminProduct).toHaveBeenCalledWith(1, { isActive: true })
   })
 
-  it('создаёт продукт с названием, единицей и весом', async () => {
+  it('создаёт продукт с названием, единицей, весом и мясностью', async () => {
     const wrapper = await mountAdmin([])
 
     await wrapper.get('[data-test="new-product-name"]').setValue('Майонез')
     await wrapper.get('[data-test="new-product-unit"]').setValue('pack')
     await wrapper.get('[data-test="new-product-weight"]').setValue('200')
+    await wrapper.get('[data-test="new-product-meat"]').setValue(true)
     await wrapper.get('[data-test="new-product-form"]').trigger('submit')
     await flushPromises()
 
@@ -155,8 +157,24 @@ describe('AdminProducts', () => {
       name: 'Майонез',
       unit: 'pack',
       weightPerUnitGrams: 200,
+      isMeat: true,
     })
     expect(wrapper.findAll('[data-test="product-row"]')).toHaveLength(1)
+  })
+
+  it('мясность продукта правится на месте и работает у архивного', async () => {
+    const wrapper = await mountAdmin([
+      makeProduct({ isActive: false, isMeat: false }),
+    ])
+
+    const meat = wrapper.get('[data-test="product-meat"]')
+    expect((meat.element as HTMLInputElement).checked).toBe(false)
+    expect((meat.element as HTMLInputElement).disabled).toBe(false)
+
+    await meat.setValue(true)
+    await flushPromises()
+
+    expect(mocked.updateAdminProduct).toHaveBeenCalledWith(1, { isMeat: true })
   })
 
   it('поиск по названию уходит на сервер', async () => {

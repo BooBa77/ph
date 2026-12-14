@@ -2,7 +2,7 @@
 import { onUnmounted, ref, watch } from 'vue'
 
 import { searchProducts } from '@/api/meals'
-import { PRODUCT_UNIT_LABELS, type Product } from '@/types/meals'
+import { formatProductHint, type Product } from '@/types/meals'
 
 /**
  * Поиск продукта в справочнике: поле ввода и список найденного.
@@ -158,8 +158,7 @@ function submit() {
         >
           {{ product.name }}
           <span class="text-xs text-muted">
-            · {{ PRODUCT_UNIT_LABELS[product.unit] }},
-            {{ product.weightPerUnitGrams }} г
+            {{ formatProductHint(product) }}
           </span>
         </button>
       </li>

@@ -21,7 +21,7 @@ describe('ProductPicker', () => {
   beforeEach(() => {
     searchProducts.mockReset()
     searchProducts.mockResolvedValue([
-      { id: 7, name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340 },
+      { id: 7, name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340, isMeat: true },
     ])
   })
 

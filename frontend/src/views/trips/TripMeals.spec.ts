@@ -515,6 +515,16 @@ describe('TripMeals', () => {
     expect(wrapper.find('[data-test="meal-2-dinner"]').text()).toContain('Пусто')
   })
 
+  it('между днями раскладки — видимый разрыв', async () => {
+    const wrapper = await mountMeals()
+
+    const days = wrapper.findAll('[data-test="meal-day"]')
+    // Первый день не отделяем: разрыв нужен только между днями.
+    expect(days[0]!.classes()).not.toContain('border-t')
+    expect(days[1]!.classes()).toContain('border-t')
+    expect(days[1]!.classes()).toContain('pt-4')
+  })
+
   it('переключает форму приёма: готовка или перекус', async () => {
     const wrapper = await mountMeals()
 

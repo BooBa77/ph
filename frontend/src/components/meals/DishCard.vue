@@ -22,7 +22,17 @@ import { formatWeight } from '@/utils/gearWeight'
  * заметка и состав. Карточка не ходит в API сама — она сообщает родителю,
  * что случилось (`patch`, `addIngredient` и т. д.), а запросы и перечитывание
  * книги делает `UserMeals`. Так правила «после PATCH перечитать блюдо»
- * и «мясной флаг уходит вместе с количеством» живут в одном месте.
+ * и «смена состава пересчитывает вес» живут в одном месте.
+ *
+ * **Карточка сворачивается, и это состояние на устройство.** Заказчик
+ * 14.12.2026: рецептов много, длинная книга нечитаема. Свёрнутая карточка —
+ * только название (группа видна заголовком раздела), всё остальное — в теле.
+ * Состояние живёт у `UserMeals` в `localStorage`, как у «Снаряжения», чтобы
+ * перечитывание книги не разворачивало карточки обратно.
+ *
+ * **Мясность — у продукта.** Чекбокса «мясное» у строки состава больше нет:
+ * флаг задаётся в админке продукта и приходит сюда готовым. В карточке он
+ * только помечается, чтобы рецепт читался.
  *
  * **Публикация — только в общеизвестной группе.** У личной группы и «Прочего»
  * чекбокс выключен, а под ним стоит ровно та подсказка, которую просил
@@ -32,23 +42,30 @@ import { formatWeight } from '@/utils/gearWeight'
  * **Удаление в два нажатия.** «Удалить» → «Удалить? Да/Нет»: рецепт с составом
  * восстанавливать руками, а промахнуться по одной кнопке слишком легко.
  */
-const props = defineProps<{
-  dish: Dish
-  /** Все группы книги: системные и личные. */
-  groups: DishGroup[]
-  /** Идёт запрос по этому блюду: поля гасятся, повторное нажатие не шлёт второе. */
-  busy?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    dish: Dish
+    /** Все группы книги: системные и личные. */
+    groups: DishGroup[]
+    /** Идёт запрос по этому блюду: поля гасятся, повторное нажатие не шлёт второе. */
+    busy?: boolean
+    /** Карточка развёрнута; состояние помнит родитель в localStorage. */
+    open?: boolean
+  }>(),
+  { open: true },
+)
 
 const emit = defineEmits<{
+  /** Пользователь свернул или развернул карточку. */
+  toggle: [event: Event]
   /** Название, заметка, группа или публикация. */
   patch: [patch: DishPatch]
   /** Удалить рецепт — подтверждение уже получено. */
   remove: []
   /** Новый продукт в составе. */
-  addIngredient: [payload: { product: Product; amount: number; isMeat: boolean }]
-  /** Количество и/или мясной флаг строки состава. */
-  updateIngredient: [payload: { ingredient: DishIngredient; amount: number; isMeat: boolean }]
+  addIngredient: [payload: { product: Product; amount: number }]
+  /** Количество строки состава. */
+  updateIngredient: [payload: { ingredient: DishIngredient; amount: number }]
   /** Убрать строку состава. */
   removeIngredient: [ingredient: DishIngredient]
 }>()
@@ -59,7 +76,6 @@ const confirmingDelete = ref(false)
 /** Черновик нового продукта в составе. */
 const draftProduct = ref<Product | null>(null)
 const draftAmount = ref('')
-const draftIsMeat = ref(false)
 
 /**
  * В какой группе лежит рецепт.
@@ -127,12 +143,10 @@ function submitIngredient(): void {
   emit('addIngredient', {
     product: draftProduct.value,
     amount,
-    isMeat: draftIsMeat.value,
   })
 
   draftProduct.value = null
   draftAmount.value = ''
-  draftIsMeat.value = false
 }
 
 function saveAmount(ingredient: DishIngredient, event: Event): void {
@@ -145,230 +159,243 @@ function saveAmount(ingredient: DishIngredient, event: Event): void {
   }
   if (amount === ingredient.amount) return
 
-  emit('updateIngredient', { ingredient, amount, isMeat: ingredient.isMeat })
-}
-
-function saveMeat(ingredient: DishIngredient, event: Event): void {
-  const input = event.target as HTMLInputElement
-  emit('updateIngredient', {
-    ingredient,
-    amount: ingredient.amount,
-    isMeat: input.checked,
-  })
+  emit('updateIngredient', { ingredient, amount })
 }
 </script>
 
 <template>
-  <article class="flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-surface p-3" data-test="dish-card">
-    <div class="flex flex-wrap items-center gap-2">
-      <input
-        :value="dish.title"
-        type="text"
-        maxlength="120"
-        :disabled="busy"
-        aria-label="Название рецепта"
-        class="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-base font-medium text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
-        data-test="dish-title"
-        @change="saveTitle"
-      />
-
-      <select
-        :value="currentGroup?.id ?? dish.groupId"
-        :disabled="busy"
-        aria-label="Группа рецепта"
-        class="max-w-full cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-xs text-text focus:border-primary focus:outline-none disabled:opacity-60"
-        data-test="dish-group"
-        @change="saveGroup"
+  <details
+    :open="open"
+    class="group rounded-xl border border-border bg-surface"
+    data-test="dish-card"
+    @toggle="emit('toggle', $event)"
+  >
+    <!--
+      Свёрнутая карточка — только название: группа уже видна заголовком
+      раздела, а вес, публикация и рейтинг нужны тому, кто рецепт раскрыл.
+      Шеврон свой: родной маркер `summary` в этом макете мешает.
+    -->
+    <summary
+      class="flex cursor-pointer list-none items-center gap-2 p-3 [&::-webkit-details-marker]:hidden"
+      data-test="dish-card-summary"
+    >
+      <svg
+        viewBox="0 0 16 16"
+        class="h-3 w-3 shrink-0 text-muted transition-transform"
+        :class="open ? 'rotate-180' : ''"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        aria-hidden="true"
       >
-        <option v-for="group in groups" :key="group.id" :value="group.id">
-          {{ dishGroupTitle(group) }}
-        </option>
-      </select>
-
-      <span class="shrink-0 text-xs text-muted" data-test="dish-weight">
-        {{ formatWeight(dish.totalGrams) }}
+        <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span class="min-w-0 flex-1 truncate text-base font-medium text-text" data-test="dish-card-title">
+        {{ dish.title }}
       </span>
+    </summary>
 
-      <template v-if="confirmingDelete">
-        <span class="text-xs text-muted">Удалить?</span>
-        <button
-          type="button"
-          :disabled="busy"
-          class="cursor-pointer rounded-xl border border-red-600 px-2 py-1 text-xs text-red-600 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50"
-          data-test="dish-delete-confirm"
-          @click="emit('remove')"
-        >
-          Да
-        </button>
-        <button
-          type="button"
-          class="cursor-pointer rounded-xl border border-border px-2 py-1 text-xs text-muted transition-colors hover:text-text"
-          data-test="dish-delete-cancel"
-          @click="confirmingDelete = false"
-        >
-          Нет
-        </button>
-      </template>
-      <button
-        v-else
-        type="button"
-        :disabled="busy"
-        class="cursor-pointer text-xs text-muted underline transition-colors hover:text-text disabled:opacity-50"
-        data-test="dish-delete"
-        @click="confirmingDelete = true"
-      >
-        Удалить
-      </button>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-      <label class="flex items-center gap-1.5 text-xs text-text">
+    <div class="flex min-w-0 flex-col gap-2 px-3 pb-3">
+      <div class="flex flex-wrap items-center gap-2">
         <input
-          type="checkbox"
-          :checked="dish.isPublished"
-          :disabled="busy || !canPublish"
-          class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)] disabled:cursor-not-allowed"
-          data-test="dish-publish"
-          @change="savePublish"
+          :value="dish.title"
+          type="text"
+          maxlength="120"
+          :disabled="busy"
+          aria-label="Название рецепта"
+          class="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-base font-medium text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
+          data-test="dish-title"
+          @change="saveTitle"
         />
-        Опубликован
-      </label>
 
-      <span v-if="dish.isPublished" class="text-xs text-muted" data-test="dish-rating">
-        ★ {{ dish.rating }}
-      </span>
+        <select
+          :value="currentGroup?.id ?? dish.groupId"
+          :disabled="busy"
+          aria-label="Группа рецепта"
+          class="max-w-full cursor-pointer rounded-lg border border-border bg-field px-2 py-1 text-xs text-text focus:border-primary focus:outline-none disabled:opacity-60"
+          data-test="dish-group"
+          @change="saveGroup"
+        >
+          <option v-for="group in groups" :key="group.id" :value="group.id">
+            {{ dishGroupTitle(group) }}
+          </option>
+        </select>
 
-      <span
-        v-if="!canPublish"
-        class="text-xs text-muted"
-        data-test="dish-publish-hint"
-      >
-        {{ DISH_PUBLISH_GROUP_HINT }}
-      </span>
-    </div>
-
-    <input
-      :value="dish.note ?? ''"
-      type="text"
-      maxlength="500"
-      placeholder="Как готовить: «варить 15 минут, солить в конце»"
-      :disabled="busy"
-      aria-label="Заметка к рецепту"
-      class="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs text-muted transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
-      data-test="dish-note"
-      @change="saveNote"
-    />
-
-    <!-- Состав -->
-    <ul v-if="dish.ingredients.length > 0" class="flex flex-col">
-      <li
-        v-for="ingredient in dish.ingredients"
-        :key="ingredient.id"
-        class="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 border-t border-border py-1.5 sm:grid-cols-[1fr_5rem_4rem_4.5rem_auto] sm:items-center"
-        data-test="ingredient-row"
-      >
-        <span class="min-w-0 text-sm text-text" data-test="ingredient-name">
-          <span class="break-words">{{ ingredient.product.name }}</span>
-          <span
-            v-if="ingredient.isMeat"
-            class="ml-1 rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted"
-            data-test="ingredient-meat"
-            title="В походе посчитается на едоков без вегетарианцев"
-          >
-            мясное
-          </span>
+        <span class="shrink-0 text-xs text-muted" data-test="dish-weight">
+          {{ formatWeight(dish.totalGrams) }}
         </span>
 
-        <div class="col-start-2 row-span-2 flex items-center gap-1 sm:col-auto sm:row-auto">
+        <template v-if="confirmingDelete">
+          <span class="text-xs text-muted">Удалить?</span>
+          <button
+            type="button"
+            :disabled="busy"
+            class="cursor-pointer rounded-xl border border-red-600 px-2 py-1 text-xs text-red-600 transition-colors hover:bg-red-600 hover:text-white disabled:opacity-50"
+            data-test="dish-delete-confirm"
+            @click="emit('remove')"
+          >
+            Да
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-xl border border-border px-2 py-1 text-xs text-muted transition-colors hover:text-text"
+            data-test="dish-delete-cancel"
+            @click="confirmingDelete = false"
+          >
+            Нет
+          </button>
+        </template>
+        <button
+          v-else
+          type="button"
+          :disabled="busy"
+          class="cursor-pointer text-xs text-muted underline transition-colors hover:text-text disabled:opacity-50"
+          data-test="dish-delete"
+          @click="confirmingDelete = true"
+        >
+          Удалить
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <label class="flex items-center gap-1.5 text-xs text-text">
           <input
-            :value="ingredient.amount"
+            type="checkbox"
+            :checked="dish.isPublished"
+            :disabled="busy || !canPublish"
+            class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)] disabled:cursor-not-allowed"
+            data-test="dish-publish"
+            @change="savePublish"
+          />
+          Опубликован
+        </label>
+
+        <span v-if="dish.isPublished" class="text-xs text-muted" data-test="dish-rating">
+          ★ {{ dish.rating }}
+        </span>
+
+        <span
+          v-if="!canPublish"
+          class="text-xs text-muted"
+          data-test="dish-publish-hint"
+        >
+          {{ DISH_PUBLISH_GROUP_HINT }}
+        </span>
+      </div>
+
+      <input
+        :value="dish.note ?? ''"
+        type="text"
+        maxlength="500"
+        placeholder="Как готовить: «варить 15 минут, солить в конце»"
+        :disabled="busy"
+        aria-label="Заметка к рецепту"
+        class="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs text-muted transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
+        data-test="dish-note"
+        @change="saveNote"
+      />
+
+      <!-- Состав -->
+      <ul v-if="dish.ingredients.length > 0" class="flex flex-col">
+        <li
+          v-for="ingredient in dish.ingredients"
+          :key="ingredient.id"
+          class="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 border-t border-border py-1.5 sm:grid-cols-[1fr_5rem_4.5rem_auto] sm:items-center"
+          data-test="ingredient-row"
+        >
+          <span class="min-w-0 text-sm text-text" data-test="ingredient-name">
+            <span class="break-words">{{ ingredient.product.name }}</span>
+            <span
+              v-if="ingredient.isMeat"
+              class="ml-1 rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted"
+              data-test="ingredient-meat"
+              title="Мясной продукт: в походе посчитается на едоков без вегетарианцев"
+            >
+              мясное
+            </span>
+          </span>
+
+          <div class="col-start-2 row-span-2 flex items-center gap-1 sm:col-auto sm:row-auto">
+            <input
+              :value="ingredient.amount"
+              type="number"
+              min="0.001"
+              step="0.001"
+              :disabled="busy"
+              aria-label="Количество"
+              class="w-20 rounded-lg border border-transparent bg-transparent px-1 py-1 text-right text-sm text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
+              data-test="ingredient-amount"
+              @change="saveAmount(ingredient, $event)"
+            />
+            <span class="shrink-0 text-xs text-muted">
+              {{ PRODUCT_UNIT_LABELS[ingredient.product.unit] }}
+            </span>
+          </div>
+
+          <!--
+            Для граммов вес строки — это и есть количество: «120 г· 120 г»
+            заказчик назвал дублем (14.12.2026). У банки/упаковки/штуки
+            вес в граммах нужен, он и остаётся второй колонкой.
+          -->
+          <span
+            v-if="ingredient.product.unit !== 'g'"
+            class="text-xs text-muted"
+            data-test="ingredient-grams"
+          >
+            {{ formatWeight(ingredient.grams) }}
+          </span>
+          <span v-else class="hidden sm:block" aria-hidden="true" />
+
+          <button
+            type="button"
+            :disabled="busy"
+            class="cursor-pointer justify-self-start text-xs text-muted underline transition-colors hover:text-text disabled:opacity-50"
+            data-test="ingredient-delete"
+            @click="emit('removeIngredient', ingredient)"
+          >
+            Убрать
+          </button>
+        </li>
+      </ul>
+
+      <p v-else class="text-sm text-muted" data-test="ingredients-empty">
+        Состав пуст — добавь продукты.
+      </p>
+
+      <!-- Новый продукт в составе -->
+      <form class="flex flex-col gap-2 sm:flex-row sm:items-start" @submit.prevent="submitIngredient">
+        <div class="min-w-0 flex-1">
+          <ProductPicker :product="draftProduct" @select="chooseProduct" />
+
+          <p v-if="draftProduct" class="mt-1 text-xs text-muted" data-test="chosen-product">
+            Выбрано: {{ draftProduct.name }}
+            <span v-if="draftProduct.isMeat"> · мясное</span>
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="draftAmount"
             type="number"
             min="0.001"
             step="0.001"
-            :disabled="busy"
-            aria-label="Количество"
-            class="w-20 rounded-lg border border-transparent bg-transparent px-1 py-1 text-right text-sm text-text transition-colors hover:border-border focus:border-primary focus:bg-field focus:outline-none disabled:opacity-60"
-            data-test="ingredient-amount"
-            @change="saveAmount(ingredient, $event)"
+            placeholder="кол-во"
+            class="w-24 rounded-xl border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none"
+            data-test="ingredient-amount-input"
           />
-          <span class="shrink-0 text-xs text-muted">
-            {{ PRODUCT_UNIT_LABELS[ingredient.product.unit] }}
+          <span class="text-xs text-muted">
+            {{ draftProduct ? PRODUCT_UNIT_LABELS[draftProduct.unit] : '—' }}
           </span>
+          <button
+            type="submit"
+            :disabled="busy || !draftProduct"
+            class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+            data-test="add-ingredient"
+          >
+            Добавить
+          </button>
         </div>
-
-        <label class="flex items-center gap-1 text-xs text-muted" title="Мясное: в походе считается без вегетарианцев">
-          <input
-            type="checkbox"
-            :checked="ingredient.isMeat"
-            :disabled="busy"
-            class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)]"
-            data-test="ingredient-meat-input"
-            @change="saveMeat(ingredient, $event)"
-          />
-          <span class="sm:hidden">мясное</span>
-        </label>
-
-        <span class="text-xs text-muted" data-test="ingredient-grams">
-          {{ formatWeight(ingredient.grams) }}
-        </span>
-
-        <button
-          type="button"
-          :disabled="busy"
-          class="cursor-pointer justify-self-start text-xs text-muted underline transition-colors hover:text-text disabled:opacity-50"
-          data-test="ingredient-delete"
-          @click="emit('removeIngredient', ingredient)"
-        >
-          Убрать
-        </button>
-      </li>
-    </ul>
-
-    <p v-else class="text-sm text-muted" data-test="ingredients-empty">
-      Состав пуст — добавь продукты.
-    </p>
-
-    <!-- Новый продукт в составе -->
-    <form class="flex flex-col gap-2 sm:flex-row sm:items-start" @submit.prevent="submitIngredient">
-      <div class="min-w-0 flex-1">
-        <ProductPicker :product="draftProduct" @select="chooseProduct" />
-
-        <p v-if="draftProduct" class="mt-1 text-xs text-muted" data-test="chosen-product">
-          Выбрано: {{ draftProduct.name }}
-        </p>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <input
-          v-model="draftAmount"
-          type="number"
-          min="0.001"
-          step="0.001"
-          placeholder="кол-во"
-          class="w-24 rounded-xl border border-border bg-field px-2 py-1.5 text-sm text-text focus:border-primary focus:outline-none"
-          data-test="ingredient-amount-input"
-        />
-        <span class="text-xs text-muted">
-          {{ draftProduct ? PRODUCT_UNIT_LABELS[draftProduct.unit] : '—' }}
-        </span>
-        <label class="flex items-center gap-1 text-xs text-muted" title="Мясное: в походе считается без вегетарианцев">
-          <input
-            v-model="draftIsMeat"
-            type="checkbox"
-            class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)]"
-            data-test="ingredient-meat-input"
-          />
-          мясное
-        </label>
-        <button
-          type="submit"
-          :disabled="busy || !draftProduct"
-          class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-sm text-text transition-colors hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
-          data-test="add-ingredient"
-        >
-          Добавить
-        </button>
-      </div>
-    </form>
-  </article>
+      </form>
+    </div>
+  </details>
 </template>

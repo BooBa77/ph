@@ -33,7 +33,7 @@ function makeDish(overrides: Partial<Dish> = {}): Dish {
     ingredients: [
       {
         id: 'i1',
-        product: { id: 1, name: 'Гречка', unit: 'g', weightPerUnitGrams: 1 },
+        product: { id: 1, name: 'Гречка', unit: 'g', weightPerUnitGrams: 1, isMeat: false },
         amount: 200,
         grams: 200,
         isMeat: false,

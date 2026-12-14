@@ -30,6 +30,11 @@ export interface Product {
   unit: ProductUnit
   /** Вес одной единицы, граммы. Для граммов — 1. */
   weightPerUnitGrams: number
+  /**
+   * Мясной продукт (14.12.2026): в походе считается на «едоков минус
+   * вегетарианцы». Флаг у продукта, а не у строки рецепта.
+   */
+  isMeat: boolean
 }
 
 /**
@@ -106,8 +111,8 @@ export interface DishIngredient {
   /** Вес строки, граммы (считает бэкенд). */
   grams: number
   /**
-   * Мясной ингредиент: в раскладке похода считается на «едоков минус
-   * вегетарианцы», а не на всех.
+   * Мясной продукт: в раскладке похода считается на «едоков минус
+   * вегетарианцы», а не на всех. Значение приходит от продукта.
    */
   isMeat: boolean
 }
@@ -237,6 +242,8 @@ export interface AdminProductInput {
   name: string
   unit: ProductUnit
   weightPerUnitGrams: number
+  /** Мясной продукт: в походе считается без вегетарианцев. */
+  isMeat?: boolean
 }
 
 /** Правка продукта в админке. */
@@ -245,11 +252,27 @@ export interface AdminProductPatch {
   unit?: ProductUnit
   weightPerUnitGrams?: number
   isActive?: boolean
+  isMeat?: boolean
 }
 
-/** Количество с единицей: «200 г», «2 бан.». */
+/** Количество с единицей: «200 г», «0,3 бан.». */
 export function formatProductAmount(amount: number, unit: ProductUnit): string {
-  return `${amount} ${PRODUCT_UNIT_LABELS[unit]}`
+  const value = amount.toLocaleString('ru-RU', { maximumFractionDigits: 3 })
+
+  return `${value} ${PRODUCT_UNIT_LABELS[unit]}`
+}
+
+/**
+ * Подсказка продукта в поиске: единица и — кроме граммов — вес единицы.
+ *
+ * Для граммов вес единицы всегда 1, и «г, 1 г» читалось как две разные
+ * единицы (замечание заказчика 14.12.2026). Для банки/упаковки/штуки вес
+ * единицы нужен: «2 бан. по 340 г» человеку о чём-то говорит.
+ */
+export function formatProductHint(product: Product): string {
+  if (product.unit === 'g') return '· г'
+
+  return `· ${PRODUCT_UNIT_LABELS[product.unit]}, ${product.weightPerUnitGrams} г`
 }
 
 /**

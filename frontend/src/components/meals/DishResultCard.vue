@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import {
-  PRODUCT_UNIT_LABELS,
+  formatProductAmount,
   type Dish,
   type DishAuthor,
 } from '@/types/meals'
@@ -40,12 +40,13 @@ const emit = defineEmits<{
   dislike: []
 }>()
 
-/** Подпись «2 бан. тушёнки» — количество с единицей и вес строки. */
+/** Подпись «2 бан. · 680 г» — количество с единицей и вес строки. */
 const ingredients = computed(() =>
   props.dish.ingredients.map((row) => ({
     id: row.id,
-    text: `${row.product.name} — ${row.amount} ${PRODUCT_UNIT_LABELS[row.product.unit]}`,
-    grams: formatWeight(row.grams),
+    text: `${row.product.name} — ${formatProductAmount(row.amount, row.product.unit)}`,
+    // Для граммов вес строки — это и есть количество: второй раз не пишем.
+    grams: row.product.unit === 'g' ? null : formatWeight(row.grams),
     isMeat: row.isMeat,
   })),
 )
@@ -112,7 +113,7 @@ const ingredients = computed(() =>
         data-test="dish-result-ingredient"
       >
         <span class="break-words text-text">{{ row.text }}</span>
-        <span class="text-muted">· {{ row.grams }}</span>
+        <span v-if="row.grams" class="text-muted">· {{ row.grams }}</span>
         <span v-if="row.isMeat" class="ml-1 text-muted" data-test="dish-result-meat">(мясное)</span>
       </li>
     </ul>

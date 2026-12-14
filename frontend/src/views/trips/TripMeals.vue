@@ -1857,6 +1857,7 @@ onMounted(() => {
           v-for="day in days"
           :key="day.index"
           class="flex flex-col gap-2"
+          :class="day.index > 1 ? 'mt-2 border-t border-amber-400 pt-4' : ''"
           data-test="meal-day"
         >
           <h3 class="text-sm font-medium text-text">

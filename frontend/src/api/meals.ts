@@ -196,29 +196,28 @@ export async function listUserDishes(userId: string): Promise<UserDishBook> {
  * POST /api/dishes/:id/ingredients
  *
  * Повторный продукт в блюде бэкенд отвергает 409: две строки с одним
- * продуктом означали бы два количества одного и того же.
+ * продуктом означали бы два количества одного и того же. Мясность сюда
+ * не передаётся — её определяет продукт в справочнике.
  */
 export async function addIngredient(
   dishId: string,
   productId: number,
   amount: number,
-  isMeat = false,
 ): Promise<DishIngredient> {
   return apiFetch<DishIngredient>(`/dishes/${dishId}/ingredients`, {
     method: 'POST',
-    body: JSON.stringify({ productId, amount, isMeat }),
+    body: JSON.stringify({ productId, amount }),
   })
 }
 
-/** PATCH /api/dishes/ingredients/:id — количество и/или мясной флаг. */
+/** PATCH /api/dishes/ingredients/:id — количество (мясность — у продукта). */
 export async function updateIngredient(
   ingredientId: string,
   amount: number,
-  isMeat?: boolean,
 ): Promise<DishIngredient> {
   return apiFetch<DishIngredient>(`/dishes/ingredients/${ingredientId}`, {
     method: 'PATCH',
-    body: JSON.stringify(isMeat === undefined ? { amount } : { amount, isMeat }),
+    body: JSON.stringify({ amount }),
   })
 }
 

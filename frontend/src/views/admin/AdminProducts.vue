@@ -44,6 +44,7 @@ const busyId = ref<number | null>(null)
 const newName = ref('')
 const newUnit = ref<ProductUnit>('g')
 const newWeight = ref('1')
+const newIsMeat = ref(false)
 const isCreating = ref(false)
 const formError = ref<string | null>(null)
 
@@ -140,6 +141,21 @@ function toggleArchive(product: AdminProduct): void {
   void save(product, { isActive: !product.isActive })
 }
 
+/**
+ * Мясность продукта (14.12.2026).
+ *
+ * Заказчик: чекбокс «мясное» у ингредиента рецепта не нужен, мясность
+ * определяется здесь. Флаг работает и у архивного продукта: старые рецепты
+ * и прошедшие походы продолжают считать его мясным, а снимки походов
+ * задним числом не меняются.
+ */
+function saveMeat(product: AdminProduct, event: Event): void {
+  const input = event.target as HTMLInputElement
+  if (input.checked === product.isMeat) return
+
+  void save(product, { isMeat: input.checked })
+}
+
 async function create(): Promise<void> {
   const name = newName.value.trim()
   const weight = Number(String(newWeight.value).trim())
@@ -161,6 +177,7 @@ async function create(): Promise<void> {
       name,
       unit: newUnit.value,
       weightPerUnitGrams: weight,
+      isMeat: newIsMeat.value,
     })
 
     // Новый продукт встаёт на своё место в списке по названию: порядок
@@ -172,6 +189,7 @@ async function create(): Promise<void> {
     newName.value = ''
     newWeight.value = '1'
     newUnit.value = 'g'
+    newIsMeat.value = false
   } catch (cause) {
     formError.value = messageOf(cause, 'Не удалось создать продукт.')
   } finally {
@@ -215,7 +233,7 @@ onMounted(() => load())
     >
       <h2 class="mb-2 text-sm font-medium text-text">Новый продукт</h2>
 
-      <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_auto] sm:items-end">
+      <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_auto_auto] sm:items-end">
         <label class="flex min-w-0 flex-col gap-1 text-xs text-muted">
           Название
           <input
@@ -251,6 +269,19 @@ onMounted(() => load())
             class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text transition-colors focus:border-primary focus:outline-none"
             data-test="new-product-weight"
           />
+        </label>
+
+        <label
+          class="flex items-center gap-1.5 pb-2 text-xs text-text"
+          title="Мясной продукт: в походе считается без вегетарианцев"
+        >
+          <input
+            v-model="newIsMeat"
+            type="checkbox"
+            class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)]"
+            data-test="new-product-meat"
+          />
+          мясное
         </label>
 
         <button
@@ -289,7 +320,7 @@ onMounted(() => load())
         :class="{ 'opacity-70': !product.isActive }"
         data-test="product-row"
       >
-        <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_auto] sm:items-end">
+        <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_5rem_auto] sm:items-end">
           <label class="flex min-w-0 flex-col gap-1 text-xs text-muted">
             Название
             <input
@@ -330,6 +361,21 @@ onMounted(() => load())
               data-test="product-weight"
               @change="saveWeight(product, $event)"
             />
+          </label>
+
+          <label
+            class="flex items-center gap-1.5 pb-1 text-xs text-text"
+            title="Мясной продукт: флаг сохраняется и в архиве"
+          >
+            <input
+              type="checkbox"
+              :checked="product.isMeat"
+              :disabled="busyId === product.id"
+              class="h-4 w-4 cursor-pointer accent-[var(--theme-primary)] disabled:cursor-not-allowed"
+              data-test="product-meat"
+              @change="saveMeat(product, $event)"
+            />
+            мясное
           </label>
 
           <div class="flex flex-wrap items-center gap-2 sm:justify-end">

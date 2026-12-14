@@ -60,7 +60,7 @@ function makeItem(overrides: Partial<DishSearchItem> = {}): DishSearchItem {
     ingredients: [
       {
         id: 'i1',
-        product: { id: 2, name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340 },
+        product: { id: 2, name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340, isMeat: true },
         amount: 2,
         grams: 680,
         isMeat: true,

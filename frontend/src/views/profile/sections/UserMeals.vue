@@ -14,6 +14,7 @@ import {
 import { ApiError } from '@/api/errors'
 import DishCard from '@/components/meals/DishCard.vue'
 import DishGroupingModal from '@/components/meals/DishGroupingModal.vue'
+import { useSectionOpen } from '@/composables/useSectionOpen'
 import {
   dishGroupTitle,
   sortDishGroups,
@@ -69,6 +70,25 @@ const pendingId = ref<string | null>(null)
 const isGroupingOpen = ref(false)
 
 /**
+ * Свёрнутость групп и рецептов (14.12.2026).
+ *
+ * Заказчик: «и группы, и рецепты должны быть сворачиваемыми». Состояние —
+ * настройка вида на устройстве, поэтому `localStorage`, как у «Снаряжения»:
+ * ключ один на книгу, внутри — только явно свёрнутое. Перечитывание книги
+ * (перенос рецепта, ответ `PATCH`) пересоздаёт объекты, но id те же, поэтому
+ * карточки не разворачиваются обратно.
+ */
+const openState = useSectionOpen('ph.dishBook.open')
+
+function groupOpenKey(id: number): string {
+  return `group:${id}`
+}
+
+function dishOpenKey(id: string): string {
+  return `dish:${id}`
+}
+
+/**
  * Секции книги в порядке показа.
  *
  * Пустые группы тоже попадают сюда: в них можно добавить первый рецепт,
@@ -116,6 +136,9 @@ async function load(silent = false): Promise<void> {
 
 /** Открыть форму нового рецепта в группе. */
 function startAdding(group: DishGroup): void {
+  // Свёрнутая группа обязана раскрыться: форма живёт в её теле, иначе
+  // «Добавить рецепт» выглядел бы кнопкой без действия.
+  openState.setOpen(groupOpenKey(group.id), true)
   addingGroupId.value = group.id
   newTitle.value = ''
   error.value = null
@@ -192,7 +215,7 @@ async function removeDish(dish: Dish): Promise<void> {
 
 async function addRow(
   dish: Dish,
-  payload: { product: Product; amount: number; isMeat: boolean },
+  payload: { product: Product; amount: number },
 ): Promise<void> {
   pendingId.value = dish.id
   error.value = null
@@ -202,7 +225,6 @@ async function addRow(
       dish.id,
       payload.product.id,
       payload.amount,
-      payload.isMeat,
     )
     dish.ingredients.push(ingredient)
     recalc(dish)
@@ -215,7 +237,7 @@ async function addRow(
 
 async function changeIngredient(
   dish: Dish,
-  payload: { ingredient: DishIngredient; amount: number; isMeat: boolean },
+  payload: { ingredient: DishIngredient; amount: number },
 ): Promise<void> {
   pendingId.value = payload.ingredient.id
   error.value = null
@@ -223,7 +245,7 @@ async function changeIngredient(
   try {
     Object.assign(
       payload.ingredient,
-      await updateIngredient(payload.ingredient.id, payload.amount, payload.isMeat),
+      await updateIngredient(payload.ingredient.id, payload.amount),
     )
     recalc(dish)
   } catch (cause) {
@@ -308,17 +330,35 @@ onMounted(() => load())
         из рецептов соберётся раскладка.
       </p>
 
-      <div class="flex flex-col gap-5">
-        <section
+      <div class="flex flex-col gap-3">
+        <details
           v-for="section in sections"
           :key="section.group.id"
-          class="min-w-0"
+          :open="openState.isOpen(groupOpenKey(section.group.id))"
+          class="min-w-0 rounded-xl border border-border bg-surface/40"
           :data-test="`dish-section-${section.group.templateCode ?? section.group.id}`"
+          @toggle="openState.onToggle(groupOpenKey(section.group.id), $event)"
         >
-          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-base font-medium text-text" data-test="dish-section-title">
-              {{ dishGroupTitle(section.group) }}
-              <span class="ml-1 text-xs font-normal text-muted">
+          <summary
+            class="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 p-2 [&::-webkit-details-marker]:hidden"
+          >
+            <h3
+              class="flex min-w-0 items-center gap-2 text-base font-medium text-text"
+              data-test="dish-section-title"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                class="h-3 w-3 shrink-0 text-muted transition-transform"
+                :class="openState.isOpen(groupOpenKey(section.group.id)) ? 'rotate-180' : ''"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                aria-hidden="true"
+              >
+                <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span class="truncate">{{ dishGroupTitle(section.group) }}</span>
+              <span class="shrink-0 text-xs font-normal text-muted">
                 {{ section.dishes.length }}
               </span>
             </h3>
@@ -327,69 +367,73 @@ onMounted(() => load())
               type="button"
               class="cursor-pointer rounded-xl border border-border px-3 py-1.5 text-xs text-text transition-colors hover:border-primary"
               data-test="add-dish"
-              @click="startAdding(section.group)"
+              @click.stop="startAdding(section.group)"
             >
               Добавить рецепт
             </button>
-          </div>
+          </summary>
 
-          <form
-            v-if="addingGroupId === section.group.id"
-            class="mb-3 flex flex-col gap-2 rounded-xl border border-border bg-surface p-2 sm:flex-row sm:items-center"
-            @submit.prevent="createInGroup(section.group)"
-          >
-            <input
-              v-model="newTitle"
-              type="text"
-              maxlength="120"
-              placeholder="Название рецепта: «Каша с тушёнкой»"
-              class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
-              data-test="new-dish-title"
-            />
+          <div class="flex flex-col gap-2 px-2 pb-2">
+            <form
+              v-if="addingGroupId === section.group.id"
+              class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-2 sm:flex-row sm:items-center"
+              @submit.prevent="createInGroup(section.group)"
+            >
+              <input
+                v-model="newTitle"
+                type="text"
+                maxlength="120"
+                placeholder="Название рецепта: «Каша с тушёнкой»"
+                class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                data-test="new-dish-title"
+              />
 
-            <div class="flex items-center gap-2">
-              <button
-                type="submit"
-                :disabled="isCreating || newTitle.trim().length === 0"
-                class="cursor-pointer rounded-xl border border-primary bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                data-test="create-dish"
-              >
-                {{ isCreating ? 'Создаём…' : 'Создать' }}
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded-xl border border-border px-3 py-2 text-sm text-muted transition-colors hover:text-text"
-                data-test="cancel-dish"
-                @click="cancelAdding"
-              >
-                Отмена
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  type="submit"
+                  :disabled="isCreating || newTitle.trim().length === 0"
+                  class="cursor-pointer rounded-xl border border-primary bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  data-test="create-dish"
+                >
+                  {{ isCreating ? 'Создаём…' : 'Создать' }}
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xl border border-border px-3 py-2 text-sm text-muted transition-colors hover:text-text"
+                  data-test="cancel-dish"
+                  @click="cancelAdding"
+                >
+                  Отмена
+                </button>
+              </div>
+            </form>
+
+            <p
+              v-if="section.dishes.length === 0"
+              class="rounded-xl border border-dashed border-border p-3 text-xs text-muted"
+              data-test="section-empty"
+            >
+              Здесь пока пусто.
+            </p>
+
+            <div v-else class="flex flex-col gap-2">
+              <DishCard
+                v-for="dish in section.dishes"
+                :key="dish.id"
+                :dish="dish"
+                :groups="groups"
+                :busy="pendingId === dish.id"
+                :open="openState.isOpen(dishOpenKey(dish.id))"
+                @toggle="openState.onToggle(dishOpenKey(dish.id), $event)"
+                @patch="savePatch(dish, $event)"
+                @remove="removeDish(dish)"
+                @add-ingredient="addRow(dish, $event)"
+                @update-ingredient="changeIngredient(dish, $event)"
+                @remove-ingredient="removeRow(dish, $event)"
+              />
             </div>
-          </form>
-
-          <p
-            v-if="section.dishes.length === 0"
-            class="rounded-xl border border-dashed border-border p-3 text-xs text-muted"
-            data-test="section-empty"
-          >
-            Здесь пока пусто.
-          </p>
-
-          <div v-else class="flex flex-col gap-2">
-            <DishCard
-              v-for="dish in section.dishes"
-              :key="dish.id"
-              :dish="dish"
-              :groups="groups"
-              :busy="pendingId === dish.id"
-              @patch="savePatch(dish, $event)"
-              @remove="removeDish(dish)"
-              @add-ingredient="addRow(dish, $event)"
-              @update-ingredient="changeIngredient(dish, $event)"
-              @remove-ingredient="removeRow(dish, $event)"
-            />
           </div>
-        </section>
+        </details>
       </div>
     </template>
 

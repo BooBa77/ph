@@ -39,8 +39,20 @@ import * as api from '@/api/meals'
 
 const mocked = vi.mocked(api)
 
-const KRUPA: Product = { id: 1, name: 'Гречка', unit: 'g', weightPerUnitGrams: 1 }
-const TUSHONKA: Product = { id: 2, name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340 }
+const KRUPA: Product = {
+  id: 1,
+  name: 'Гречка',
+  unit: 'g',
+  weightPerUnitGrams: 1,
+  isMeat: false,
+}
+const TUSHONKA: Product = {
+  id: 2,
+  name: 'Тушёнка',
+  unit: 'can',
+  weightPerUnitGrams: 340,
+  isMeat: true,
+}
 
 function makeGroup(overrides: Partial<DishGroup> = {}): DishGroup {
   return {
@@ -155,6 +167,8 @@ async function openGrouping(wrapper: VueWrapper) {
 describe('UserMeals', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Свёрнутость книги живёт в localStorage — между тестами её сбрасываем.
+    window.localStorage.clear()
 
     mocked.createDish.mockResolvedValue(
       makeDish({
@@ -188,7 +202,7 @@ describe('UserMeals', () => {
 
     const titles = wrapper
       .findAll('[data-test="dish-section-title"]')
-      .map((row) => row.text().replace(/\s+\d+$/, '').trim())
+      .map((row) => row.text().replace(/\d+$/, '').trim())
 
     expect(titles).toEqual(['Каши', 'Супы', 'Салаты', 'Напитки', 'Десерты', 'Прочее'])
   })
@@ -202,6 +216,73 @@ describe('UserMeals', () => {
     )
     expect(porridge.get('[data-test="ingredient-name"]').text()).toContain('Гречка')
     expect(porridge.get('[data-test="dish-weight"]').text()).toBe('200 г')
+  })
+
+  it('группа сворачивается и помнит это в localStorage', async () => {
+    const { wrapper } = await mountSection()
+
+    const section = wrapper.get('[data-test="dish-section-porridge"]')
+    expect((section.element as HTMLDetailsElement).open).toBe(true)
+
+    ;(section.element as HTMLDetailsElement).open = false
+    await section.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.dishBook.open') ?? '{}'),
+    ).toMatchObject({ 'group:1': false })
+  })
+
+  it('рецепт сворачивается: в шапке только название, состояние — в localStorage', async () => {
+    const { wrapper } = await mountSection()
+
+    const card = wrapper.get('[data-test="dish-card"]')
+    expect((card.element as HTMLDetailsElement).open).toBe(true)
+    expect(card.get('[data-test="dish-card-title"]').text()).toBe('Каша с тушёнкой')
+
+    ;(card.element as HTMLDetailsElement).open = false
+    await card.trigger('toggle')
+
+    expect(
+      JSON.parse(window.localStorage.getItem('ph.dishBook.open') ?? '{}'),
+    ).toMatchObject({ 'dish:dish-1': false })
+  })
+
+  it('свёрнутость не сбрасывается при перечитывании книги', async () => {
+    const { wrapper } = await mountSection()
+
+    const card = wrapper.get('[data-test="dish-card"]')
+    ;(card.element as HTMLDetailsElement).open = false
+    await card.trigger('toggle')
+
+    // Перенос в личную группу перечитывает книгу целиком (`load(true)`).
+    mocked.updateDish.mockResolvedValue(
+      makeDish({ groupId: 6, isPublished: false, publishedAt: null }),
+    )
+    mocked.fetchDishBook.mockResolvedValue(
+      makeBook([makeDish({ groupId: 6, isPublished: false, publishedAt: null })]),
+    )
+
+    const select = wrapper.get('[data-test="dish-group"]')
+    await select.setValue('6')
+    await select.trigger('change')
+    await flushPromises()
+
+    const moved = wrapper.get('[data-test="dish-section-6"] [data-test="dish-card"]')
+    expect((moved.element as HTMLDetailsElement).open).toBe(false)
+  })
+
+  it('«Добавить рецепт» в свёрнутой группе раскрывает её', async () => {
+    const { wrapper } = await mountSection()
+
+    const section = wrapper.get('[data-test="dish-section-porridge"]')
+    ;(section.element as HTMLDetailsElement).open = false
+    await section.trigger('toggle')
+
+    await section.get('[data-test="add-dish"]').trigger('click')
+    await flushPromises()
+
+    expect((section.element as HTMLDetailsElement).open).toBe(true)
+    expect(wrapper.find('[data-test="new-dish-title"]').exists()).toBe(true)
   })
 
   it('пустая книга приглашает завести рецепт, но секции остаются', async () => {
@@ -330,12 +411,12 @@ describe('UserMeals', () => {
     await wrapper.get('[data-test="dish-card"] form').trigger('submit')
     await flushPromises()
 
-    expect(mocked.addIngredient).toHaveBeenCalledWith('dish-1', 2, 2, false)
+    expect(mocked.addIngredient).toHaveBeenCalledWith('dish-1', 2, 2)
     // 200 г крупы + 680 г тушёнки.
     expect(wrapper.get('[data-test="dish-weight"]').text()).toBe('880 г')
   })
 
-  it('мясной флаг нового продукта уходит в запрос', async () => {
+  it('мясность берётся у продукта, а не у строки рецепта', async () => {
     const { wrapper } = await mountSection()
     mocked.addIngredient.mockResolvedValue(
       makeIngredient({ id: 'ing-2', product: TUSHONKA, amount: 2, grams: 680, isMeat: true }),
@@ -348,13 +429,15 @@ describe('UserMeals', () => {
     })
     await wrapper.get('[data-test="product-option"]').trigger('click')
 
+    // Чекбокса «мясное» в форме больше нет: флаг приходит с продуктом.
+    expect(wrapper.find('[data-test="ingredient-meat-input"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="chosen-product"]').text()).toContain('мясное')
+
     await wrapper.get('[data-test="ingredient-amount-input"]').setValue('2')
-    const meatInputs = wrapper.findAll('[data-test="ingredient-meat-input"]')
-    await meatInputs[meatInputs.length - 1]!.setValue(true)
     await wrapper.get('[data-test="dish-card"] form').trigger('submit')
     await flushPromises()
 
-    expect(mocked.addIngredient).toHaveBeenCalledWith('dish-1', 2, 2, true)
+    expect(mocked.addIngredient).toHaveBeenCalledWith('dish-1', 2, 2)
     expect(wrapper.findAll('[data-test="ingredient-meat"]')).toHaveLength(1)
   })
 
@@ -366,17 +449,39 @@ describe('UserMeals', () => {
     await amount.trigger('change')
     await flushPromises()
 
-    expect(mocked.updateIngredient).toHaveBeenCalledWith('ing-1', 400, false)
+    expect(mocked.updateIngredient).toHaveBeenCalledWith('ing-1', 400)
     expect(wrapper.get('[data-test="dish-weight"]').text()).toBe('400 г')
   })
 
-  it('мясной флаг строки состава переключается', async () => {
-    const { wrapper } = await mountSection()
+  it('мясной галочки у строки состава нет, мясность помечается по продукту', async () => {
+    const dish = makeDish({
+      ingredients: [
+        makeIngredient({
+          product: TUSHONKA,
+          amount: 2,
+          grams: 680,
+          isMeat: true,
+        }),
+      ],
+      totalGrams: 680,
+    })
+    const { wrapper } = await mountSection(makeBook([dish]))
 
-    await wrapper.get('[data-test="ingredient-row"] [data-test="ingredient-meat-input"]').setValue(true)
-    await flushPromises()
+    expect(wrapper.find('[data-test="ingredient-meat-input"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="ingredient-meat"]').text()).toBe('мясное')
+    // Для банки вес в граммах остаётся второй величиной.
+    expect(wrapper.get('[data-test="ingredient-grams"]').text()).toBe('680 г')
+  })
 
-    expect(mocked.updateIngredient).toHaveBeenCalledWith('ing-1', 200, true)
+  it('для граммов вес строки не дублируется: 120 г один раз', async () => {
+    const dish = makeDish({
+      ingredients: [makeIngredient({ amount: 120, grams: 120 })],
+      totalGrams: 120,
+    })
+    const { wrapper } = await mountSection(makeBook([dish]))
+
+    expect(wrapper.find('[data-test="ingredient-grams"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="ingredient-amount"]').element).toHaveProperty('value', '120')
   })
 
   it('мусор в количестве не отправляется, значение возвращается', async () => {

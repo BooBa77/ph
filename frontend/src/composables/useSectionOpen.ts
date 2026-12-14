@@ -58,5 +58,20 @@ export function useSectionOpen(storageKey: string) {
     write(next)
   }
 
-  return { isOpen, onToggle }
+  /**
+   * Открыть/закрыть программно.
+   *
+   * Нужно, когда действие снаружи свёрнутого раздела обязано показать его
+   * содержимое: «Добавить рецепт» у свёрнутой группы раскрывает группу,
+   * иначе форма появляется в спрятанном теле, и клик выглядит как пустой.
+   */
+  function setOpen(id: string, open: boolean): void {
+    if (isOpen(id) === open) return
+
+    const next = { ...state.value, [id]: open }
+    state.value = next
+    write(next)
+  }
+
+  return { isOpen, onToggle, setOpen }
 }
