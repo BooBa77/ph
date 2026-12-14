@@ -44,10 +44,10 @@ const PRODUCTS = [
   { name: 'Кускус', unit: 'g', weightPerUnitGrams: 1 },
 
   // Консервы и мясо
-  { name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340 },
-  { name: 'Рыба консервированная', unit: 'can', weightPerUnitGrams: 240 },
+  { name: 'Тушёнка', unit: 'can', weightPerUnitGrams: 340, isMeat: true },
+  { name: 'Рыба консервированная', unit: 'can', weightPerUnitGrams: 240, isMeat: true },
   { name: 'Сгущёнка', unit: 'can', weightPerUnitGrams: 380 },
-  { name: 'Колбаса сырокопчёная', unit: 'g', weightPerUnitGrams: 1 },
+  { name: 'Колбаса сырокопчёная', unit: 'g', weightPerUnitGrams: 1, isMeat: true },
 
   // Сладкое и перекус
   { name: 'Сахар', unit: 'g', weightPerUnitGrams: 1 },
@@ -92,12 +92,17 @@ try {
 
   for (const product of PRODUCTS) {
     await client.query(
-      `INSERT INTO products (name, unit, weight_per_unit_grams)
-       VALUES ($1, $2, $3)
+      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
+       VALUES ($1, $2, $3, $4)
        ON CONFLICT (name) DO UPDATE
          SET unit = EXCLUDED.unit,
              weight_per_unit_grams = EXCLUDED.weight_per_unit_grams`,
-      [product.name, product.unit, product.weightPerUnitGrams],
+      [
+        product.name,
+        product.unit,
+        product.weightPerUnitGrams,
+        product.isMeat ?? false,
+      ],
     );
   }
 

@@ -38,11 +38,13 @@ export class AdminProductDto extends ProductDto {
       unit: ProductUnit;
       weightPerUnitGrams: number;
       isActive: boolean;
+      isMeat: boolean;
     },
     isUsed: boolean,
   ): AdminProductDto {
     return Object.assign(new AdminProductDto(), ProductDto.from(product), {
       isActive: product.isActive,
+      isMeat: product.isMeat,
       isUsed,
     });
   }
@@ -73,6 +75,15 @@ export class CreateAdminProductDto {
   @IsInt({ message: 'Вес единицы — целое число граммов' })
   @Min(0, { message: 'Вес единицы не может быть отрицательным' })
   weightPerUnitGrams: number;
+
+  @ApiProperty({
+    description: 'Мясной продукт: в походе считается без вегетарианцев',
+    example: false,
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'isMeat — true или false' })
+  isMeat?: boolean;
 }
 
 /** Тело `PATCH /api/products/admin/:id`. */
@@ -105,4 +116,13 @@ export class UpdateAdminProductDto {
   @IsOptional()
   @IsBoolean({ message: 'isActive — true или false' })
   isActive?: boolean;
+
+  @ApiProperty({
+    description:
+      'Мясной продукт. Меняется и у архивного: флаг нужен старым рецептам и походам',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'isMeat — true или false' })
+  isMeat?: boolean;
 }

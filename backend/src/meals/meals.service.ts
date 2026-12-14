@@ -137,6 +137,7 @@ export class MealsService {
       unit: ProductUnit;
       weightPerUnitGrams: number;
       isActive: boolean;
+      isMeat: boolean;
       isUsed: boolean;
     }> = await this.dataSource.query(
       `SELECT p.id,
@@ -144,6 +145,7 @@ export class MealsService {
               p.unit,
               p.weight_per_unit_grams AS "weightPerUnitGrams",
               p.is_active AS "isActive",
+              p.is_meat AS "isMeat",
               EXISTS (
                 SELECT 1 FROM dish_ingredients di WHERE di.product_id = p.id
               ) AS "isUsed"
@@ -187,13 +189,15 @@ export class MealsService {
       unit: ProductUnit;
       weightPerUnitGrams: number;
       isActive: boolean;
+      isMeat: boolean;
     }> = await this.dataSource.query(
-      `INSERT INTO products (name, unit, weight_per_unit_grams)
-       VALUES ($1, $2, $3)
+      `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
+       VALUES ($1, $2, $3, $4)
        RETURNING id, name, unit,
                  weight_per_unit_grams AS "weightPerUnitGrams",
-                 is_active AS "isActive"`,
-      [name, dto.unit, dto.weightPerUnitGrams],
+                 is_active AS "isActive",
+                 is_meat AS "isMeat"`,
+      [name, dto.unit, dto.weightPerUnitGrams, dto.isMeat ?? false],
     );
 
     return AdminProductDto.fromAdmin(inserted[0], false);
@@ -254,8 +258,21 @@ export class MealsService {
       product.weightPerUnitGrams = dto.weightPerUnitGrams;
     }
     if (dto.isActive !== undefined) product.isActive = dto.isActive;
+    if (dto.isMeat !== undefined) product.isMeat = dto.isMeat;
 
     const saved = await manager.save(product);
+
+    // Строки состава держим в ногу со справочником: мясность читается
+    // у продукта, но копия в `dish_ingredients` не должна врать. Прошлые
+    // походы не меняются — у них свой снимок `trip_meal_dish_ingredients`.
+    if (dto.isMeat !== undefined) {
+      await manager.query(
+        `UPDATE dish_ingredients
+            SET is_meat = $2
+          WHERE product_id = $1`,
+        [product.id, product.isMeat],
+      );
+    }
 
     return AdminProductDto.fromAdmin(saved, isUsed);
   }
@@ -430,7 +447,8 @@ export class MealsService {
         dishId: dish.id,
         productId: product.id,
         amount: dto.amount,
-        isMeat: dto.isMeat ?? false,
+        // Мясность — у продукта (14.12.2026): чекбокса в рецепте больше нет.
+        isMeat: product.isMeat,
       }),
     );
 
@@ -440,9 +458,13 @@ export class MealsService {
   /**
    * Изменить количество продукта в блюде.
    *
-   * Продукт здесь не меняется — только количество и мясной флаг, поэтому
-   * подменить его на архивный нельзя. Архивный, который уже стоит,
-   * продолжает считаться: старый рецепт не должен похудеть от архивации.
+   * Продукт здесь не меняется — только количество, поэтому подменить его
+   * на архивный нельзя. Архивный, который уже стоит, продолжает считаться:
+   * старый рецепт не должен похудеть от архивации.
+   *
+   * Мясной флаг — тоже не настройка строки: он приходит от продукта.
+   * Строка лишь выравнивается по справочнику, если продукт успели
+   * переклассифицировать.
    */
   async updateIngredient(
     userId: string,
@@ -457,9 +479,7 @@ export class MealsService {
     );
 
     ingredient.amount = dto.amount;
-    if (dto.isMeat !== undefined) {
-      ingredient.isMeat = dto.isMeat;
-    }
+    ingredient.isMeat = ingredient.product.isMeat;
 
     return DishIngredientDto.from(await manager.save(ingredient));
   }
@@ -524,9 +544,10 @@ export class MealsService {
 
       await m.query(
         `INSERT INTO dish_ingredients (dish_id, product_id, amount, is_meat)
-         SELECT $1, product_id, amount, is_meat
-           FROM dish_ingredients
-          WHERE dish_id = $2`,
+         SELECT $1, di.product_id, di.amount, p.is_meat
+           FROM dish_ingredients di
+           JOIN products p ON p.id = di.product_id
+          WHERE di.dish_id = $2`,
         [dishId, source.id],
       );
 
@@ -646,7 +667,8 @@ export class MealsService {
       where.push(
         `NOT EXISTS (
            SELECT 1 FROM dish_ingredients mi
-            WHERE mi.dish_id = d.id AND mi.is_meat = true
+             JOIN products mp ON mp.id = mi.product_id
+            WHERE mi.dish_id = d.id AND mp.is_meat = true
          )`,
       );
     }

@@ -62,6 +62,17 @@ export class Product {
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
+  /**
+   * Мясной продукт (14.12.2026).
+   *
+   * Мясность живёт **у продукта**, а не у строки рецепта: один продукт —
+   * одно правило. В походе мясное считается на «едоков минус вегетарианцы»,
+   * а снимок состава копирует флаг продукта в момент добавления блюда —
+   * поэтому смена флага не переписывает прошлые походы.
+   */
+  @Column({ name: 'is_meat', type: 'boolean', default: false })
+  isMeat: boolean;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

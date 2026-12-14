@@ -28,7 +28,6 @@ interface StarterRecipe {
   ingredients: Array<{
     productName: string;
     amount: number;
-    isMeat?: boolean;
   }>;
 }
 
@@ -52,7 +51,7 @@ const STARTER_RECIPES: StarterRecipe[] = [
       'утреннего времени',
     ingredients: [
       { productName: 'Гречка', amount: 90 },
-      { productName: 'Тушёнка', amount: 0.3, isMeat: true },
+      { productName: 'Тушёнка', amount: 0.3 },
       { productName: 'Сушёный лук', amount: 5 },
       { productName: 'Соль', amount: 4 },
     ],
@@ -474,13 +473,17 @@ export class DishBookService {
       ),
     ];
 
-    const products: Array<{ id: number; name: string }> = await manager.query(
-      `SELECT id, name FROM products
-        WHERE name = ANY($1::text[]) AND is_active = true`,
-      [names],
-    );
-    const productIdByName = new Map(
-      products.map((product) => [product.name, Number(product.id)]),
+    const products: Array<{ id: number; name: string; isMeat: boolean }> =
+      await manager.query(
+        `SELECT id, name, is_meat AS "isMeat" FROM products
+          WHERE name = ANY($1::text[]) AND is_active = true`,
+        [names],
+      );
+    const productByName = new Map(
+      products.map((product) => [
+        product.name,
+        { id: Number(product.id), isMeat: product.isMeat },
+      ]),
     );
 
     for (const recipe of STARTER_RECIPES) {
@@ -496,13 +499,15 @@ export class DishBookService {
       const dishId = inserted[0].id;
 
       for (const ingredient of recipe.ingredients) {
-        const productId = productIdByName.get(ingredient.productName);
-        if (productId === undefined) continue;
+        const product = productByName.get(ingredient.productName);
+        if (product === undefined) continue;
 
         await manager.query(
           `INSERT INTO dish_ingredients (dish_id, product_id, amount, is_meat)
            VALUES ($1, $2, $3, $4)`,
-          [dishId, productId, ingredient.amount, ingredient.isMeat ?? false],
+          // Мясность стартового рецепта — из справочника, как и у любого
+          // другого: отдельного флага у строки больше нет.
+          [dishId, product.id, ingredient.amount, product.isMeat],
         );
       }
     }

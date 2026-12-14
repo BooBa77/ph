@@ -159,8 +159,8 @@ describe('Питание (e2e)', () => {
     )[0].id as number;
     canProductId = (
       await dataSource.query(
-        `INSERT INTO products (name, unit, weight_per_unit_grams)
-         VALUES ($1, 'can', 340) RETURNING id`,
+        `INSERT INTO products (name, unit, weight_per_unit_grams, is_meat)
+         VALUES ($1, 'can', 340, true) RETURNING id`,
         [canName],
       )
     )[0].id as number;
@@ -325,13 +325,12 @@ describe('Питание (e2e)', () => {
     dishId: string,
     productId: number,
     amount: number,
-    isMeat = false,
   ): Promise<Record<string, any>> {
     const response = await call(
       'post',
       `/api/dishes/${dishId}/ingredients`,
       token,
-      { productId, amount, isMeat },
+      { productId, amount },
     );
     expect(response.status).toBe(201);
 
@@ -878,7 +877,7 @@ describe('Питание (e2e)', () => {
       );
       meatDishId = meat.id as string;
       await addIngredient(ownerToken, meatDishId, gramProductId, 100);
-      await addIngredient(ownerToken, meatDishId, canProductId, 0.5, true);
+      await addIngredient(ownerToken, meatDishId, canProductId, 0.5);
       await setPublished(ownerToken, meatDishId, true);
 
       // B: немясное блюдо в «Супах».
@@ -1273,11 +1272,13 @@ describe('Питание (e2e)', () => {
         name,
         unit: 'g',
         weightPerUnitGrams: 1,
+        isMeat: true,
       }).expect(201);
       adminProductIds.push(Number(created.body.id));
 
       expect(created.body.isActive).toBe(true);
       expect(created.body.isUsed).toBe(false);
+      expect(created.body.isMeat).toBe(true);
 
       await call('post', '/api/products/admin', adminToken, {
         name: name.toUpperCase(),
@@ -1295,6 +1296,35 @@ describe('Питание (e2e)', () => {
         unit: 'g',
         weightPerUnitGrams: -1,
       }).expect(400);
+    });
+
+    it('мясность продукта правится и сохраняется в архиве', async () => {
+      const created = await call('post', '/api/products/admin', adminToken, {
+        name: `e2e-мясной-${stamp}`,
+        unit: 'piece',
+        weightPerUnitGrams: 90,
+      }).expect(201);
+      const productId = Number(created.body.id);
+      adminProductIds.push(productId);
+      expect(created.body.isMeat).toBe(false);
+
+      const meat = await call(
+        'patch',
+        `/api/products/admin/${productId}`,
+        adminToken,
+        { isMeat: true },
+      ).expect(200);
+      expect(meat.body.isMeat).toBe(true);
+
+      const archived = await call(
+        'patch',
+        `/api/products/admin/${productId}`,
+        adminToken,
+        { isActive: false },
+      ).expect(200);
+      expect(archived.body.isActive).toBe(false);
+      // Флаг не сбрасывается архивом: старые рецепты считают продукт мясным.
+      expect(archived.body.isMeat).toBe(true);
     });
 
     it('единицу используемого продукта менять нельзя, вес можно', async () => {

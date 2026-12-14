@@ -26,12 +26,25 @@ export class ProductDto {
   @ApiProperty({ description: 'Вес одной единицы, граммы', example: 340 })
   weightPerUnitGrams: number;
 
-  static from(product: Pick<Product, 'id' | 'name' | 'unit' | 'weightPerUnitGrams'>): ProductDto {
+  @ApiProperty({
+    description:
+      'Мясной продукт: в походе считается на «едоков минус вегетарианцы»',
+    example: false,
+  })
+  isMeat: boolean;
+
+  static from(
+    product: Pick<
+      Product,
+      'id' | 'name' | 'unit' | 'weightPerUnitGrams' | 'isMeat'
+    >,
+  ): ProductDto {
     return {
       id: product.id,
       name: product.name,
       unit: product.unit,
       weightPerUnitGrams: product.weightPerUnitGrams,
+      isMeat: Boolean(product.isMeat),
     };
   }
 }
@@ -64,7 +77,7 @@ export class DishIngredientDto {
 
   @ApiProperty({
     description:
-      'Мясной ингредиент: в походе считается на «едоков минус вегетарианцы»',
+      'Мясной продукт: в походе считается на «едоков минус вегетарианцы»',
     example: false,
   })
   isMeat: boolean;
@@ -77,7 +90,9 @@ export class DishIngredientDto {
       product: ProductDto.from(product),
       amount: ingredient.amount,
       grams: ingredient.amount * product.weightPerUnitGrams,
-      isMeat: ingredient.isMeat,
+      // Мясность берётся у продукта, а не у строки состава: с 14.12.2026
+      // это одно правило справочника, а не настройка каждого рецепта.
+      isMeat: product.isMeat,
     };
   }
 }
@@ -269,15 +284,6 @@ export class AddIngredientDto {
   )
   @Min(0.001, { message: 'Количество должно быть больше нуля' })
   amount: number;
-
-  @ApiProperty({
-    description: 'Мясной ингредиент',
-    example: false,
-    required: false,
-  })
-  @IsOptional()
-  @IsBoolean({ message: 'Мясной флаг должен быть true или false' })
-  isMeat?: boolean;
 }
 
 /** Тело `PATCH /api/dishes/ingredients/:id`. */
@@ -292,15 +298,6 @@ export class UpdateIngredientDto {
   )
   @Min(0.001, { message: 'Количество должно быть больше нуля' })
   amount: number;
-
-  @ApiProperty({
-    description: 'Мясной ингредиент. Не задано — не трогаем',
-    example: false,
-    required: false,
-  })
-  @IsOptional()
-  @IsBoolean({ message: 'Мясной флаг должен быть true или false' })
-  isMeat?: boolean;
 }
 
 /** Строка поиска по справочнику продуктов. */
