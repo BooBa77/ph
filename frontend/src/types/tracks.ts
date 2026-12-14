@@ -8,6 +8,12 @@
  */
 export type TrackMovementType = 'walk' | 'raft' | 'bike' | 'ski' | 'car' | 'other'
 
+/**
+ * Фаза треков секции (14.12.2026): `planned` — до похода, `result` —
+ * после завершения. Фазу задаёт сервер по состоянию похода.
+ */
+export type TrackPhase = 'planned' | 'result'
+
 /** Подписи способа перемещения — те же, что в решении заказчика. */
 export const TRACK_MOVEMENT_LABELS: Record<TrackMovementType, string> = {
   walk: 'пешком',
@@ -62,9 +68,16 @@ export interface TripTrack {
 /** Секция «Треки»: права смотрящего, карта и видимые строки. */
 export interface TripTracks {
   tripId: string
+  /** Планируемый поход показывает `planned`, завершённый — `result`. */
+  phase: TrackPhase
   canAdd: boolean
   canManage: boolean
-  /** Ссылка nakarte со всеми одобренными треками; `null` — треков нет. */
+  /**
+   * Подпись «как скачать трек» — только участникам планируемого похода
+   * (14.12.2026). Сам GPX может скачать и гость.
+   */
+  showDownloadHint: boolean
+  /** Ссылка nakarte со всеми принятыми треками; `null` — треков нет. */
   mapUrl: string | null
   tracks: TripTrack[]
 }

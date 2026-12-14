@@ -37,6 +37,13 @@ import {
  * добавляет любой участник формой «имя + ссылка nakarte.me», а автор
  * похода принимает трек или удаляет его. Принятый — на карте.
  *
+ * С 14.12.2026 тот же экран показывает треки планируемого похода:
+ * `phase` приходит с сервера. У `planned` фазу публикует только
+ * организатор (`canAdd`/`canManage`), гости и участники видят список,
+ * карту и скачивают GPX; подпись «как скачать» (`showDownloadHint`) —
+ * только участникам. После завершения сервер отдаёт `result`, и экран
+ * снова прячет список от гостя, как 12.12.2026.
+ *
  * Уточнения владельца 12.12.2026:
  *
  * - секция **сворачиваемая**, как «Альманах», и без счётчика в заголовке;
@@ -134,12 +141,17 @@ const links = ref<MentionLinks>({})
 const tracks = computed<TripTrack[]>(() => data.value?.tracks ?? [])
 
 /**
- * Гость — не участник и не автор похода (12.12.2026, замечание владельца):
- * он видит только миникарту, без формы и списка. Если принятых треков нет,
- * секции у гостя нет вовсе.
+ * Гость итоговых треков — не участник и не автор похода (12.12.2026):
+ * он видит только миникарту, без формы и списка. У планируемого похода
+ * гость видит и список, и скачивание (14.12.2026): треки публичны,
+ * а подпись «как скачать» — только участникам.
  */
-const isGuest = computed(
-  () => data.value !== null && !data.value.canAdd && !data.value.canManage,
+const isResultGuest = computed(
+  () =>
+    data.value !== null &&
+    data.value.phase === 'result' &&
+    !data.value.canAdd &&
+    !data.value.canManage,
 )
 
 /** «⋯» скрывает всё, кроме миникарты, — как у Альманаха. */
@@ -586,8 +598,8 @@ watch(
 
 <template>
   <details
-    v-if="data === null || !isGuest || data.mapUrl"
-    :open="isGuest ? true : isOpen"
+    v-if="data === null || !isResultGuest || data.mapUrl"
+    :open="isResultGuest ? true : isOpen"
     class="rounded-2xl border border-border bg-surface"
     data-test="tracks-section"
     @toggle="onToggle"
@@ -602,7 +614,7 @@ watch(
         только миникарту. Гостю кнопка не нужна — у него и так только карта.
       -->
       <button
-        v-if="data && !isGuest"
+        v-if="data && !isResultGuest"
         type="button"
         class="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg border border-border bg-white px-1.5 py-0.5 text-xs text-muted transition-colors hover:border-primary hover:text-text"
         :aria-expanded="!toolsHidden"
@@ -665,7 +677,7 @@ watch(
         Всё, кроме карты, видят только участники и автор похода; «⋯»
         скрывает и это. Гость видит только миникарту (12.12.2026).
       -->
-      <template v-if="!isGuest && !toolsHidden">
+      <template v-if="!isResultGuest && !toolsHidden">
       <!--
         Форма добавления (решения владельца 12.12.2026): имя → «Добавить
         GPX файл» → «--- или ---» → ссылка nakarte.me → объекты и способ
@@ -869,6 +881,20 @@ watch(
         {{ actionError }}
       </p>
 
+      <!--
+        Подпись «как скачать трек» (14.12.2026): только участникам
+        планируемого похода. Гость тоже может скачать GPX, но подписи
+        ему не показываем.
+      -->
+      <p
+        v-if="data.showDownloadHint"
+        class="text-xs text-muted"
+        data-test="tracks-download-hint"
+      >
+        Как скачать трек: нажми «Скачать GPX» у нужного трека — файл .gpx
+        откроется в навигаторе или на карте.
+      </p>
+
       <p
         v-if="tracks.length === 0"
         class="text-sm text-muted"
@@ -913,15 +939,20 @@ watch(
                   {{ movementLabel(track) }}
                 </span>
 
+                <!--
+                  Статусы решения — только у итоговых треков: планируемый
+                  публикует сам организатор, «на рассмотрении» у него быть
+                  не может (14.12.2026).
+                -->
                 <span
-                  v-if="track.approvedAt === null"
+                  v-if="data.phase === 'result' && track.approvedAt === null"
                   class="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-800"
                   data-test="track-pending"
                 >
                   на рассмотрении
                 </span>
                 <span
-                  v-else
+                  v-else-if="data.phase === 'result'"
                   class="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-emerald-800"
                   data-test="track-approved"
                 >
@@ -944,7 +975,7 @@ watch(
               class="flex flex-wrap items-center gap-2"
             >
               <button
-                v-if="data.canManage && track.approvedAt === null"
+                v-if="data.phase === 'result' && data.canManage && track.approvedAt === null"
                 type="button"
                 class="cursor-pointer rounded-xl bg-primary px-3 py-1.5 text-xs font-medium text-white transition-opacity"
                 data-test="track-approve"

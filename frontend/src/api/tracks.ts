@@ -16,7 +16,10 @@ export function getTripTracks(tripId: string): Promise<TripTracks> {
   return apiFetch<TripTracks>(`/trips/${tripId}/tracks`)
 }
 
-/** Добавить трек: любой участник, кроме приглашённого и отказавшегося. */
+/**
+ * Добавить трек: у планируемого похода — только организатор, у
+ * завершённого — любой участник, кроме приглашённого и отказавшегося.
+ */
 export function createTripTrack(
   tripId: string,
   body: NewTripTrack,

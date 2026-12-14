@@ -138,9 +138,11 @@ describe('GuestTripView', () => {
     })
     mockedTracks.getTripTracks.mockResolvedValue({
       tripId: '7',
+      phase: 'result',
       canAdd: false,
       canManage: false,
-      // Гость видит секцию только с картой (12.12.2026): даём принятые треки.
+      showDownloadHint: false,
+      // Гость видит итоговую секцию только с картой (12.12.2026).
       mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
       tracks: [],
     })
@@ -389,10 +391,11 @@ describe('GuestTripView', () => {
     expect(other.get('[data-test="guest-chat-section"]').element.hasAttribute('open')).toBe(true)
   })
 
-  it('альманах — секция «Гостевой» у завершённого и отменённого похода', async () => {
+  it('альманах — секция «Гостевой» только у завершённого; треки — у открытого и завершённого', async () => {
     const planned = await mountView()
     expect(planned.find('[data-test="trip-almanac"]').exists()).toBe(false)
-    expect(planned.find('[data-test="tracks-section"]').exists()).toBe(false)
+    // С 14.12.2026 у открытого похода есть секция планируемых треков.
+    expect(planned.find('[data-test="tracks-section"]').exists()).toBe(true)
 
     mocked.fetchGuestTrip.mockResolvedValue(
       makeGuest({ completedAt: '2026-11-18T10:00:00.000Z' }),

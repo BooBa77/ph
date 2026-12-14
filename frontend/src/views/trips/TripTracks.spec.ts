@@ -85,8 +85,11 @@ function track(overrides: Record<string, unknown> = {}) {
 function section(overrides: Record<string, unknown> = {}) {
   return {
     tripId: '1674',
+    // Прежние тесты проверяют итоговую фазу; планируемая — отдельными.
+    phase: 'result',
     canAdd: true,
     canManage: false,
+    showDownloadHint: false,
     mapUrl: null,
     tracks: [track()],
     ...overrides,
@@ -190,6 +193,94 @@ describe('TripTracks', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(false)
+  })
+
+  it('планируемый поход: гость видит список и скачивает GPX, но без подписи', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: false,
+        canManage: false,
+        showDownloadHint: false,
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+            hasGpx: true,
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="track-item"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="track-gpx"]').exists()).toBe(true)
+    // Гость скачивает трек, но подпись «как скачать» — участникам.
+    expect(wrapper.find('[data-test="tracks-download-hint"]').exists()).toBe(false)
+    // У планируемого трека нет статуса «принят»/«на рассмотрении».
+    expect(wrapper.find('[data-test="track-approved"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="track-pending"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="track-delete"]').exists()).toBe(false)
+  })
+
+  it('планируемый поход: участник видит подпись, но формы у него нет', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: false,
+        canManage: false,
+        showDownloadHint: true,
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-download-hint"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="tracks-download-hint"]').text()).toContain(
+      'Скачать GPX',
+    )
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="track-item"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="track-approve"]').exists()).toBe(false)
+  })
+
+  it('планируемый поход: организатор публикует и удаляет, принимать нечего', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: true,
+        canManage: true,
+        showDownloadHint: true,
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+            canManage: true,
+            canEdit: true,
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="track-delete"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="track-edit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="track-approve"]').exists()).toBe(false)
   })
 
   it('«⋯» скрывает форму и список, карта остаётся', async () => {
