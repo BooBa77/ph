@@ -241,6 +241,12 @@ const sourceChosen = computed(
   () => gpxFile.value !== null || url.value.trim().length > 0,
 )
 
+/**
+ * Объекты нужны итоговым трекам — по ним ищут; у планируемого трека
+ * организатор задаёт линию и способ перемещения (решение 15.12.2026).
+ */
+const showObjects = computed(() => data.value?.phase === 'result')
+
 /** Заполнение началось: показать незаполненные обязательные поля. */
 const formStarted = computed(
   () =>
@@ -264,7 +270,10 @@ const sourceMissing = computed(
  * человек решал осознанно (подсветка мягче, чем у обязательных полей).
  */
 const objectsMissing = computed(
-  () => formStarted.value && addObjects.value.length === 0,
+  () =>
+    formStarted.value &&
+    showObjects.value &&
+    addObjects.value.length === 0,
 )
 
 const movementMissing = computed(
@@ -318,7 +327,8 @@ async function addTrack(): Promise<void> {
       movementType?: TrackMovementType | null
     } = {}
 
-    if (addObjects.value.length > 0) {
+    // У планируемого трека объектов нет — поле скрыто и не отправляется.
+    if (showObjects.value && addObjects.value.length > 0) {
       patch.description = addObjects.value.map(objectToken).join(' ')
     }
 
@@ -518,11 +528,15 @@ async function saveEdit(track: TripTrack): Promise<void> {
   isTrackSaving.value = true
 
   try {
-    const description = draftObjects.value.map(objectToken).join(' ')
     const patch: {
-      description: string | null
+      description?: string | null
       movementType?: TrackMovementType | null
-    } = { description: description === '' ? null : description }
+    } = {}
+
+    if (showObjects.value) {
+      const description = draftObjects.value.map(objectToken).join(' ')
+      patch.description = description === '' ? null : description
+    }
 
     if (data.value?.canManage) {
       patch.movementType =
@@ -714,20 +728,29 @@ watch(
       -->
       <template v-if="!isResultGuest && !toolsHidden">
       <!--
-        Форма добавления (решения владельца 12.12.2026, реорганизация
-        15.12.2026): имя, выбор трека (GPX-файл или ссылка — два
-        взаимоисключающих способа), объекты, способ перемещения и ОК
-        живут в корне формы и видны сразу. После начала заполнения пустые
-        поля подсвечиваются: имя и источник — красным, необязательные
-        объекты и способ — мягким янтарным. ОК активна только при
+        «Добавить трек» — сворачиваемая секция (15.12.2026): внутри формы
+        имя, выбор трека (GPX-файл или ссылка — два взаимоисключающих
+        способа), способ перемещения и ОК. Объекты есть только у итоговых
+        треков. После начала заполнения пустые поля подсвечиваются: имя и
+        источник — красным, способ — мягким янтарным. ОК активна только при
         заполненном имени и выбранном источнике.
       -->
-      <form
+      <details
         v-if="data.canAdd"
-        class="flex flex-col gap-3 rounded-xl border border-border bg-field/40 p-3"
-        data-test="tracks-add"
-        @submit.prevent="addTrack"
+        class="rounded-xl border border-border bg-field/40"
+        data-test="tracks-add-section"
       >
+        <summary
+          class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-text"
+        >
+          Добавить трек
+        </summary>
+
+        <form
+          class="flex flex-col gap-3 border-t border-border p-3"
+          data-test="tracks-add"
+          @submit.prevent="addTrack"
+        >
         <label class="flex flex-col gap-1 text-xs text-muted">
           Имя трека
           <input
@@ -746,115 +769,128 @@ watch(
             class="text-[11px] text-red-600"
             data-test="tracks-add-name-missing"
           >
-            Укажи имя трека — без него ОК не станет активной.
+            Укажи имя трека
           </span>
         </label>
 
-        <p
-          v-if="sourceMissing"
-          class="text-xs text-red-600"
-          data-test="tracks-source-missing"
-        >
-          Выбери трек: загрузи GPX-файл или вставь ссылку nakarte.me.
-        </p>
-
+        <!--
+          Файл или ссылка — одна операция выбора трека (15.12.2026):
+          способы взаимоисключающие, внутри один блок «Трек».
+        -->
         <div
-          v-if="url.trim().length === 0"
-          class="flex flex-wrap items-center gap-2"
-          data-test="tracks-add-file"
+          class="flex flex-col gap-2 rounded-xl border bg-surface p-3 transition-colors"
+          :class="sourceMissing ? 'border-red-400' : 'border-border'"
+          data-test="tracks-add-source"
         >
-          <button
-            type="button"
-            class="cursor-pointer rounded-xl border border-primary bg-surface px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="isSaving"
-            data-test="tracks-add-gpx"
-            @click="pickGpx"
+          <span class="text-xs text-muted">Трек</span>
+
+          <p
+            v-if="sourceMissing"
+            class="text-[11px] text-red-600"
+            data-test="tracks-source-missing"
           >
-            Добавить GPX файл
-          </button>
-          <input
-            ref="gpxInput"
-            type="file"
-            accept=".gpx,application/gpx+xml,text/xml"
-            class="hidden"
-            data-test="tracks-gpx-input"
-            @change="onGpxPicked"
-          />
-          <span
-            v-if="gpxFile"
-            class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-text"
-            data-test="tracks-gpx-selected"
+            Выбери файл или вставь ссылку
+          </p>
+
+          <div
+            v-if="url.trim().length === 0"
+            class="flex flex-wrap items-center gap-2"
+            data-test="tracks-add-file"
           >
-            <span class="min-w-0 truncate">{{ gpxFile.name }}</span>
             <button
               type="button"
-              class="cursor-pointer text-muted transition-colors hover:text-red-600"
-              aria-label="Убрать выбранный файл"
-              data-test="tracks-gpx-clear"
-              @click="clearGpx"
+              class="cursor-pointer rounded-xl border border-primary bg-surface px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isSaving"
+              data-test="tracks-add-gpx"
+              @click="pickGpx"
             >
-              ×
+              Выбрать GPX-файл
             </button>
-          </span>
-        </div>
-
-        <div
-          v-if="gpxFile === null && url.trim().length === 0"
-          class="flex items-center gap-2 text-[11px] text-muted"
-          data-test="tracks-add-divider"
-        >
-          <span class="h-px flex-1 bg-border"></span>
-          <span>--- или ---</span>
-          <span class="h-px flex-1 bg-border"></span>
-        </div>
-
-        <div
-          v-if="gpxFile === null"
-          class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3"
-          data-test="tracks-add-link"
-        >
-          <label class="flex flex-col gap-1 text-xs text-muted">
-            Ссылка nakarte.me
             <input
-              v-model="url"
-              type="url"
-              maxlength="2000"
-              placeholder="https://nakarte.me/#m=…&nktl=…"
-              class="w-full rounded-xl border border-border bg-surface px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
-              data-test="tracks-add-url"
+              ref="gpxInput"
+              type="file"
+              accept=".gpx,application/gpx+xml,text/xml"
+              class="hidden"
+              data-test="tracks-gpx-input"
+              @change="onGpxPicked"
             />
-          </label>
-
-          <div class="flex flex-col gap-2 text-[11px] text-muted" data-test="tracks-hint">
-            <a
-              :href="nakarteLoadUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white"
-              data-test="tracks-nakarte"
+            <span
+              v-if="gpxFile"
+              class="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-text"
+              data-test="tracks-gpx-selected"
             >
-              Открыть nakarte.me
-            </a>
-            <p>
-              На панели в правом нижнем углу выбери «Open file» (значок папки),
-              загрузи файл с треком. Далее через Menu (гамбургер) «Copy link for
-              visible track» — ссылка скопирована в буфер обмена. Возвращайся
-              на сайт и вставляй ссылку в поле для ссылки (Ctrl+V).
-            </p>
-            <p>
-              Перед загрузкой нового трека удали старые из списка: иначе они
-              попадут в ссылку, и на общей карте трек задвоится.
-            </p>
+              <span class="min-w-0 truncate">{{ gpxFile.name }}</span>
+              <button
+                type="button"
+                class="cursor-pointer text-muted transition-colors hover:text-red-600"
+                aria-label="Убрать выбранный файл"
+                data-test="tracks-gpx-clear"
+                @click="clearGpx"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+
+          <div
+            v-if="gpxFile === null && url.trim().length === 0"
+            class="flex items-center gap-2 text-[11px] text-muted"
+            data-test="tracks-add-divider"
+          >
+            <span class="h-px flex-1 bg-border"></span>
+            <span>--- или ---</span>
+            <span class="h-px flex-1 bg-border"></span>
+          </div>
+
+          <div
+            v-if="gpxFile === null"
+            class="flex flex-col gap-2"
+            data-test="tracks-add-link"
+          >
+            <label class="flex flex-col gap-1 text-xs text-muted">
+              Ссылка nakarte.me
+              <input
+                v-model="url"
+                type="url"
+                maxlength="2000"
+                placeholder="https://nakarte.me/#m=…&nktl=…"
+                class="w-full rounded-xl border border-border bg-surface px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+                data-test="tracks-add-url"
+              />
+            </label>
+
+            <div class="flex flex-col gap-2 text-[11px] text-muted" data-test="tracks-hint">
+              <a
+                :href="nakarteLoadUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="self-start rounded-xl border border-primary bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-white"
+                data-test="tracks-nakarte"
+              >
+                Открыть nakarte.me
+              </a>
+              <p>
+                На панели в правом нижнем углу выбери «Open file» (значок папки),
+                загрузи файл с треком. Далее через Menu (гамбургер) «Copy link for
+                visible track» — ссылка скопирована в буфер обмена. Возвращайся
+                на сайт и вставляй ссылку в поле для ссылки (Ctrl+V).
+              </p>
+              <p>
+                Перед загрузкой нового трека удали старые из списка: иначе они
+                попадут в ссылку, и на общей карте трек задвоится.
+              </p>
+            </div>
           </div>
         </div>
 
         <!--
-          Объекты, способ перемещения и ОК — в корне формы (15.12.2026):
-          поля видны сразу, а не появляются после выбора источника.
+          Объекты нужны только итоговым трекам: по ним ищут. У планируемого
+          трека организатор задаёт линию и способ перемещения (15.12.2026).
           Пустые объекты и способ подсвечиваются мягко: по модели они
           необязательны.
         -->
         <div
+          v-if="showObjects"
           class="flex flex-col gap-2 rounded-xl border bg-surface p-3 transition-colors"
           :class="objectsMissing ? 'border-amber-300 bg-amber-50/40' : 'border-border'"
           data-test="tracks-add-details"
@@ -919,15 +955,6 @@ watch(
           </select>
         </label>
 
-        <p
-          v-if="formStarted && !canSubmit && !isSaving"
-          class="text-xs text-muted"
-          data-test="tracks-add-required"
-        >
-          Заполни имя трека и выбери файл или ссылку — тогда ОК станет
-          активной.
-        </p>
-
         <div>
           <button
             type="submit"
@@ -939,13 +966,14 @@ watch(
           </button>
         </div>
 
-        <p v-if="actionError" class="text-sm text-red-600" data-test="tracks-add-error">
-          {{ actionError }}
-        </p>
-      </form>
+          <p v-if="actionError" class="text-sm text-red-600" data-test="tracks-add-error">
+            {{ actionError }}
+          </p>
+        </form>
+      </details>
 
       <p
-        v-else-if="actionError"
+        v-if="!data.canAdd && actionError"
         class="text-sm text-red-600"
         data-test="tracks-add-error"
       >
@@ -1062,7 +1090,13 @@ watch(
                 data-test="track-edit"
                 @click="startEdit(track)"
               >
-                {{ track.description === null ? 'Объекты' : 'Править объекты' }}
+                {{
+                  data.phase === 'planned'
+                    ? 'Способ'
+                    : track.description === null
+                      ? 'Объекты'
+                      : 'Править объекты'
+                }}
               </button>
 
               <button
@@ -1088,7 +1122,7 @@ watch(
           </div>
 
           <div
-            v-if="track.description"
+            v-if="showObjects && track.description"
             class="markdown text-sm text-text"
             data-test="track-description"
             v-html="descriptionHtml(track)"
@@ -1098,47 +1132,50 @@ watch(
             Правка объектов на треке (12.12.2026): только список объектов —
             поле поиска и крестик. Текста здесь нет: описание трека — это
             «какие объекты на нём», а не рассказ. Способ перемещения видит
-            и меняет только автор похода.
+            и меняет только автор похода. У планируемого трека объектов нет
+            (15.12.2026) — в редакторе остаётся только способ.
           -->
           <div
             v-if="track.canEdit && editingId === track.id"
             class="flex flex-col gap-2 border-t border-border pt-2"
             data-test="track-editor"
           >
-            <div class="flex flex-wrap items-center gap-1.5" data-test="track-editor-objects">
-              <span
-                v-for="id in draftObjects"
-                :key="id"
-                class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
-                data-test="track-editor-object"
-              >
-                {{ objectLabel(id) }}
-                <button
-                  type="button"
-                  class="cursor-pointer px-0.5 text-muted transition-colors hover:text-red-600"
-                  :aria-label="`Убрать объект ${objectLabel(id)}`"
-                  data-test="track-editor-object-remove"
-                  @click="removeDraftObject(id)"
+            <template v-if="showObjects">
+              <div class="flex flex-wrap items-center gap-1.5" data-test="track-editor-objects">
+                <span
+                  v-for="id in draftObjects"
+                  :key="id"
+                  class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
+                  data-test="track-editor-object"
                 >
-                  ×
-                </button>
-              </span>
+                  {{ objectLabel(id) }}
+                  <button
+                    type="button"
+                    class="cursor-pointer px-0.5 text-muted transition-colors hover:text-red-600"
+                    :aria-label="`Убрать объект ${objectLabel(id)}`"
+                    data-test="track-editor-object-remove"
+                    @click="removeDraftObject(id)"
+                  >
+                    ×
+                  </button>
+                </span>
 
-              <span
-                v-if="draftObjects.length === 0"
-                class="text-xs text-muted"
-                data-test="track-editor-empty"
-              >
-                Объектов пока нет.
-              </span>
-            </div>
+                <span
+                  v-if="draftObjects.length === 0"
+                  class="text-xs text-muted"
+                  data-test="track-editor-empty"
+                >
+                  Объектов пока нет.
+                </span>
+              </div>
 
-            <div data-test="track-editor-picker">
-              <GeoObjectPicker
-                placeholder="Укажи объекты на треке"
-                @select="addDraftObject"
-              />
-            </div>
+              <div data-test="track-editor-picker">
+                <GeoObjectPicker
+                  placeholder="Укажи объекты на треке"
+                  @select="addDraftObject"
+                />
+              </div>
+            </template>
 
             <label
               v-if="data.canManage"

@@ -350,7 +350,8 @@ describe('TripTracks', () => {
     expect(wrapper.get('[data-test="tracks-add-name"]').attributes('aria-invalid')).toBe(
       'true',
     )
-    expect(wrapper.find('[data-test="tracks-add-required"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-source"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-required"]').exists()).toBe(false)
 
     // ОК неактивна без имени трека и активна, когда имя заполнено.
     expect(
@@ -366,7 +367,50 @@ describe('TripTracks', () => {
       wrapper.get('[data-test="tracks-add-submit"]').attributes('disabled'),
     ).toBeUndefined()
     expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="tracks-add-required"]').exists()).toBe(false)
+  })
+
+  it('«Добавить трек» — сворачиваемая секция с подписью', async () => {
+    mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    const add = wrapper.get('[data-test="tracks-add-section"]')
+    expect(add.element.tagName).toBe('DETAILS')
+    expect(add.get('summary').text()).toBe('Добавить трек')
+    expect(add.find('[data-test="tracks-add"]').exists()).toBe(true)
+  })
+
+  it('у планируемого трека нет объектов ни в форме, ни в редакторе', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+            canManage: true,
+            canEdit: true,
+          }),
+        ],
+        canAdd: true,
+        canManage: true,
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-movement"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="track-edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="track-edit"]').text()).toBe('Способ')
+    expect(wrapper.find('[data-test="track-editor-objects"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="track-editor-picker"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="track-editor-movement"]').exists()).toBe(true)
   })
 
   it('файл и ссылка — взаимоисключающие способы', async () => {
