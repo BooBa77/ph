@@ -1,0 +1,164 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
+
+import type { GeoBbox, GeoFeature } from '@/types/geo'
+
+/**
+ * Карта гео-объектов на Leaflet (15.12.2026).
+ *
+ * Подложки — OpenStreetMap и OpenTopoMap с обязательной атрибуцией;
+ * переключатель слоёв стандартный. Данные приходят снаружи (компонент не
+ * ходит в API): страница запрашивает их по bbox и передаёт сюда список
+ * объектов. Pan/zoom перечитывает — компонент сообщает новый bbox событием.
+ *
+ * Точки рисуются цветными кружками по цвету типа, линии — полилиниями.
+ * Клик по объекту отдаёт его наверх для карточки. Ни рисования, ни
+ * редактирования здесь нет.
+ */
+const props = defineProps<{
+  features: GeoFeature[]
+}>()
+
+const emit = defineEmits<{
+  (event: 'bbox-change', bbox: GeoBbox): void
+  (event: 'select', feature: GeoFeature): void
+}>()
+
+const container = ref<HTMLDivElement | null>(null)
+
+/** Карта и слой объектов — не реактивные значения, обычные переменные setup. */
+let map: L.Map | null = null
+let featureLayer: L.LayerGroup | null = null
+
+/** Атрибуция обязательна при использовании чужих тайлов. */
+const OSM_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+const OPENTOPOMAP_ATTRIBUTION =
+  'Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
+
+/** Экранировать текст для HTML-подсказки Leaflet (имена приходят с сервера). */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function emitBbox(): void {
+  if (!map) return
+  const bounds = map.getBounds()
+  emit('bbox-change', {
+    minLon: bounds.getWest(),
+    minLat: bounds.getSouth(),
+    maxLon: bounds.getEast(),
+    maxLat: bounds.getNorth(),
+  })
+}
+
+function drawFeatures(): void {
+  if (!map || !featureLayer) return
+
+  featureLayer.clearLayers()
+
+  for (const feature of props.features) {
+    const color = feature.properties.type.color || '#2563eb'
+
+    if (feature.geometry.type === 'Point') {
+      const [lon, lat] = feature.geometry.coordinates
+      const marker = L.circleMarker([lat, lon], {
+        radius: 8,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: color,
+        fillOpacity: 0.95,
+      })
+      marker.bindTooltip(escapeHtml(feature.properties.name), {
+        direction: 'top',
+      })
+      marker.on('click', () => emit('select', feature))
+      marker.addTo(featureLayer)
+      continue
+    }
+
+    const segments =
+      feature.geometry.type === 'LineString'
+        ? [feature.geometry.coordinates]
+        : feature.geometry.coordinates
+
+    for (const segment of segments) {
+      const points: [number, number][] = segment.map(([lon, lat]) => [lat, lon])
+      const line = L.polyline(points, {
+        color,
+        weight: 4,
+        opacity: 0.85,
+      })
+      line.on('click', () => emit('select', feature))
+      line.addTo(featureLayer)
+    }
+  }
+}
+
+onMounted(() => {
+  if (!container.value) return
+
+  // Центр и зум подобраны так, чтобы демо-объекты вокруг Байкала были
+  // видны сразу и на широком экране, и на телефоне: при 390 px ширина
+  // карты меньше, а зум 6 всё ещё покрывает западный берег и юг озера.
+  map = L.map(container.value, {
+    center: [52.9, 106.8],
+    zoom: 6,
+    zoomControl: true,
+  })
+
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: OSM_ATTRIBUTION,
+  })
+  const openTopoMap = L.tileLayer(
+    'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    {
+      maxZoom: 17,
+      attribution: OPENTOPOMAP_ATTRIBUTION,
+    },
+  )
+
+  osm.addTo(map)
+  L.control
+    .layers(
+      { OpenStreetMap: osm, OpenTopoMap: openTopoMap },
+      undefined,
+      { position: 'topright' },
+    )
+    .addTo(map)
+
+  featureLayer = L.layerGroup().addTo(map)
+
+  map.on('moveend', emitBbox)
+  drawFeatures()
+  emitBbox()
+})
+
+onBeforeUnmount(() => {
+  map?.remove()
+  map = null
+  featureLayer = null
+})
+
+watch(
+  () => props.features,
+  () => drawFeatures(),
+)
+</script>
+
+<template>
+  <div
+    ref="container"
+    class="h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface"
+    data-test="geo-map"
+    aria-label="Карта гео-объектов"
+  />
+</template>

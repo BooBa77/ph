@@ -17,6 +17,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "leaflet": "^1.9.4",
     "pinia": "^4.0.3",
     "vue": "^3.5.43",
     "vue-advanced-cropper": "2.8.9",
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@tsconfig/node24": "^24.0.5",
+    "@types/leaflet": "^1.9.23",
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.8",
     "@vue/eslint-config-typescript": "^14.9.0",
