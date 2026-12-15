@@ -2,7 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
 
 /**
- * Поля multipart-формы трека исследователя (15.12.2026).
+ * Поля multipart-формы трека (15.12.2026).
  *
  * Файл GPX и фото идут отдельными полями формы, поэтому в DTO только
  * текстовые поля. На создании обязательны название и тип (проверяет

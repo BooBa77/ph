@@ -81,7 +81,7 @@ export class GeoFeature {
   })
   author: User;
 
-  /** Когда трек утверждён картографом; `NULL` — ещё ждёт решения. */
+  /** Когда трек утверждён топографом; `NULL` — ещё ждёт решения. */
   @Column({ name: 'approved_at', type: 'timestamptz', nullable: true })
   approvedAt: Date | null;
 

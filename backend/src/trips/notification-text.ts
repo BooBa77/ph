@@ -68,6 +68,11 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   geo_track_review: 10,
   geo_track_approved: 3,
   geo_track_rejected: 3,
+  geo_track_delete_request: 10,
+  geo_track_delete_requested: 3,
+  geo_track_deleted: 3,
+  geo_track_delete_declined: 3,
+  geo_track_delete_expired: 3,
 };
 
 /** Приоритет вида; незнакомый вид — 5 («средний»). */

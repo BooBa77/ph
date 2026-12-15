@@ -12,10 +12,10 @@ import { SmtpService } from './../src/email/services/smtp.service';
 import { GeoService } from './../src/geo/geo.service';
 
 /**
- * Приёмка треков исследователей картографами (e2e, 15.12.2026).
+ * Приёмка треков топографами (e2e, 15.12.2026).
  *
- * Проверяем весь путь на живой БД: исследователь публикует трек (GPX + фото)
- * и получает три случайных картографов; картограф утверждает или снимает;
+ * Проверяем весь путь на живой БД: любой участник публикует трек (GPX + фото)
+ * и получает до трёх случайных топографов; топограф утверждает или снимает;
  * автор видит уведомления; правка до утверждения работает; через неделю
  * круг переназначается. История пишется в `project_history`.
  */
@@ -28,7 +28,7 @@ describe('Приёмка гео-треков (e2e)', () => {
   let researcherId: string;
   let researcherToken: string;
   let outsiderToken: string;
-  const cartographers: Array<{ id: string; token: string }> = [];
+  const topographers: Array<{ id: string; token: string }> = [];
   const allUserIds: string[] = [];
   const createdTrackIds: string[] = [];
   let typeId: string;
@@ -133,10 +133,10 @@ describe('Приёмка гео-треков (e2e)', () => {
       const cartographer = await login(
         `geo-review-cartographer-${i}-${Date.now()}@example.com`,
       );
-      cartographers.push(cartographer);
+      topographers.push(cartographer);
       await dataSource.query(
         `INSERT INTO user_group_members (group_code, user_id)
-         VALUES ('cartographers', $1)
+         VALUES ('topographers', $1)
          ON CONFLICT DO NOTHING`,
         [cartographer.id],
       );
@@ -148,14 +148,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     allUserIds.push(
       researcherId,
       outsider.id,
-      ...cartographers.map((item) => item.id),
-    );
-
-    await dataSource.query(
-      `INSERT INTO user_group_members (group_code, user_id)
-       VALUES ('researchers', $1)
-       ON CONFLICT DO NOTHING`,
-      [researcherId],
+      ...topographers.map((item) => item.id),
     );
 
     typeCode = `e2e-review-line-${Date.now()}`;
@@ -205,7 +198,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     await app?.close();
   });
 
-  it('исследователь публикует трек: 3 случайных картографов, уведомления и история', async () => {
+  it('участник публикует трек: 3 случайных топографа, уведомления и история', async () => {
     const response = await createTrack(researcherToken, 'e2e-гео-трек первый', {
       photo: await makeJpeg(),
     }).expect(201);
@@ -231,13 +224,13 @@ describe('Приёмка гео-треков (e2e)', () => {
     expect(new Set(assigneeIds).size).toBe(3);
     expect(assigneeIds).not.toContain(researcherId);
 
-    const assignedCartographer = cartographers.find((item) =>
+    const assignedTopographer = topographers.find((item) =>
       assigneeIds.includes(item.id),
     )!;
 
     const notifications = await request(app.getHttpServer())
       .get('/api/notifications')
-      .set('Authorization', `Bearer ${assignedCartographer.token}`)
+      .set('Authorization', `Bearer ${assignedTopographer.token}`)
       .expect(200);
     const geoNotifications = notifications.body.geo as Array<{
       kind: string;
@@ -265,7 +258,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     expect(files[0].count).toBe(1);
   });
 
-  it('назначенный картограф утверждает; автору уведомление, остальные запросы сняты', async () => {
+  it('назначенный топограф утверждает; автору уведомление, остальные запросы сняты', async () => {
     const created = await createTrack(researcherToken, 'e2e-гео-трек на утверждение');
     const id = String(created.body.id);
     createdTrackIds.push(id);
@@ -273,10 +266,10 @@ describe('Приёмка гео-треков (e2e)', () => {
     const assignees = created.body.properties.review.assignees as Array<{
       id: string;
     }>;
-    const approver = cartographers.find((item) =>
+    const approver = topographers.find((item) =>
       assignees.some((assignee) => assignee.id === item.id),
     )!;
-    const notAssigned = cartographers.find(
+    const notAssigned = topographers.find(
       (item) => !assignees.some((assignee) => assignee.id === item.id),
     )!;
 
@@ -349,7 +342,7 @@ describe('Приёмка гео-треков (e2e)', () => {
       .expect(403);
   });
 
-  it('картограф отклоняет и трек удаляется везде, автору уведомление, история остаётся', async () => {
+  it('топограф отклоняет и трек удаляется везде, автору уведомление, история остаётся', async () => {
     const created = await createTrack(researcherToken, 'e2e-гео-трек на отказ');
     const id = String(created.body.id);
     createdTrackIds.push(id);
@@ -361,7 +354,7 @@ describe('Приёмка гео-треков (e2e)', () => {
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/reject`)
-      .set('Authorization', `Bearer ${cartographers[0]!.token}`)
+      .set('Authorization', `Bearer ${topographers[0]!.token}`)
       .expect(204);
 
     await request(app.getHttpServer())
@@ -447,14 +440,19 @@ describe('Приёмка гео-треков (e2e)', () => {
       .expect(200);
   });
 
-  it('не-исследователь не может добавлять треки, точечный тип не годится', async () => {
-    await request(app.getHttpServer())
+  it('любой участник добавляет трек, точечный тип не годится, имя можно не вводить', async () => {
+    const created = await request(app.getHttpServer())
       .post('/api/geo/tracks')
       .set('Authorization', `Bearer ${outsiderToken}`)
-      .field('name', 'Чужой трек')
       .field('typeCode', typeCode)
+      .field('description', 'Трек без названия')
       .attach('file', Buffer.from(gpx(52, 106)), 'track.gpx')
-      .expect(403);
+      .expect(201);
+    createdTrackIds.push(String(created.body.id));
+
+    expect(created.body.properties.name).toMatch(
+      /^Дорога двухколейная_[0-9a-f]{6}$/,
+    );
 
     await request(app.getHttpServer())
       .post('/api/geo/tracks')
@@ -463,5 +461,134 @@ describe('Приёмка гео-треков (e2e)', () => {
       .field('typeCode', 'hut')
       .attach('file', Buffer.from(gpx(52, 106)), 'track.gpx')
       .expect(400);
+  });
+
+  it('чат трека: текст, автор и порядок от новых к старым', async () => {
+    const created = await createTrack(researcherToken, 'e2e-трек с чатом');
+    const id = String(created.body.id);
+    createdTrackIds.push(id);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200)
+      .expect({ messages: [] });
+
+    const first = await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .send({ body: 'Первый: тропа сухая' })
+      .expect(201);
+    expect(first.body.body).toBe('Первый: тропа сухая');
+    expect(first.body.author.id).toBeTruthy();
+    expect(first.body.author.avatarUrl).toBeNull();
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .send({ body: '  Второй: появился завал  ' })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .send({ body: '   ' })
+      .expect(400);
+
+    const listed = await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    const messages = listed.body.messages as Array<{
+      body: string;
+      author: { id: string };
+    }>;
+    expect(messages.map((message) => message.body)).toEqual([
+      'Второй: появился завал',
+      'Первый: тропа сухая',
+    ]);
+  });
+
+  it('удаление утверждённого трека — запрос утвердившему топографу и его ответ', async () => {
+    const created = await createTrack(researcherToken, 'e2e-старый трек');
+    const id = String(created.body.id);
+    createdTrackIds.push(id);
+
+    const assignees = created.body.properties.review.assignees as Array<{
+      id: string;
+    }>;
+    const approver = topographers.find((item) =>
+      assignees.some((assignee) => assignee.id === item.id),
+    )!;
+    const requester = topographers.find(
+      (item) => !assignees.some((assignee) => assignee.id === item.id),
+    )!;
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request`)
+      .set('Authorization', `Bearer ${requester.token}`)
+      .expect(204);
+
+    const approverCards = await request(app.getHttpServer())
+      .get('/api/notifications')
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(200);
+    expect(
+      approverCards.body.geo.some(
+        (card: { kind: string; geoObjectId: string | null }) =>
+          card.kind === 'geo_track_delete_request' && card.geoObjectId === id,
+      ),
+    ).toBe(true);
+
+    const authorCards = await request(app.getHttpServer())
+      .get('/api/notifications')
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(
+      authorCards.body.geo.some(
+        (card: { kind: string; geoObjectId: string | null }) =>
+          card.kind === 'geo_track_delete_requested' && card.geoObjectId === id,
+      ),
+    ).toBe(true);
+
+    const history = await dataSource.query(
+      `SELECT event FROM project_history WHERE geo_object_id = $1`,
+      [id],
+    );
+    expect(history.map((row: { event: string }) => row.event)).toContain(
+      'geo_track_delete_requested',
+    );
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request/approve`)
+      .set('Authorization', `Bearer ${requester.token}`)
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(404);
+
+    const deletedCards = await dataSource.query(
+      `SELECT kind FROM notifications
+        WHERE recipient_user_id = $1 AND kind = 'geo_track_deleted'`,
+      [researcherId],
+    );
+    expect(deletedCards.length).toBeGreaterThan(0);
   });
 });

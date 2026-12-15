@@ -59,10 +59,15 @@ export const NOTIFICATION_KINDS = [
   'almanac_changed',
   'trip_chat',
   'direct_chat',
-  // Приёмка треков исследователей картографами (15.12.2026).
+  // Приёмка треков (15.12.2026): проверка топографами, чат и удаление.
   'geo_track_review',
   'geo_track_approved',
   'geo_track_rejected',
+  'geo_track_delete_request',
+  'geo_track_delete_requested',
+  'geo_track_deleted',
+  'geo_track_delete_declined',
+  'geo_track_delete_expired',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -126,7 +131,9 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
     'tent_lost', 'meals_layout', 'meals_purchase', 'role_assigned',
     'role_removed', 'trip_expense', 'almanac_created', 'almanac_changed',
     'trip_chat', 'direct_chat', 'geo_track_review', 'geo_track_approved',
-    'geo_track_rejected')`,
+    'geo_track_rejected', 'geo_track_delete_request',
+    'geo_track_delete_requested', 'geo_track_deleted',
+    'geo_track_delete_declined', 'geo_track_delete_expired')`,
 )
 @Check(
   'chk_notifications_archive',

@@ -14,6 +14,12 @@ import { UserGroupMember } from './entities/user-group-member.entity';
 export const USER_GROUP = {
   cartographers: 'cartographers',
   researchers: 'researchers',
+  /**
+   * Единая роль проверяющих гео-треков (15.12.2026): «Топографы».
+   * Треки добавляют все, а проверка и удаление старых треков — на них.
+   * Старые группы выше остаются для раздела «Объекты».
+   */
+  topographers: 'topographers',
 } as const;
 
 export type UserGroupCode = (typeof USER_GROUP)[keyof typeof USER_GROUP];

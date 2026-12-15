@@ -13,12 +13,12 @@ import { User } from '../../users/entities/user.entity';
 import { GeoFeature } from './geo-feature.entity';
 
 /**
- * Назначение картографа на проверку трека (15.12.2026, миграция 137).
+ * Назначение топографа на проверку трека (15.12.2026, миграция 137).
  *
  * Круг проверки (`round`) растёт при переназначении через неделю; старые
  * строки остаются историей состава. Решение хранится не здесь, а в
  * `geo_objects` (`approved_at`/`approved_by_user_id`), потому что оно одно
- * на весь трек: достаточно решения любого одного картографа.
+ * на весь трек: достаточно решения любого одного топографа.
  */
 @Entity('geo_review_assignments')
 @Index('IDX_geo_review_assignments_object_round', ['geoObjectId', 'round'])

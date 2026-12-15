@@ -8,6 +8,7 @@ import {
   OnModuleInit,
   PayloadTooLargeException,
 } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import { DataSource, type EntityManager } from 'typeorm';
 import sharp from 'sharp';
 
@@ -24,6 +25,7 @@ import { NakarteTrackService } from '../trips/nakarte-track';
 import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
 import { parseUploadedGpx } from '../trips/trip-tracks.gpx';
+import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { renderGeoGpx } from './geo-gpx';
@@ -32,6 +34,7 @@ import type {
   GeoFeatureDto,
   GeoGeometry,
   GeoGeometryKind,
+  GeoMessageDto,
   GeoPhotoDto,
   GeoReviewAssigneeDto,
   GeoReviewDto,
@@ -41,11 +44,18 @@ import type {
 /** Предел объектов в одном GPX: больше — предупреждаем и просим сузить окно. */
 export const MAX_EXPORT_OBJECTS = 500;
 
-/** Сколько дней даётся картографам на решение по кругу проверки. */
+/** Сколько дней даётся топографам на решение по кругу проверки. */
 const REVIEW_DAYS = 7;
 
-/** Как часто проверять просроченные круги (плюс ленивая проверка методов). */
+/** Сколько дней даётся утвердившему топографу на ответ по удалению трека. */
+const DELETE_REQUEST_DAYS = 7;
+
+/** Как часто проверять просроченные круги и запросы удаления. */
 const REVIEW_SWEEP_MS = 5 * 60 * 1000;
+
+/** Пределы чата трека. */
+const GEO_MESSAGE_LIMIT = 200;
+const GEO_MESSAGE_MAX_LENGTH = 2000;
 
 /** Предел фото у одного трека и параметры их обработки. */
 const MAX_GEO_PHOTOS = 10;
@@ -81,6 +91,7 @@ interface FeatureRow {
   updated_at: Date | string;
   author_user_id: string;
   author_name: string;
+  author_avatar_url: string | null;
   type_code: string;
   type_name: string;
   geometry_kind: GeoGeometryKind;
@@ -91,6 +102,7 @@ interface FeatureRow {
   approved_at: Date | string | null;
   approved_by_user_id: string | null;
   approved_by_name: string | null;
+  approved_by_avatar_url: string | null;
   review_round: number;
   review_due_at: Date | string | null;
 }
@@ -107,11 +119,21 @@ interface AssignmentRow {
   round: number;
   user_id: string;
   display_name: string;
+  avatar_url: string | null;
 }
 
 interface Assignee {
   id: string;
   displayName: string;
+}
+
+interface MessageRow {
+  id: string;
+  body: string;
+  created_at: Date | string;
+  author_id: string;
+  author_name: string;
+  author_avatar_url: string | null;
 }
 
 /**
@@ -177,11 +199,12 @@ const toIso = (value: Date | string): string =>
 /**
  * Чтение и приёмка гео-слоя «Треки и маршруты» (15.12.2026).
  *
- * Публичное чтение — GeoJSON по bbox и GPX. Исследователь (группа
- * `researchers`) создаёт и до утверждения правит свой трек; картограф
- * (группа `cartographers`) утверждает его или снимает с публикации, причём
- * снять может любой картограф и после утверждения. При публикации случайно
- * выбираются до трёх картографов; через неделю без решения круг меняется.
+ * Публичное чтение — GeoJSON по bbox и GPX. Трек может создать любой
+ * авторизованный человек и до утверждения правит свой трек; проверяют и
+ * утверждают его топографы (группа `topographers`). При публикации случайно
+ * выбираются до трёх топографов, кроме автора; через неделю без решения круг
+ * меняется. Утверждённый трек сразу удалить нельзя: топограф отправляет
+ * запрос топографу, который его утвердил, и тот отвечает в течение недели.
  */
 @Injectable()
 export class GeoService implements OnModuleInit, OnModuleDestroy {
@@ -198,9 +221,15 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     this.sweepTimer = setInterval(() => {
-      void this.expireDueReviews().catch(() => undefined);
+      void this.sweep().catch(() => undefined);
     }, REVIEW_SWEEP_MS);
     this.sweepTimer.unref?.();
+  }
+
+  /** Просроченные круги проверки и запросы удаления — одним проходом таймера. */
+  private async sweep(): Promise<void> {
+    await this.expireDueReviews().catch(() => 0);
+    await this.expireDueDeletionRequests().catch(() => 0);
   }
 
   onModuleDestroy(): void {
@@ -277,7 +306,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** Создать трек исследователя и сразу опубликовать его. */
+  /** Создать трек и сразу опубликовать его. */
   async createTrack(
     userId: string,
     dto: GeoTrackInputDto,
@@ -286,14 +315,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photos?: Express.Multer.File[];
     },
   ): Promise<GeoFeatureDto> {
-    await this.assertGroup(
-      userId,
-      USER_GROUP.researchers,
-      'Добавлять треки может только исследователь',
-    );
-
-    const name = this.normalizeName(dto.name);
     const type = await this.assertLineType(dto.typeCode);
+    const name = this.normalizeName(dto.name, type.name);
     const description = this.normalizeDescriptionForCreate(dto.description);
     const geometry = await this.resolveLineGeometry(
       dto.nakarteUrl,
@@ -401,12 +424,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photos?: Express.Multer.File[];
     },
   ): Promise<GeoFeatureDto> {
-    await this.assertGroup(
-      userId,
-      USER_GROUP.researchers,
-      'Редактировать трек может только исследователь',
-    );
-
     if (!/^\d{1,18}$/.test(id)) {
       throw new BadRequestException('Некорректный id трека');
     }
@@ -445,12 +462,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException('Трек не находится на проверке');
     }
 
-    const name =
-      dto.name !== undefined ? this.normalizeName(dto.name) : current.name;
     const type =
       dto.typeCode !== undefined
         ? await this.assertLineType(dto.typeCode)
-        : { id: String(current.type_id) };
+        : await this.typeById(String(current.type_id));
+    const name =
+      dto.name !== undefined
+        ? this.normalizeName(dto.name, type.name)
+        : current.name;
     const description =
       dto.description !== undefined
         ? this.normalizeDescriptionForCreate(dto.description)
@@ -571,12 +590,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return this.getObject(id);
   }
 
-  /** Утвердить трек: любой один назначенный картограф. */
+  /** Утвердить трек: любой один назначенный топограф. */
   async approveTrack(userId: string, id: string): Promise<GeoFeatureDto> {
     await this.assertGroup(
       userId,
-      USER_GROUP.cartographers,
-      'Утверждать треки может только картограф',
+      USER_GROUP.topographers,
+      'Утверждать треки может только топограф',
     );
 
     if (!/^\d{1,18}$/.test(id)) {
@@ -622,7 +641,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       );
       if (assigned.length === 0) {
         throw new ForbiddenException(
-          'Утвердить трек может только назначенный картограф',
+          'Утвердить трек может только назначенный топограф',
         );
       }
 
@@ -642,6 +661,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           geoObjectId: id,
           trackName: row.name,
           authorUserId: row.author_user_id,
+          actorUserId: userId,
           actorName,
         },
       );
@@ -653,8 +673,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         geoObjectName: row.name,
         details: {
           round: row.review_round,
-          cartographerId: userId,
-          cartographerName: actorName,
+          topographerId: userId,
+          topographerName: actorName,
         },
       });
 
@@ -666,16 +686,17 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Снять трек с публикации и удалить его везде.
+   * Отклонить трек на проверке и удалить его везде.
    *
-   * Может любой картограф — даже если трек уже утверждён. Автор получает
+   * Это путь только для ещё не утверждённого трека: утверждённый удаляется
+   * по запросу утвердившему топографу (`requestDeletion`). Автор получает
    * уведомление; история проекта остаётся с названием трека.
    */
   async rejectTrack(userId: string, id: string): Promise<void> {
     await this.assertGroup(
       userId,
-      USER_GROUP.cartographers,
-      'Снимать треки может только картограф',
+      USER_GROUP.topographers,
+      'Отклонять треки может только топограф',
     );
 
     if (!/^\d{1,18}$/.test(id)) {
@@ -710,6 +731,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       if (row.geometry_kind !== 'line') {
         throw new BadRequestException('Снимать можно только трек');
       }
+      if (row.approved_at !== null) {
+        throw new ConflictException(
+          'Утверждённый трек удаляется по запросу топографу, который его утвердил',
+        );
+      }
 
       const photos = await manager.query(
         `SELECT url FROM geo_object_photos WHERE object_id = $1`,
@@ -724,6 +750,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           geoObjectId: id,
           trackName: row.name,
           authorUserId: row.author_user_id,
+          actorUserId: userId,
           actorName,
         },
       );
@@ -738,8 +765,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           geoObjectId: id,
           round: row.review_round,
           approved: row.approved_at !== null,
-          cartographerId: userId,
-          cartographerName: actorName,
+          topographerId: userId,
+          topographerName: actorName,
         },
       });
 
@@ -754,9 +781,566 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Запросить удаление утверждённого трека (15.12.2026).
+   *
+   * Кнопка удаления у топографа не удаляет трек сразу: запрос уходит
+   * топографу, который утвердил трек, и тому даётся неделя на ответ.
+   * Автор получает уведомление о самом запросе. Если запрос отправил тот же
+   * человек, кто утверждал трек, ждать некого — удаляем сразу.
+   */
+  async requestDeletion(userId: string, id: string): Promise<void> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Удалять треки может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    const photoUrls: string[] = [];
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id, g.approved_at,
+                g.approved_by_user_id, t.geometry_kind
+           FROM geo_objects g
+           JOIN geo_types t ON t.id = g.type_id
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            name: string;
+            author_user_id: string;
+            approved_at: Date | null;
+            approved_by_user_id: string | null;
+            geometry_kind: GeoGeometryKind;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Трек не найден');
+      if (row.geometry_kind !== 'line') {
+        throw new BadRequestException('Удалять можно только трек');
+      }
+      if (row.approved_at === null) {
+        throw new BadRequestException(
+          'Трек ещё не утверждён — отклоните его при проверке',
+        );
+      }
+      if (row.approved_by_user_id === null) {
+        throw new ConflictException('У трека не указан утвердивший топограф');
+      }
+
+      const pending = await manager.query(
+        `SELECT id FROM geo_delete_requests
+          WHERE geo_object_id = $1 AND status = 'pending'`,
+        [id],
+      );
+      if (pending.length > 0) {
+        throw new ConflictException('Запрос на удаление уже отправлен');
+      }
+
+      if (row.approved_by_user_id === userId) {
+        notified = await this.deleteTrackAndNotify(manager, {
+          id,
+          name: row.name,
+          authorUserId: row.author_user_id,
+          actorUserId: userId,
+          actorName,
+          photoUrls,
+          eventDetails: { reason: 'approver' },
+        });
+        return;
+      }
+
+      const inserted = await manager.query(
+        `INSERT INTO geo_delete_requests
+           (geo_object_id, requested_by_user_id, approver_user_id, due_at)
+         VALUES ($1, $2, $3, now() + make_interval(days => $4))
+         RETURNING id`,
+        [id, userId, row.approved_by_user_id, DELETE_REQUEST_DAYS],
+      );
+      const requestId = String(inserted[0].id);
+      const approverName = await this.userName(
+        manager,
+        row.approved_by_user_id,
+      );
+
+      const dropped = await this.notifications.dropGeoDeleteCards(manager, id);
+      const approverCards = await this.notifications.notifyGeoDeleteRequest(
+        manager,
+        {
+          geoObjectId: id,
+          trackName: row.name,
+          requesterUserId: userId,
+          approverUserId: row.approved_by_user_id,
+          requestId,
+        },
+      );
+      const authorCards = await this.notifications.notifyGeoDeleteRequested(
+        manager,
+        {
+          geoObjectId: id,
+          trackName: row.name,
+          requesterUserId: userId,
+          authorUserId: row.author_user_id,
+          requestId,
+        },
+      );
+      await this.writeHistory(manager, {
+        event: 'geo_track_delete_requested',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: row.name,
+        details: {
+          geoObjectId: id,
+          requestId,
+          requesterId: userId,
+          requesterName: actorName,
+          approverId: row.approved_by_user_id,
+          approverName,
+          authorId: row.author_user_id,
+          dueAt: new Date(
+            Date.now() + DELETE_REQUEST_DAYS * 24 * 60 * 60 * 1000,
+          ).toISOString(),
+        },
+      });
+
+      notified = [
+        ...new Set([...dropped, ...approverCards, ...authorCards]),
+      ];
+    });
+
+    for (const url of photoUrls) {
+      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+    }
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /** Подтвердить запрос на удаление: отвечает только утвердивший топограф. */
+  async approveDeletion(userId: string, id: string): Promise<void> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Удалять треки может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    const photoUrls: string[] = [];
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id, t.geometry_kind
+           FROM geo_objects g
+           JOIN geo_types t ON t.id = g.type_id
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            name: string;
+            author_user_id: string;
+            geometry_kind: GeoGeometryKind;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Трек не найден');
+      if (row.geometry_kind !== 'line') {
+        throw new BadRequestException('Удалять можно только трек');
+      }
+
+      const requests = await manager.query(
+        `SELECT id, requested_by_user_id, approver_user_id
+           FROM geo_delete_requests
+          WHERE geo_object_id = $1 AND status = 'pending'
+          FOR UPDATE`,
+        [id],
+      );
+      const request = requests[0] as
+        | {
+            id: string;
+            requested_by_user_id: string;
+            approver_user_id: string;
+          }
+        | undefined;
+      if (!request) {
+        throw new NotFoundException('Запрос на удаление не найден');
+      }
+      if (request.approver_user_id !== userId) {
+        throw new ForbiddenException(
+          'Ответить на запрос может только утвердивший топограф',
+        );
+      }
+
+      await manager.query(
+        `UPDATE geo_delete_requests
+            SET status = 'approved', resolved_at = now()
+          WHERE id = $1`,
+        [request.id],
+      );
+
+      notified = await this.deleteTrackAndNotify(manager, {
+        id,
+        name: row.name,
+        authorUserId: row.author_user_id,
+        actorUserId: userId,
+        actorName,
+        photoUrls,
+        eventDetails: {
+          reason: 'request',
+          requestId: request.id,
+          requesterId: request.requested_by_user_id,
+        },
+      });
+    });
+
+    for (const url of photoUrls) {
+      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+    }
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /** Отклонить запрос на удаление: трек остаётся, автор и заявитель знают. */
+  async declineDeletion(userId: string, id: string): Promise<void> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Отвечать на запрос может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id
+           FROM geo_objects g
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | { id: string; name: string; author_user_id: string }
+        | undefined;
+      if (!row) throw new NotFoundException('Трек не найден');
+
+      const requests = await manager.query(
+        `SELECT id, requested_by_user_id, approver_user_id
+           FROM geo_delete_requests
+          WHERE geo_object_id = $1 AND status = 'pending'
+          FOR UPDATE`,
+        [id],
+      );
+      const request = requests[0] as
+        | {
+            id: string;
+            requested_by_user_id: string;
+            approver_user_id: string;
+          }
+        | undefined;
+      if (!request) {
+        throw new NotFoundException('Запрос на удаление не найден');
+      }
+      if (request.approver_user_id !== userId) {
+        throw new ForbiddenException(
+          'Ответить на запрос может только утвердивший топограф',
+        );
+      }
+
+      await manager.query(
+        `UPDATE geo_delete_requests
+            SET status = 'declined', resolved_at = now()
+          WHERE id = $1`,
+        [request.id],
+      );
+
+      const dropped = await this.notifications.dropGeoDeleteCards(manager, id);
+      const cards = await this.notifications.notifyGeoDeleteDeclined(manager, {
+        geoObjectId: id,
+        trackName: row.name,
+        authorUserId: row.author_user_id,
+        requesterUserId: request.requested_by_user_id,
+        actorUserId: userId,
+        requestId: request.id,
+      });
+      await this.writeHistory(manager, {
+        event: 'geo_track_delete_declined',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: row.name,
+        details: {
+          geoObjectId: id,
+          requestId: request.id,
+          requesterId: request.requested_by_user_id,
+          approverId: userId,
+          approverName: actorName,
+        },
+      });
+
+      notified = [...new Set([...dropped, ...cards])];
+    });
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /**
+   * Неделя на ответ прошла — запрос на удаление истекает, трек остаётся.
+   *
+   * Молчание утвердившего топографа не трактуем как согласие: удаление
+   * необратимо, а автор уже получил предупреждение и мог отреагировать.
+   */
+  async expireDueDeletionRequests(now = new Date()): Promise<number> {
+    const dueRows = await this.dataSource.query<Array<{ id: string }>>(
+      `SELECT id
+         FROM geo_delete_requests
+        WHERE status = 'pending'
+          AND due_at <= $1
+        ORDER BY id
+        LIMIT 100`,
+      [now],
+    );
+
+    let processed = 0;
+    for (const due of dueRows) {
+      const notified = await this.dataSource.transaction(async (manager) => {
+        const rows = await manager.query(
+          `SELECT r.id, r.geo_object_id, r.requested_by_user_id,
+                  g.name, g.author_user_id
+             FROM geo_delete_requests r
+             JOIN geo_objects g ON g.id = r.geo_object_id
+            WHERE r.id = $1
+              AND r.status = 'pending'
+              AND r.due_at <= $2
+            FOR UPDATE OF r`,
+          [due.id, now],
+        );
+        const row = rows[0] as
+          | {
+              id: string;
+              geo_object_id: string;
+              requested_by_user_id: string;
+              name: string;
+              author_user_id: string;
+            }
+          | undefined;
+        if (!row) return [];
+
+        await manager.query(
+          `UPDATE geo_delete_requests
+              SET status = 'expired', resolved_at = now()
+            WHERE id = $1`,
+          [row.id],
+        );
+        const dropped = await this.notifications.dropGeoDeleteCards(
+          manager,
+          row.geo_object_id,
+        );
+        const cards = await this.notifications.notifyGeoDeleteExpired(
+          manager,
+          {
+            geoObjectId: row.geo_object_id,
+            trackName: row.name,
+            authorUserId: row.author_user_id,
+            requesterUserId: row.requested_by_user_id,
+            requestId: row.id,
+          },
+        );
+        await this.writeHistory(manager, {
+          event: 'geo_track_delete_expired',
+          actorUserId: null,
+          actorName: 'Система',
+          geoObjectId: row.geo_object_id,
+          geoObjectName: row.name,
+          details: {
+            geoObjectId: row.geo_object_id,
+            requestId: row.id,
+            requesterId: row.requested_by_user_id,
+          },
+        });
+
+        return [...new Set([...dropped, ...cards])];
+      });
+
+      if (notified.length > 0) this.events.emitNotifications(notified);
+      processed += 1;
+    }
+
+    return processed;
+  }
+
+  /**
+   * Удалить трек, сообщить автору и убрать карточки проверки/запроса.
+   *
+   * Используется и подтверждением запроса, и немедленным удалением тем же
+   * топографом, который утверждал трек. Возвращает получателей уведомлений.
+   */
+  private async deleteTrackAndNotify(
+    manager: EntityManager,
+    params: {
+      id: string;
+      name: string;
+      authorUserId: string;
+      actorUserId: string;
+      actorName: string;
+      photoUrls: string[];
+      eventDetails: Record<string, unknown>;
+    },
+  ): Promise<string[]> {
+    const photos = await manager.query(
+      `SELECT url FROM geo_object_photos WHERE object_id = $1`,
+      [params.id],
+    );
+    params.photoUrls.push(
+      ...(photos as Array<{ url: string }>).map((photo) => photo.url),
+    );
+
+    const droppedReview = await this.notifications.dropGeoReviewCards(
+      manager,
+      params.id,
+    );
+    const droppedDelete = await this.notifications.dropGeoDeleteCards(
+      manager,
+      params.id,
+    );
+    const authorCards = await this.notifications.notifyGeoDeleted(manager, {
+      geoObjectId: params.id,
+      trackName: params.name,
+      authorUserId: params.authorUserId,
+      actorUserId: params.actorUserId,
+    });
+    await this.writeHistory(manager, {
+      event: 'geo_track_deleted',
+      actorUserId: params.actorUserId,
+      actorName: params.actorName,
+      geoObjectId: params.id,
+      geoObjectName: params.name,
+      details: {
+        geoObjectId: params.id,
+        ...params.eventDetails,
+      },
+    });
+    await manager.query('DELETE FROM geo_objects WHERE id = $1', [params.id]);
+
+    return [
+      ...new Set([...droppedReview, ...droppedDelete, ...authorCards]),
+    ];
+  }
+
+  /** Сообщения чата трека: новые сверху. */
+  async listMessages(objectId: string): Promise<GeoMessageDto[]> {
+    if (!/^\d{1,18}$/.test(objectId)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+    await this.assertObjectExists(this.dataSource.manager, objectId);
+
+    const rows = await this.dataSource.query<MessageRow[]>(
+      `SELECT m.id::text AS id, m.body, m.created_at,
+              u.id::text AS author_id, u.display_name AS author_name,
+              u.avatar_url AS author_avatar_url
+         FROM geo_object_messages m
+         JOIN users u ON u.id = m.author_user_id
+        WHERE m.geo_object_id = $1
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT $2`,
+      [objectId, GEO_MESSAGE_LIMIT],
+    );
+
+    return rows.map((row) => this.toMessageDto(row));
+  }
+
+  /** Добавить сообщение в чат трека. */
+  async addMessage(
+    userId: string,
+    objectId: string,
+    dto: GeoMessageInputDto,
+  ): Promise<GeoMessageDto> {
+    if (!/^\d{1,18}$/.test(objectId)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+    const body = (dto.body ?? '').trim();
+    if (body === '') {
+      throw new BadRequestException('Сообщение не может быть пустым');
+    }
+    if (body.length > GEO_MESSAGE_MAX_LENGTH) {
+      throw new BadRequestException(
+        `Сообщение — не длиннее ${GEO_MESSAGE_MAX_LENGTH} символов`,
+      );
+    }
+
+    await this.assertObjectExists(this.dataSource.manager, objectId);
+    const inserted = await this.dataSource.query<
+      Array<{ id: string; created_at: Date | string }>
+    >(
+      `INSERT INTO geo_object_messages (geo_object_id, author_user_id, body)
+       VALUES ($1, $2, $3)
+       RETURNING id::text AS id, created_at`,
+      [objectId, userId, body],
+    );
+    const author = await this.dataSource.query<
+      Array<{
+        author_id: string;
+        author_name: string;
+        author_avatar_url: string | null;
+      }>
+    >(
+      `SELECT id::text AS author_id, display_name AS author_name,
+              avatar_url AS author_avatar_url
+         FROM users WHERE id = $1`,
+      [userId],
+    );
+    const row: MessageRow = {
+      id: inserted[0]!.id,
+      body,
+      created_at: inserted[0]!.created_at,
+      author_id: author[0]?.author_id ?? userId,
+      author_name: author[0]?.author_name ?? 'Неизвестный',
+      author_avatar_url: author[0]?.author_avatar_url ?? null,
+    };
+    return this.toMessageDto(row);
+  }
+
+  private toMessageDto(row: MessageRow): GeoMessageDto {
+    return {
+      id: row.id,
+      body: row.body,
+      createdAt: toIso(row.created_at),
+      author: {
+        id: row.author_id,
+        displayName: row.author_name,
+        avatarUrl: row.author_avatar_url,
+      },
+    };
+  }
+
+  private async assertObjectExists(
+    manager: EntityManager,
+    id: string,
+  ): Promise<void> {
+    const rows = await manager.query(
+      `SELECT 1 FROM geo_objects WHERE id = $1`,
+      [id],
+    );
+    if (rows.length === 0) throw new NotFoundException('Трек не найден');
+  }
+
+  /**
    * Просроченные круги: через неделю без решения назначаем новый круг.
    *
-   * Прежние картографы не исключаются — заказчик просил не усложнять;
+   * Прежние топографы не исключаются — заказчик просил не усложнять;
    * выбор случайный среди всех, кроме автора трека.
    */
   async expireDueReviews(now = new Date()): Promise<number> {
@@ -908,6 +1492,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         "g"."updated_at" AS "updated_at",
         "g"."author_user_id"::text AS "author_user_id",
         "u"."display_name" AS "author_name",
+        "u"."avatar_url" AS "author_avatar_url",
         "t"."code" AS "type_code",
         "t"."name" AS "type_name",
         "t"."geometry_kind" AS "geometry_kind",
@@ -917,6 +1502,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         "g"."approved_at" AS "approved_at",
         "g"."approved_by_user_id"::text AS "approved_by_user_id",
         "ab"."display_name" AS "approved_by_name",
+        "ab"."avatar_url" AS "approved_by_avatar_url",
         "g"."review_round" AS "review_round",
         "g"."review_due_at" AS "review_due_at",
         ST_AsGeoJSON("g"."geom") AS "geometry"
@@ -949,7 +1535,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       SELECT "r"."geo_object_id"::text AS "geo_object_id",
              "r"."round" AS "round",
              "r"."user_id"::text AS "user_id",
-             "u"."display_name" AS "display_name"
+             "u"."display_name" AS "display_name",
+             "u"."avatar_url" AS "avatar_url"
         FROM "geo_review_assignments" "r"
         JOIN "users" "u" ON "u"."id" = "r"."user_id"
        WHERE "r"."geo_object_id" = ANY($1::bigint[])
@@ -969,7 +1556,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     for (const assignment of assignments) {
       const key = `${assignment.geo_object_id}:${assignment.round}`;
       const list = assigneesByRound.get(key) ?? [];
-      list.push({ id: assignment.user_id, displayName: assignment.display_name });
+      list.push({
+        id: assignment.user_id,
+        displayName: assignment.display_name,
+        avatarUrl: assignment.avatar_url,
+      });
       assigneesByRound.set(key, list);
     }
 
@@ -985,6 +1576,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
                 ? {
                     id: row.approved_by_user_id,
                     displayName: row.approved_by_name ?? 'Неизвестный',
+                    avatarUrl: row.approved_by_avatar_url,
                   }
                 : null,
               assignees:
@@ -1010,6 +1602,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           author: {
             id: row.author_user_id,
             displayName: row.author_name,
+            avatarUrl: row.author_avatar_url,
           },
           createdAt: toIso(row.created_at),
           updatedAt: toIso(row.updated_at),
@@ -1024,7 +1617,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
   private async assertGroup(
     userId: string,
-    code: typeof USER_GROUP.researchers | typeof USER_GROUP.cartographers,
+    code: typeof USER_GROUP.topographers,
     message: string,
   ): Promise<void> {
     const ok = await this.groups.isMember(userId, code);
@@ -1033,14 +1626,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
   private async assertLineType(
     raw: string | undefined,
-  ): Promise<{ id: string; code: string }> {
+  ): Promise<{ id: string; code: string; name: string }> {
     const code = (raw ?? '').trim();
     if (code === '') throw new BadRequestException('Укажите тип трека');
 
     const rows = await this.dataSource.query<
-      Array<{ id: string; code: string; geometry_kind: string }>
+      Array<{ id: string; code: string; name: string; geometry_kind: string }>
     >(
-      `SELECT id::text AS id, code, geometry_kind
+      `SELECT id::text AS id, code, name, geometry_kind
          FROM geo_types WHERE code = $1`,
       [code],
     );
@@ -1050,12 +1643,37 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Трек должен быть линейного типа');
     }
 
-    return { id: row.id, code: row.code };
+    return { id: row.id, code: row.code, name: row.name };
   }
 
-  private normalizeName(raw: string | undefined): string {
+  /** Тип трека по id — для правки, когда typeCode не передан. */
+  private async typeById(
+    id: string,
+  ): Promise<{ id: string; code: string; name: string }> {
+    const rows = await this.dataSource.query<
+      Array<{ id: string; code: string; name: string }>
+    >(
+      `SELECT id::text AS id, code, name FROM geo_types WHERE id = $1`,
+      [id],
+    );
+    const row = rows[0];
+    if (!row) throw new BadRequestException('Тип трека не найден');
+    return row;
+  }
+
+  /**
+   * Название трека (15.12.2026): пустое поле не ошибка, а повод дать имя
+   * автоматически — «тип_псевдослучайность». Тип берём из справочника,
+   * чтобы не зависеть от того, что человек успел вписать в форму.
+   */
+  private normalizeName(raw: string | undefined, typeName: string): string {
     const name = (raw ?? '').trim();
-    if (name === '') throw new BadRequestException('Имя трека не может быть пустым');
+    if (name === '') {
+      const suffix = randomBytes(3).toString('hex');
+      const base =
+        typeName.trim().slice(0, 200 - suffix.length - 1) || 'Трек';
+      return `${base}_${suffix}`;
+    }
     if (name.length > 200) {
       throw new BadRequestException('Имя трека — не длиннее 200 символов');
     }
@@ -1188,7 +1806,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** До трёх случайных картографов, кроме автора трека. */
+  /** До трёх случайных топографов, кроме автора трека. */
   private async pickAssignees(
     manager: EntityManager,
     authorUserId: string,
@@ -1203,7 +1821,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           AND u.id <> $2
         ORDER BY random()
         LIMIT 3`,
-      [USER_GROUP.cartographers, authorUserId],
+      [USER_GROUP.topographers, authorUserId],
     );
     return rows as Assignee[];
   }
@@ -1237,8 +1855,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       details: {
         round,
         dueAt: new Date(Date.now() + REVIEW_DAYS * 24 * 60 * 60 * 1000).toISOString(),
-        cartographerIds: assignees.map((assignee) => assignee.id),
-        cartographerNames: assignees.map((assignee) => assignee.displayName),
+        topographerIds: assignees.map((assignee) => assignee.id),
+        topographerNames: assignees.map((assignee) => assignee.displayName),
       },
     });
   }

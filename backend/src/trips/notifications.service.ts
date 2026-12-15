@@ -131,6 +131,11 @@ const GEO_TRACK_KINDS: readonly NotificationKind[] = [
   'geo_track_review',
   'geo_track_approved',
   'geo_track_rejected',
+  'geo_track_delete_request',
+  'geo_track_delete_requested',
+  'geo_track_deleted',
+  'geo_track_delete_declined',
+  'geo_track_delete_expired',
 ];
 
 function isGeoTrackKind(kind: NotificationKind): boolean {
@@ -433,6 +438,12 @@ export class NotificationsService {
     if (row.kind === 'geo_track_review') {
       throw new BadRequestException(
         'Запрос на проверку трека закрывается утверждением или отклонением',
+      );
+    }
+
+    if (row.kind === 'geo_track_delete_request') {
+      throw new BadRequestException(
+        'Запрос на удаление трека закрывается решением утвердившего топографа',
       );
     }
 
@@ -1553,9 +1564,9 @@ export class NotificationsService {
   }
 
   /**
-   * Запрос картографу проверить трек (15.12.2026).
+   * Запрос топографу проверить трек (15.12.2026).
    *
-   * Получатели — уже выбранные сервисом гео-слоя до трёх картографов.
+   * Получатели — уже выбранные сервисом гео-слоя до трёх топографов.
    * Ключ содержит трек и круг: переназначение через неделю создаёт новый
    * круг и новую карточку, старые карточки сервис снимает отдельно.
    */
@@ -1579,8 +1590,8 @@ export class NotificationsService {
         title: 'Проверка трека',
         announce: `Новый трек «${params.trackName}» ждёт проверки`,
         body:
-          `Исследователь ${params.authorName} опубликовал трек ` +
-          `«${params.trackName}». Проверьте его и утвердите или отклоните.`,
+          `Опубликован трек «${params.trackName}». ` +
+          `Проверьте его и утвердите или отклоните.`,
         dedupKey: `geo_track_review:${params.geoObjectId}:${params.round}`,
         geoObjectId: params.geoObjectId,
         subjectUserId: params.authorUserId,
@@ -1615,6 +1626,7 @@ export class NotificationsService {
       geoObjectId: string;
       trackName: string;
       authorUserId: string;
+      actorUserId: string;
       actorName: string;
     },
   ): Promise<string[]> {
@@ -1623,9 +1635,10 @@ export class NotificationsService {
       kind: 'geo_track_approved',
       title: 'Трек утверждён',
       announce: `Трек «${params.trackName}» утверждён`,
-      body: `Картограф ${params.actorName} утвердил трек «${params.trackName}».`,
+      body: `Трек «${params.trackName}» утверждён.`,
       dedupKey: `geo_track_approved:${params.geoObjectId}`,
       geoObjectId: params.geoObjectId,
+      subjectUserId: params.actorUserId,
     });
 
     return [params.authorUserId];
@@ -1638,6 +1651,7 @@ export class NotificationsService {
       geoObjectId: string;
       trackName: string;
       authorUserId: string;
+      actorUserId: string;
       actorName: string;
     },
   ): Promise<string[]> {
@@ -1646,14 +1660,176 @@ export class NotificationsService {
       kind: 'geo_track_rejected',
       title: 'Трек снят с публикации',
       announce: `Трек «${params.trackName}» снят с публикации`,
-      body:
-        `Картограф ${params.actorName} отклонил трек ` +
-        `«${params.trackName}» и снял его с публикации.`,
+      body: `Трек «${params.trackName}» отклонён и снят с публикации.`,
       dedupKey: `geo_track_rejected:${params.geoObjectId}`,
       geoObjectId: params.geoObjectId,
+      subjectUserId: params.actorUserId,
     });
 
     return [params.authorUserId];
+  }
+
+  /** Снять ожидающие карточки запроса удаления этого трека, вернуть получателей. */
+  async dropGeoDeleteCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" IN ('geo_track_delete_request', 'geo_track_delete_requested')
+            AND "geo_object_id" = $1
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /** Запрос на удаление утверждённого трека — утвердившему топографу. */
+  async notifyGeoDeleteRequest(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      requesterUserId: string;
+      approverUserId: string;
+      requestId: string;
+    },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.approverUserId,
+      kind: 'geo_track_delete_request',
+      title: 'Запрос на удаление трека',
+      announce: `Трек «${params.trackName}»: запрос на удаление`,
+      body:
+        `Просит удалить утверждённый трек «${params.trackName}». ` +
+        `На ответ — неделя.`,
+      dedupKey: `geo_track_delete_request:${params.geoObjectId}:${params.requestId}`,
+      geoObjectId: params.geoObjectId,
+      subjectUserId: params.requesterUserId,
+    });
+
+    return [params.approverUserId];
+  }
+
+  /** Автору: запрошено удаление его трека. */
+  async notifyGeoDeleteRequested(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      requesterUserId: string;
+      authorUserId: string;
+      requestId: string;
+    },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.authorUserId,
+      kind: 'geo_track_delete_requested',
+      title: 'Запрошено удаление трека',
+      announce: `Трек «${params.trackName}»: запрошено удаление`,
+      body:
+        `Запрошено удаление трека «${params.trackName}». ` +
+        `Решение примет топограф, утвердивший трек.`,
+      dedupKey: `geo_track_delete_requested:${params.geoObjectId}:${params.requestId}`,
+      geoObjectId: params.geoObjectId,
+      subjectUserId: params.requesterUserId,
+    });
+
+    return [params.authorUserId];
+  }
+
+  /** Трек удалён — автору. */
+  async notifyGeoDeleted(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      authorUserId: string;
+      actorUserId: string;
+    },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.authorUserId,
+      kind: 'geo_track_deleted',
+      title: 'Трек удалён',
+      announce: `Трек «${params.trackName}» удалён`,
+      body: `Трек «${params.trackName}» удалён.`,
+      dedupKey: `geo_track_deleted:${params.geoObjectId}`,
+      geoObjectId: params.geoObjectId,
+      subjectUserId: params.actorUserId,
+    });
+
+    return [params.authorUserId];
+  }
+
+  /** Запрос на удаление отклонён — автору и заявителю. */
+  async notifyGeoDeleteDeclined(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      authorUserId: string;
+      requesterUserId: string;
+      actorUserId: string;
+      requestId: string;
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds([
+      params.authorUserId,
+      params.requesterUserId,
+    ]);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_delete_declined',
+        title: 'Запрос на удаление отклонён',
+        announce: `Трек «${params.trackName}»: удаление отклонено`,
+        body: `Запрос на удаление трека «${params.trackName}» отклонён.`,
+        dedupKey: `geo_track_delete_declined:${params.requestId}:${recipientId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.actorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /** Неделя на ответ прошла — запрос истёк, трек остался. */
+  async notifyGeoDeleteExpired(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      authorUserId: string;
+      requesterUserId: string;
+      requestId: string;
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds([
+      params.authorUserId,
+      params.requesterUserId,
+    ]);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_delete_expired',
+        title: 'Запрос на удаление истёк',
+        announce: `Трек «${params.trackName}»: запрос истёк`,
+        body:
+          `Неделя на ответ прошла — запрос на удаление трека ` +
+          `«${params.trackName}» истёк, трек остаётся на месте.`,
+        dedupKey: `geo_track_delete_expired:${params.requestId}:${recipientId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.requesterUserId,
+      });
+    }
+
+    return recipients;
   }
 
   /**

@@ -20,6 +20,7 @@ export interface GeoTypeDto {
 export interface GeoFeatureAuthorDto {
   id: string;
   displayName: string;
+  avatarUrl: string | null;
 }
 
 export interface GeoPhotoDto {
@@ -30,6 +31,15 @@ export interface GeoPhotoDto {
 export interface GeoReviewAssigneeDto {
   id: string;
   displayName: string;
+  avatarUrl: string | null;
+}
+
+/** Сообщение чата трека (15.12.2026). */
+export interface GeoMessageDto {
+  id: string;
+  body: string;
+  createdAt: string;
+  author: GeoFeatureAuthorDto;
 }
 
 /** Состояние приёмки трека; `null` — объект вне приёмки (демо/старые линии). */
