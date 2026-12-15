@@ -10,12 +10,29 @@ import { SITE_SECTIONS, siteSections } from '@/components/layout/site-sections'
  * по индексам, а не глазами: перестановка пункта не ломает ни типы, ни
  * сборку, и заметить её можно только так.
  */
-describe('site-sections: объекты', () => {
-  it('пункт «Объекты» идёт сразу после «Походов»', () => {
+describe('site-sections: разделы сайта', () => {
+  it('«Профиль» — первым, «Главной» в общем списке нет', () => {
+    expect(SITE_SECTIONS[0]).toMatchObject({ to: '/profile/personal', label: 'Профиль' })
+    const paths: readonly string[] = SITE_SECTIONS.map((section) => section.to)
+    expect(paths).not.toContain('/')
+  })
+
+  it('пункт «Треки и маршруты» идёт сразу после «Походов»', () => {
     const trips = SITE_SECTIONS.findIndex((section) => section.to === '/trips')
+    const tracks = SITE_SECTIONS.findIndex((section) => section.to === '/tracks')
+
+    expect(tracks).toBe(trips + 1)
+    expect(SITE_SECTIONS[tracks]).toMatchObject({
+      label: 'Треки и маршруты',
+      icon: 'tracks',
+    })
+  })
+
+  it('«Объекты» стоят сразу после «Треков и маршрутов»', () => {
+    const tracks = SITE_SECTIONS.findIndex((section) => section.to === '/tracks')
     const objects = SITE_SECTIONS.findIndex((section) => section.to === '/objects')
 
-    expect(objects).toBe(trips + 1)
+    expect(objects).toBe(tracks + 1)
   })
 
   it('«Объекты» стоят до «Контактов»', () => {

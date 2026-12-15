@@ -20,6 +20,7 @@ defineProps<{
     | 'calendar'
     | 'settings'
     | 'trips'
+    | 'tracks'
     | 'peak'
     | 'together'
     | 'checklist'
@@ -94,6 +95,18 @@ defineProps<{
       <path d="M12.9 9.58 15.62 11.46" />
       <path d="M9.45 7.78 8.18 13.21" />
       <path d="M12.1 14.31 15.41 17.32 15.83 20.67" />
+    </template>
+
+    <!--
+      Треки и маршруты (15.12.2026): **временная иконка** из Tabler `route` —
+      две точки и путь между ними. Заказчик нарисует свою; пометка о замене
+      — в `docs/ph/topics/design-icons.md` §5. Контурная, как и остальные
+      пункты меню, поэтому в общей сетке и с общим штрихом.
+    -->
+    <template v-else-if="name === 'tracks'">
+      <circle cx="5" cy="19" r="2" />
+      <circle cx="19" cy="5" r="2" />
+      <path d="M5 17V9a4 4 0 0 1 4-4h8" />
     </template>
 
     <!--

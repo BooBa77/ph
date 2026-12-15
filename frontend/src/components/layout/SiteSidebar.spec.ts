@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import SiteSidebar from '@/components/layout/SiteSidebar.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useOfflineStore } from '@/stores/offline'
 import { useViewedPersonStore } from '@/stores/viewedPerson'
 import type { User } from '@/api/types'
 import type { PublicUser } from '@/api/users'
@@ -34,6 +35,7 @@ function makeRouter(): Router {
       { path: '/', name: 'home', component: { template: '<div />' } },
       { path: '/auth', name: 'auth', component: { template: '<div />' } },
       { path: '/trips', name: 'trips-mine', component: { template: '<div />' } },
+      { path: '/tracks', name: 'tracks', component: { template: '<div />' } },
       {
         path: '/trips/announces',
         name: 'trips-announces',
@@ -165,11 +167,11 @@ describe('SiteSidebar', () => {
     const labels = wrapper.findAll('a').map((link) => link.attributes('aria-label'))
 
     expect(labels).toEqual([
-      'Главная',
+      'Профиль',
       'Походы',
+      'Треки и маршруты',
       'Объекты',
       'Контакты',
-      'Профиль',
       'Календарь',
       'Достижения',
       'Снаряжение',
@@ -179,10 +181,33 @@ describe('SiteSidebar', () => {
     ])
   })
 
-  it('ведёт на главную первой ссылкой', async () => {
+  it('«Профиль» — первым, а «Главной» в меню нет', async () => {
     const { wrapper } = await mountSidebar()
 
-    expect(wrapper.findAll('a')[0]?.attributes('href')).toBe('/')
+    // «Главная» убрана (15.12.2026): домой ведёт знак в шапке, а на
+    // освободившееся первое место поднят «Профиль».
+    expect(wrapper.findAll('a')[0]?.attributes('href')).toBe('/profile/personal')
+    expect(wrapper.text()).not.toContain('Главная')
+  })
+
+  it('«Треки и маршруты» стоят сразу после «Походов»', async () => {
+    const { wrapper } = await mountSidebar()
+
+    const labels = wrapper.findAll('a').map((link) => link.attributes('aria-label'))
+    expect(labels.indexOf('Треки и маршруты')).toBe(labels.indexOf('Походы') + 1)
+
+    const link = wrapper.findAll('a').find(
+      (item) => item.attributes('aria-label') === 'Треки и маршруты',
+    )
+    expect(link?.attributes('href')).toBe('/tracks')
+  })
+
+  it('в офлайне оставляет только «Походы» — новый пункт тоже скрыт', async () => {
+    useOfflineStore().isOnline = false
+    const { wrapper } = await mountSidebar()
+
+    const labels = wrapper.findAll('a').map((link) => link.attributes('aria-label'))
+    expect(labels).toEqual(['Походы'])
   })
 
   it('обычному пользователю админку не показывает', async () => {

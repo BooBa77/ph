@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import MobileMenu from '@/components/layout/MobileMenu.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useMobileMenuStore } from '@/stores/mobileMenu'
+import { useOfflineStore } from '@/stores/offline'
 import { useViewedPersonStore } from '@/stores/viewedPerson'
 import type { User } from '@/api/types'
 
@@ -88,6 +89,8 @@ function makeRouter(): Router {
         component: { template: '<div />' },
         meta: { sidebar: 'person', personSection: 'profile' },
       },
+      { path: '/trips', name: 'trips-mine', component: { template: '<div />' } },
+      { path: '/tracks', name: 'tracks', component: { template: '<div />' } },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
     ],
   })
@@ -156,8 +159,26 @@ describe('MobileMenu', () => {
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Разделы сайта')
     expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
     expect(wrapper.text()).toContain('Походы')
+    expect(wrapper.text()).toContain('Треки и маршруты')
     expect(wrapper.text()).toContain('Объекты')
     expect(wrapper.text()).toContain('Настройки')
+    expect(wrapper.text()).not.toContain('Главная')
+  })
+
+  it('«Треки и маршруты» в гамбургере стоят сразу после «Походов»', async () => {
+    const { wrapper } = await mountMenu()
+    await openMenu(wrapper)
+
+    const labels = wrapper
+      .findAll('[data-test="mobile-menu-link"]')
+      .map((link) => link.text())
+    expect(labels[0]).toBe('Профиль')
+    expect(labels.indexOf('Треки и маршруты')).toBe(labels.indexOf('Походы') + 1)
+
+    const tracks = wrapper
+      .findAll('[data-test="mobile-menu-link"]')
+      .find((link) => link.text() === 'Треки и маршруты')
+    expect(tracks?.attributes('href')).toBe('/tracks')
   })
 
   it('админу добавляет в разделы сайта «Админку»', async () => {
@@ -181,6 +202,18 @@ describe('MobileMenu', () => {
 
     expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
     expect(wrapper.text()).not.toContain('Админка')
+  })
+
+  it('в офлайне в гамбургере остаётся только «Походы»', async () => {
+    useOfflineStore().isOnline = false
+    const { wrapper } = await mountMenu()
+    await openMenu(wrapper)
+
+    const labels = wrapper
+      .findAll('[data-test="mobile-menu-link"]')
+      .map((link) => link.text())
+    expect(labels).toEqual(['Походы'])
+    expect(wrapper.text()).not.toContain('Треки и маршруты')
   })
 
   it('по кнопке похода показывает вкладки похода, а не разделы сайта', async () => {
