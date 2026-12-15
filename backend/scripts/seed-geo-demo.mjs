@@ -6,8 +6,9 @@
  * при `NODE_ENV=production` скрипт сразу отказывается работать.
  *
  * Что создаёт:
- * - справочник `geo_types`: линейные — тропа, лыжня, маршрут; точечные —
- *   изба, стоянка, родник, брод, мост (лоции не включаем);
+ * - справочник `geo_types`: линейные — тропа, лыжня, маршрут, дорога
+ *   двухколейная; точечные — изба, стоянка, родник, брод, мост
+ *   (лоции не включаем);
  * - три демо-автора (`users`) с фиксированными UUID;
  * - тестовые объекты в районе Байкала с разными авторами, датами и
  *   описаниями;
@@ -57,6 +58,7 @@ const TYPES = [
   { code: 'trail', name: 'Тропа', geometryKind: 'line', icon: 'route', color: '#b45309', sortOrder: 10 },
   { code: 'ski_track', name: 'Лыжня', geometryKind: 'line', icon: 'snowflake', color: '#0284c7', sortOrder: 20 },
   { code: 'route', name: 'Маршрут', geometryKind: 'line', icon: 'map-2', color: '#7c3aed', sortOrder: 30 },
+  { code: 'double_track', name: 'Дорога двухколейная', geometryKind: 'line', icon: 'road', color: '#8b5a2b', sortOrder: 35 },
   { code: 'hut', name: 'Изба', geometryKind: 'point', icon: 'home', color: '#92400e', sortOrder: 40 },
   { code: 'camp', name: 'Стоянка', geometryKind: 'point', icon: 'tent', color: '#15803d', sortOrder: 50 },
   { code: 'spring', name: 'Родник', geometryKind: 'point', icon: 'droplet', color: '#0369a1', sortOrder: 60 },

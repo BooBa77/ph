@@ -9,6 +9,7 @@ import {
 } from 'typeorm';
 
 import { GeoObject } from './geo-object.entity';
+import { GeoFeature } from '../../geo/entities/geo-feature.entity';
 import { User } from '../../users/entities/user.entity';
 
 /**
@@ -26,6 +27,7 @@ import { User } from '../../users/entities/user.entity';
 @Entity('project_history')
 @Index('IDX_project_history_created_at', ['createdAt'])
 @Index('IDX_project_history_object', ['objectId'])
+@Index('IDX_project_history_geo_object', ['geoObjectId'])
 @Index('IDX_project_history_actor', ['actorUserId'])
 export class ProjectHistoryEntry {
   @PrimaryGeneratedColumn({ type: 'bigint' })
@@ -70,4 +72,18 @@ export class ProjectHistoryEntry {
     foreignKeyConstraintName: 'FK_project_history_object',
   })
   object: GeoObject | null;
+
+  /** Цель-трек из слоя «Треки и маршруты» (15.12.2026). */
+  @Column({ name: 'geo_object_id', type: 'bigint', nullable: true })
+  geoObjectId: string | null;
+
+  @Column({ name: 'geo_object_name', type: 'varchar', length: 200, nullable: true })
+  geoObjectName: string | null;
+
+  @ManyToOne(() => GeoFeature, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'geo_object_id',
+    foreignKeyConstraintName: 'FK_project_history_geo_object',
+  })
+  geoObject: GeoFeature | null;
 }

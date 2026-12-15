@@ -11,6 +11,7 @@ import {
 } from 'typeorm';
 
 import { User } from '../../users/entities/user.entity';
+import { GeoFeature } from '../../geo/entities/geo-feature.entity';
 import { Conversation } from './conversation.entity';
 import { TripCompensation } from './trip-compensation.entity';
 import { Trip } from './trip.entity';
@@ -58,6 +59,10 @@ export const NOTIFICATION_KINDS = [
   'almanac_changed',
   'trip_chat',
   'direct_chat',
+  // Приёмка треков исследователей картографами (15.12.2026).
+  'geo_track_review',
+  'geo_track_approved',
+  'geo_track_rejected',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -111,6 +116,7 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
   unique: true,
 })
 @Index('IDX_notifications_recipient_active', ['recipientUserId', 'archivedAt'])
+@Index('IDX_notifications_geo_object', ['geoObjectId'])
 @Check(
   'chk_notifications_kind',
   `"kind" IN ('money_transfer', 'trip_dates', 'trip_cancelled', 'trip_goal',
@@ -119,7 +125,8 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
     'invite_declined', 'transfer_seat', 'transfer_lost', 'transfer_changed',
     'tent_lost', 'meals_layout', 'meals_purchase', 'role_assigned',
     'role_removed', 'trip_expense', 'almanac_created', 'almanac_changed',
-    'trip_chat', 'direct_chat')`,
+    'trip_chat', 'direct_chat', 'geo_track_review', 'geo_track_approved',
+    'geo_track_rejected')`,
 )
 @Check(
   'chk_notifications_archive',
@@ -203,6 +210,17 @@ export class Notification {
     foreignKeyConstraintName: 'FK_notifications_trip',
   })
   trip: Trip | null;
+
+  /** Трек «Треков и маршрутов» (15.12.2026): ссылка из карточки. */
+  @Column({ name: 'geo_object_id', type: 'bigint', nullable: true })
+  geoObjectId: string | null;
+
+  @ManyToOne(() => GeoFeature, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'geo_object_id',
+    foreignKeyConstraintName: 'FK_notifications_geo_object',
+  })
+  geoObject: GeoFeature | null;
 
   /** Перевод, который ждёт подтверждения: за ним стоит компенсация. */
   @Column({ name: 'compensation_id', type: 'bigint', nullable: true })

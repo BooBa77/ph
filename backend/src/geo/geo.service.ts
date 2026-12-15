@@ -1,22 +1,60 @@
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
+import sharp from 'sharp';
 
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_INPUT_PIXELS,
+  MAX_UPLOAD_BYTES,
+} from '../config/uploads.config';
+import { StorageService } from '../storage/storage.service';
+import { USER_GROUP, UserGroupsService } from '../users/user-groups.service';
+import { ConversationEventsService } from '../trips/conversation-events.service';
+import { NotificationsService } from '../trips/notifications.service';
+import { NakarteTrackService } from '../trips/nakarte-track';
+import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
+import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
+import { parseUploadedGpx } from '../trips/trip-tracks.gpx';
 import { GeoQueryDto } from './dto/geo-query.dto';
+import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { renderGeoGpx } from './geo-gpx';
 import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
   GeoGeometry,
   GeoGeometryKind,
+  GeoPhotoDto,
+  GeoReviewAssigneeDto,
+  GeoReviewDto,
   GeoTypeDto,
 } from './geo.types';
 
 /** Предел объектов в одном GPX: больше — предупреждаем и просим сузить окно. */
 export const MAX_EXPORT_OBJECTS = 500;
+
+/** Сколько дней даётся картографам на решение по кругу проверки. */
+const REVIEW_DAYS = 7;
+
+/** Как часто проверять просроченные круги (плюс ленивая проверка методов). */
+const REVIEW_SWEEP_MS = 5 * 60 * 1000;
+
+/** Предел фото у одного трека и параметры их обработки. */
+const MAX_GEO_PHOTOS = 10;
+const GEO_PHOTO_MAX_WIDTH = 1280;
+const GEO_PHOTO_MAX_HEIGHT = 900;
+const GEO_PHOTO_QUALITY = 82;
+
+/** Тексты ошибок формата — как у фото походов, чтобы человек понял. */
+const ALLOWED_PHOTO_TITLES = 'JPEG, PNG, WebP';
 
 /** Границы окна в WGS 84. */
 export interface GeoBbox {
@@ -50,12 +88,30 @@ interface FeatureRow {
   color: string;
   sort_order: number;
   geometry: string;
+  approved_at: Date | string | null;
+  approved_by_user_id: string | null;
+  approved_by_name: string | null;
+  review_round: number;
+  review_due_at: Date | string | null;
 }
 
 interface PhotoRow {
+  id: string;
   object_id: string;
   url: string;
   sort_order: number;
+}
+
+interface AssignmentRow {
+  geo_object_id: string;
+  round: number;
+  user_id: string;
+  display_name: string;
+}
+
+interface Assignee {
+  id: string;
+  displayName: string;
 }
 
 /**
@@ -119,20 +175,38 @@ const toIso = (value: Date | string): string =>
   value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 
 /**
- * Чтение гео-слоя «Треки и маршруты» (15.12.2026).
+ * Чтение и приёмка гео-слоя «Треки и маршруты» (15.12.2026).
  *
- * Только чтение: на этом шаге нет ни создания, ни правки, ни рисования.
- * Данные отдаются GeoJSON-ом по bbox видимого окна; фильтр по типам —
- * набор кодов. GPX собирается на сервере из той же выборки, чтобы экспорт
- * и карта не расходились.
- *
- * Чтение идёт сырым SQL: PostGIS-функции (`ST_Intersects`,
- * `ST_MakeEnvelope`, `ST_AsGeoJSON`) в QueryBuilder описывать длиннее,
- * чем полезно, а параметры всё равно передаются через `$1…$5`.
+ * Публичное чтение — GeoJSON по bbox и GPX. Исследователь (группа
+ * `researchers`) создаёт и до утверждения правит свой трек; картограф
+ * (группа `cartographers`) утверждает его или снимает с публикации, причём
+ * снять может любой картограф и после утверждения. При публикации случайно
+ * выбираются до трёх картографов; через неделю без решения круг меняется.
  */
 @Injectable()
-export class GeoService {
-  constructor(private readonly dataSource: DataSource) {}
+export class GeoService implements OnModuleInit, OnModuleDestroy {
+  private sweepTimer: NodeJS.Timeout | null = null;
+
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly storage: StorageService,
+    private readonly groups: UserGroupsService,
+    private readonly notifications: NotificationsService,
+    private readonly events: ConversationEventsService,
+    private readonly nakarteTracks: NakarteTrackService,
+  ) {}
+
+  onModuleInit(): void {
+    this.sweepTimer = setInterval(() => {
+      void this.expireDueReviews().catch(() => undefined);
+    }, REVIEW_SWEEP_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+  }
 
   /** Справочник типов в порядке показа. */
   async listTypes(): Promise<GeoTypeDto[]> {
@@ -159,6 +233,18 @@ export class GeoService {
     const features = await this.selectFeatures(bbox, typeCodes);
 
     return { type: 'FeatureCollection', features };
+  }
+
+  /** Один объект по id — для перехода из уведомления на трек. */
+  async getObject(id: string): Promise<GeoFeatureDto> {
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const features = await this.featuresByWhere(`"g"."id" = $1`, [id]);
+    const feature = features[0];
+    if (!feature) throw new NotFoundException('Трек не найден');
+    return feature;
   }
 
   /**
@@ -191,10 +277,591 @@ export class GeoService {
     );
   }
 
+  /** Создать трек исследователя и сразу опубликовать его. */
+  async createTrack(
+    userId: string,
+    dto: GeoTrackInputDto,
+    files: {
+      file?: Express.Multer.File[];
+      photos?: Express.Multer.File[];
+    },
+  ): Promise<GeoFeatureDto> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.researchers,
+      'Добавлять треки может только исследователь',
+    );
+
+    const name = this.normalizeName(dto.name);
+    const type = await this.assertLineType(dto.typeCode);
+    const description = this.normalizeDescriptionForCreate(dto.description);
+    const geometry = await this.resolveLineGeometry(
+      dto.nakarteUrl,
+      files.file?.[0],
+    );
+    const photoFiles = files.photos ?? [];
+    if (photoFiles.length > MAX_GEO_PHOTOS) {
+      throw new BadRequestException(
+        `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
+      );
+    }
+    const processedPhotos = await Promise.all(
+      photoFiles.map((file) => this.processPhoto(file)),
+    );
+
+    const authorName = await this.userName(this.dataSource.manager, userId);
+    const savedPhotoUrls: string[] = [];
+    let createdId: string | null = null;
+    let notified: string[] = [];
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const inserted = await manager.query(
+          `INSERT INTO geo_objects
+             (type_id, name, geom, description, author_user_id,
+              review_round, review_due_at)
+           VALUES ($1, $2, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $4, $5,
+                   1, now() + interval '7 days')
+           RETURNING id`,
+          [type.id, name, JSON.stringify(geometry), description, userId],
+        );
+        createdId = String(inserted[0].id);
+
+        let sortOrder = 0;
+        for (const buffer of processedPhotos) {
+          const saved = await this.storage.saveGeoPhoto(createdId, buffer);
+          savedPhotoUrls.push(saved.url);
+          await manager.query(
+            `INSERT INTO geo_object_photos (object_id, url, sort_order)
+             VALUES ($1, $2, $3)`,
+            [createdId, saved.url, sortOrder],
+          );
+          sortOrder += 1;
+        }
+
+        const assignees = await this.pickAssignees(manager, userId);
+        for (const assignee of assignees) {
+          await manager.query(
+            `INSERT INTO geo_review_assignments (geo_object_id, round, user_id)
+             VALUES ($1, 1, $2)`,
+            [createdId, assignee.id],
+          );
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_track_created',
+          actorUserId: userId,
+          actorName: authorName,
+          geoObjectId: createdId,
+          geoObjectName: name,
+          details: {
+            typeCode: type.code,
+            source: files.file?.[0] ? 'gpx' : 'nakarte',
+          },
+        });
+        await this.writeReviewAssigned(
+          manager,
+          createdId,
+          name,
+          userId,
+          authorName,
+          1,
+          assignees,
+        );
+
+        if (assignees.length > 0) {
+          notified = await this.notifications.notifyGeoReview(manager, {
+            geoObjectId: createdId,
+            round: 1,
+            trackName: name,
+            authorUserId: userId,
+            authorName,
+            recipientIds: assignees.map((assignee) => assignee.id),
+          });
+        }
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    return this.getObject(createdId!);
+  }
+
+  /** Правка своего трека до утверждения. */
+  async updateTrack(
+    userId: string,
+    id: string,
+    dto: GeoTrackInputDto,
+    files: {
+      file?: Express.Multer.File[];
+      photos?: Express.Multer.File[];
+    },
+  ): Promise<GeoFeatureDto> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.researchers,
+      'Редактировать трек может только исследователь',
+    );
+
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const currentRows = await this.dataSource.query<
+      Array<{
+        id: string;
+        name: string;
+        description: string | null;
+        author_user_id: string;
+        approved_at: Date | null;
+        review_round: number;
+        type_id: string;
+        geometry_kind: GeoGeometryKind;
+      }>
+    >(
+      `SELECT g.id, g.name, g.description, g.author_user_id, g.approved_at,
+              g.review_round, g.type_id, t.geometry_kind
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [id],
+    );
+    const current = currentRows[0];
+    if (!current) throw new NotFoundException('Трек не найден');
+    if (current.author_user_id !== userId) {
+      throw new ForbiddenException('Это не ваш трек');
+    }
+    if (current.geometry_kind !== 'line') {
+      throw new BadRequestException('Редактировать можно только трек');
+    }
+    if (current.approved_at !== null) {
+      throw new ConflictException('Утверждённый трек редактировать нельзя');
+    }
+    if (current.review_round <= 0) {
+      throw new ConflictException('Трек не находится на проверке');
+    }
+
+    const name =
+      dto.name !== undefined ? this.normalizeName(dto.name) : current.name;
+    const type =
+      dto.typeCode !== undefined
+        ? await this.assertLineType(dto.typeCode)
+        : { id: String(current.type_id) };
+    const description =
+      dto.description !== undefined
+        ? this.normalizeDescriptionForCreate(dto.description)
+        : current.description;
+
+    const geometry =
+      (dto.nakarteUrl ?? '').trim() !== '' || files.file?.[0] !== undefined
+        ? await this.resolveLineGeometry(dto.nakarteUrl, files.file?.[0])
+        : null;
+
+    const removePhotoIds = this.parsePhotoIds(dto.removePhotoIds);
+    const newPhotoFiles = files.photos ?? [];
+    if (newPhotoFiles.length > MAX_GEO_PHOTOS) {
+      throw new BadRequestException(
+        `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
+      );
+    }
+    const processedPhotos = await Promise.all(
+      newPhotoFiles.map((file) => this.processPhoto(file)),
+    );
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    const removedPhotoUrls: string[] = [];
+    const savedPhotoUrls: string[] = [];
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const locked = await manager.query(
+          `SELECT id, approved_at FROM geo_objects WHERE id = $1 FOR UPDATE`,
+          [id],
+        );
+        if (locked.length === 0) throw new NotFoundException('Трек не найден');
+        if (locked[0].approved_at !== null) {
+          throw new ConflictException('Утверждённый трек редактировать нельзя');
+        }
+
+        if (removePhotoIds.length > 0) {
+          const removed = await manager.query(
+            `DELETE FROM geo_object_photos
+              WHERE object_id = $1 AND id = ANY($2::bigint[])
+            RETURNING url`,
+            [id, removePhotoIds],
+          );
+          removedPhotoUrls.push(
+            ...(removed as Array<{ url: string }>).map((row) => row.url),
+          );
+        }
+
+        const counts = await manager.query(
+          `SELECT count(*)::int AS count,
+                  COALESCE(MAX(sort_order), -1)::int AS max_order
+             FROM geo_object_photos WHERE object_id = $1`,
+          [id],
+        );
+        const count = Number(counts[0]?.count ?? 0);
+        let sortOrder = Number(counts[0]?.max_order ?? -1) + 1;
+
+        if (count + processedPhotos.length > MAX_GEO_PHOTOS) {
+          throw new BadRequestException(
+            `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
+          );
+        }
+
+        const fields: string[] = [
+          `"name" = $2`,
+          `"type_id" = $3`,
+          `"description" = $4`,
+          `"updated_at" = now()`,
+        ];
+        const params: unknown[] = [id, name, type.id, description];
+        if (geometry !== null) {
+          params.push(JSON.stringify(geometry));
+          fields.push(`"geom" = ST_SetSRID(ST_GeomFromGeoJSON($${params.length}), 4326)`);
+        }
+        await manager.query(
+          `UPDATE geo_objects SET ${fields.join(', ')} WHERE id = $1`,
+          params,
+        );
+
+        for (const buffer of processedPhotos) {
+          if (createdPhotoObjectId(id) === null) {
+            throw new BadRequestException('Некорректный id трека');
+          }
+          const saved = await this.storage.saveGeoPhoto(id, buffer);
+          savedPhotoUrls.push(saved.url);
+          await manager.query(
+            `INSERT INTO geo_object_photos (object_id, url, sort_order)
+             VALUES ($1, $2, $3)`,
+            [id, saved.url, sortOrder],
+          );
+          sortOrder += 1;
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_track_updated',
+          actorUserId: userId,
+          actorName,
+          geoObjectId: id,
+          geoObjectName: name,
+          details: {
+            geometryChanged: geometry !== null,
+            photosAdded: processedPhotos.length,
+            photosRemoved: removePhotoIds.length,
+          },
+        });
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    for (const url of removedPhotoUrls) {
+      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+    }
+
+    return this.getObject(id);
+  }
+
+  /** Утвердить трек: любой один назначенный картограф. */
+  async approveTrack(userId: string, id: string): Promise<GeoFeatureDto> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.cartographers,
+      'Утверждать треки может только картограф',
+    );
+
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id, g.approved_at,
+                g.review_round, t.geometry_kind
+           FROM geo_objects g
+           JOIN geo_types t ON t.id = g.type_id
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            name: string;
+            author_user_id: string;
+            approved_at: Date | null;
+            review_round: number;
+            geometry_kind: GeoGeometryKind;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Трек не найден');
+      if (row.geometry_kind !== 'line') {
+        throw new BadRequestException('Утверждать можно только трек');
+      }
+      if (row.review_round <= 0) {
+        throw new ConflictException('Трек не находится на проверке');
+      }
+      if (row.approved_at !== null) return;
+
+      const assigned = await manager.query(
+        `SELECT 1 FROM geo_review_assignments
+          WHERE geo_object_id = $1 AND round = $2 AND user_id = $3`,
+        [id, row.review_round, userId],
+      );
+      if (assigned.length === 0) {
+        throw new ForbiddenException(
+          'Утвердить трек может только назначенный картограф',
+        );
+      }
+
+      await manager.query(
+        `UPDATE geo_objects
+            SET approved_at = now(),
+                approved_by_user_id = $2,
+                review_due_at = NULL
+          WHERE id = $1`,
+        [id, userId],
+      );
+
+      const dropped = await this.notifications.dropGeoReviewCards(manager, id);
+      const authorRecipients = await this.notifications.notifyGeoApproved(
+        manager,
+        {
+          geoObjectId: id,
+          trackName: row.name,
+          authorUserId: row.author_user_id,
+          actorName,
+        },
+      );
+      await this.writeHistory(manager, {
+        event: 'geo_track_approved',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: row.name,
+        details: {
+          round: row.review_round,
+          cartographerId: userId,
+          cartographerName: actorName,
+        },
+      });
+
+      notified = [...new Set([...dropped, ...authorRecipients])];
+    });
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    return this.getObject(id);
+  }
+
   /**
-   * Выборка объектов с фото. Фото читаются одним запросом на все объекты,
-   * а не по запросу на карточку: карточка может быть открыта кликом по
-   * любому объекту, и «догрузить потом» здесь не нужно.
+   * Снять трек с публикации и удалить его везде.
+   *
+   * Может любой картограф — даже если трек уже утверждён. Автор получает
+   * уведомление; история проекта остаётся с названием трека.
+   */
+  async rejectTrack(userId: string, id: string): Promise<void> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.cartographers,
+      'Снимать треки может только картограф',
+    );
+
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    const photoUrls: string[] = [];
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id, g.review_round, g.approved_at,
+                t.geometry_kind
+           FROM geo_objects g
+           JOIN geo_types t ON t.id = g.type_id
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            name: string;
+            author_user_id: string;
+            review_round: number;
+            approved_at: Date | null;
+            geometry_kind: GeoGeometryKind;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Трек не найден');
+      if (row.geometry_kind !== 'line') {
+        throw new BadRequestException('Снимать можно только трек');
+      }
+
+      const photos = await manager.query(
+        `SELECT url FROM geo_object_photos WHERE object_id = $1`,
+        [id],
+      );
+      photoUrls.push(...(photos as Array<{ url: string }>).map((p) => p.url));
+
+      const dropped = await this.notifications.dropGeoReviewCards(manager, id);
+      const authorRecipients = await this.notifications.notifyGeoRejected(
+        manager,
+        {
+          geoObjectId: id,
+          trackName: row.name,
+          authorUserId: row.author_user_id,
+          actorName,
+        },
+      );
+
+      await this.writeHistory(manager, {
+        event: 'geo_track_rejected',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: row.name,
+        details: {
+          geoObjectId: id,
+          round: row.review_round,
+          approved: row.approved_at !== null,
+          cartographerId: userId,
+          cartographerName: actorName,
+        },
+      });
+
+      await manager.query('DELETE FROM geo_objects WHERE id = $1', [id]);
+      notified = [...new Set([...dropped, ...authorRecipients])];
+    });
+
+    for (const url of photoUrls) {
+      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+    }
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /**
+   * Просроченные круги: через неделю без решения назначаем новый круг.
+   *
+   * Прежние картографы не исключаются — заказчик просил не усложнять;
+   * выбор случайный среди всех, кроме автора трека.
+   */
+  async expireDueReviews(now = new Date()): Promise<number> {
+    const dueRows = await this.dataSource.query<Array<{ id: string }>>(
+      `SELECT id
+         FROM geo_objects
+        WHERE approved_at IS NULL
+          AND review_due_at IS NOT NULL
+          AND review_due_at <= $1
+        ORDER BY id
+        LIMIT 100`,
+      [now],
+    );
+
+    let processed = 0;
+    for (const due of dueRows) {
+      const notified = await this.dataSource.transaction(async (manager) => {
+        const rows = await manager.query(
+          `SELECT g.id, g.name, g.author_user_id, g.review_round
+             FROM geo_objects g
+             JOIN geo_types t ON t.id = g.type_id
+            WHERE g.id = $1
+              AND g.approved_at IS NULL
+              AND g.review_due_at IS NOT NULL
+              AND g.review_due_at <= $2
+              AND t.geometry_kind = 'line'
+            FOR UPDATE OF g`,
+          [due.id, now],
+        );
+        const row = rows[0] as
+          | {
+              id: string;
+              name: string;
+              author_user_id: string;
+              review_round: number;
+            }
+          | undefined;
+        if (!row) return [];
+
+        const oldRound = row.review_round;
+        const newRound = oldRound + 1;
+        const nextDue = new Date(
+          now.getTime() + REVIEW_DAYS * 24 * 60 * 60 * 1000,
+        );
+
+        await manager.query(
+          `UPDATE geo_objects
+              SET review_round = $2, review_due_at = $3
+            WHERE id = $1`,
+          [row.id, newRound, nextDue],
+        );
+
+        const dropped = await this.notifications.dropGeoReviewCards(
+          manager,
+          row.id,
+        );
+        const assignees = await this.pickAssignees(manager, row.author_user_id);
+        for (const assignee of assignees) {
+          await manager.query(
+            `INSERT INTO geo_review_assignments (geo_object_id, round, user_id)
+             VALUES ($1, $2, $3)`,
+            [row.id, newRound, assignee.id],
+          );
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_review_expired',
+          actorUserId: null,
+          actorName: 'Система',
+          geoObjectId: row.id,
+          geoObjectName: row.name,
+          details: { round: oldRound },
+        });
+        await this.writeReviewAssigned(
+          manager,
+          row.id,
+          row.name,
+          null,
+          'Система',
+          newRound,
+          assignees,
+        );
+
+        if (assignees.length === 0) return dropped;
+        const author = await this.userName(manager, row.author_user_id);
+        const fresh = await this.notifications.notifyGeoReview(manager, {
+          geoObjectId: row.id,
+          round: newRound,
+          trackName: row.name,
+          authorUserId: row.author_user_id,
+          authorName: author,
+          recipientIds: assignees.map((assignee) => assignee.id),
+        });
+        return [...new Set([...dropped, ...fresh])];
+      });
+
+      if (notified.length > 0) this.events.emitNotifications(notified);
+      processed += 1;
+    }
+
+    return processed;
+  }
+
+  /**
+   * Выборка объектов с фото и состоянием проверки.
    */
   private async selectFeatures(
     bbox: GeoBbox,
@@ -212,6 +879,25 @@ export class GeoService {
       typeFilter = ` AND "t"."code" = ANY($5::text[])`;
     }
 
+    return this.featuresByWhere(
+      `ST_Intersects(
+        "g"."geom",
+        ST_MakeEnvelope(
+          $1::double precision,
+          $2::double precision,
+          $3::double precision,
+          $4::double precision,
+          4326
+        )
+      )${typeFilter}`,
+      params,
+    );
+  }
+
+  private async featuresByWhere(
+    whereSql: string,
+    params: unknown[],
+  ): Promise<GeoFeatureDto[]> {
     const rows = await this.dataSource.query<FeatureRow[]>(
       `
       SELECT
@@ -228,20 +914,17 @@ export class GeoService {
         "t"."icon" AS "icon",
         "t"."color" AS "color",
         "t"."sort_order" AS "sort_order",
+        "g"."approved_at" AS "approved_at",
+        "g"."approved_by_user_id"::text AS "approved_by_user_id",
+        "ab"."display_name" AS "approved_by_name",
+        "g"."review_round" AS "review_round",
+        "g"."review_due_at" AS "review_due_at",
         ST_AsGeoJSON("g"."geom") AS "geometry"
       FROM "geo_objects" "g"
       JOIN "geo_types" "t" ON "t"."id" = "g"."type_id"
       JOIN "users" "u" ON "u"."id" = "g"."author_user_id"
-      WHERE ST_Intersects(
-        "g"."geom",
-        ST_MakeEnvelope(
-          $1::double precision,
-          $2::double precision,
-          $3::double precision,
-          $4::double precision,
-          4326
-        )
-      )${typeFilter}
+      LEFT JOIN "users" "ab" ON "ab"."id" = "g"."approved_by_user_id"
+      WHERE ${whereSql}
       ORDER BY "g"."id"
     `,
       params,
@@ -252,7 +935,8 @@ export class GeoService {
     const ids = rows.map((row) => row.id);
     const photos = await this.dataSource.query<PhotoRow[]>(
       `
-      SELECT "object_id"::text AS "object_id", "url", "sort_order"
+      SELECT "id"::text AS "id", "object_id"::text AS "object_id",
+             "url", "sort_order"
         FROM "geo_object_photos"
        WHERE "object_id" = ANY($1::bigint[])
        ORDER BY "object_id", "sort_order", "id"
@@ -260,37 +944,334 @@ export class GeoService {
       [ids],
     );
 
-    const photosByObject = new Map<string, string[]>();
+    const assignments = await this.dataSource.query<AssignmentRow[]>(
+      `
+      SELECT "r"."geo_object_id"::text AS "geo_object_id",
+             "r"."round" AS "round",
+             "r"."user_id"::text AS "user_id",
+             "u"."display_name" AS "display_name"
+        FROM "geo_review_assignments" "r"
+        JOIN "users" "u" ON "u"."id" = "r"."user_id"
+       WHERE "r"."geo_object_id" = ANY($1::bigint[])
+       ORDER BY "r"."geo_object_id", "r"."round", "r"."id"
+    `,
+      [ids],
+    );
+
+    const photosByObject = new Map<string, GeoPhotoDto[]>();
     for (const photo of photos) {
       const list = photosByObject.get(photo.object_id) ?? [];
-      list.push(photo.url);
+      list.push({ id: photo.id, url: photo.url });
       photosByObject.set(photo.object_id, list);
     }
 
-    return rows.map((row) => ({
-      type: 'Feature',
-      id: row.id,
-      geometry: JSON.parse(row.geometry) as GeoGeometry,
-      properties: {
+    const assigneesByRound = new Map<string, GeoReviewAssigneeDto[]>();
+    for (const assignment of assignments) {
+      const key = `${assignment.geo_object_id}:${assignment.round}`;
+      const list = assigneesByRound.get(key) ?? [];
+      list.push({ id: assignment.user_id, displayName: assignment.display_name });
+      assigneesByRound.set(key, list);
+    }
+
+    return rows.map((row) => {
+      const photoItems = photosByObject.get(row.id) ?? [];
+      const review: GeoReviewDto | null =
+        row.review_round > 0
+          ? {
+              round: row.review_round,
+              dueAt: row.review_due_at ? toIso(row.review_due_at) : null,
+              approvedAt: row.approved_at ? toIso(row.approved_at) : null,
+              approvedBy: row.approved_by_user_id
+                ? {
+                    id: row.approved_by_user_id,
+                    displayName: row.approved_by_name ?? 'Неизвестный',
+                  }
+                : null,
+              assignees:
+                assigneesByRound.get(`${row.id}:${row.review_round}`) ?? [],
+            }
+          : null;
+
+      return {
+        type: 'Feature' as const,
         id: row.id,
-        name: row.name,
-        type: {
-          code: row.type_code,
-          name: row.type_name,
-          geometryKind: row.geometry_kind,
-          icon: row.icon,
-          color: row.color,
-          sortOrder: row.sort_order,
+        geometry: JSON.parse(row.geometry) as GeoGeometry,
+        properties: {
+          id: row.id,
+          name: row.name,
+          type: {
+            code: row.type_code,
+            name: row.type_name,
+            geometryKind: row.geometry_kind,
+            icon: row.icon,
+            color: row.color,
+            sortOrder: row.sort_order,
+          },
+          author: {
+            id: row.author_user_id,
+            displayName: row.author_name,
+          },
+          createdAt: toIso(row.created_at),
+          updatedAt: toIso(row.updated_at),
+          description: row.description,
+          photos: photoItems.map((photo) => photo.url),
+          photoItems,
+          review,
         },
-        author: {
-          id: row.author_user_id,
-          displayName: row.author_name,
-        },
-        createdAt: toIso(row.created_at),
-        updatedAt: toIso(row.updated_at),
-        description: row.description,
-        photos: photosByObject.get(row.id) ?? [],
-      },
-    }));
+      };
+    });
   }
+
+  private async assertGroup(
+    userId: string,
+    code: typeof USER_GROUP.researchers | typeof USER_GROUP.cartographers,
+    message: string,
+  ): Promise<void> {
+    const ok = await this.groups.isMember(userId, code);
+    if (!ok) throw new ForbiddenException(message);
+  }
+
+  private async assertLineType(
+    raw: string | undefined,
+  ): Promise<{ id: string; code: string }> {
+    const code = (raw ?? '').trim();
+    if (code === '') throw new BadRequestException('Укажите тип трека');
+
+    const rows = await this.dataSource.query<
+      Array<{ id: string; code: string; geometry_kind: string }>
+    >(
+      `SELECT id::text AS id, code, geometry_kind
+         FROM geo_types WHERE code = $1`,
+      [code],
+    );
+    const row = rows[0];
+    if (!row) throw new BadRequestException(`Неизвестный тип трека: ${code}`);
+    if (row.geometry_kind !== 'line') {
+      throw new BadRequestException('Трек должен быть линейного типа');
+    }
+
+    return { id: row.id, code: row.code };
+  }
+
+  private normalizeName(raw: string | undefined): string {
+    const name = (raw ?? '').trim();
+    if (name === '') throw new BadRequestException('Имя трека не может быть пустым');
+    if (name.length > 200) {
+      throw new BadRequestException('Имя трека — не длиннее 200 символов');
+    }
+    return name;
+  }
+
+  private normalizeDescriptionForCreate(
+    raw: string | undefined,
+  ): string | null {
+    const text = (raw ?? '').trim();
+    if (text === '') return null;
+    if (text.length > 5000) {
+      throw new BadRequestException('Описание — не длиннее 5000 символов');
+    }
+    return text;
+  }
+
+  private parsePhotoIds(raw: string | undefined): string[] {
+    if (raw === undefined || raw.trim() === '') return [];
+    const ids = raw
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0);
+    if (ids.some((value) => !/^\d{1,18}$/.test(value))) {
+      throw new BadRequestException('Некорректный список фото для удаления');
+    }
+    return [...new Set(ids)];
+  }
+
+  private async resolveLineGeometry(
+    nakarteUrl: string | undefined,
+    file: Express.Multer.File | undefined,
+  ): Promise<GeoGeometry> {
+    const hasFile = file !== undefined && file.size > 0;
+    const link = (nakarteUrl ?? '').trim();
+    const hasLink = link !== '';
+
+    if (hasFile && hasLink) {
+      throw new BadRequestException(
+        'Выберите один источник трека: GPX-файл или ссылку nakarte',
+      );
+    }
+    if (!hasFile && !hasLink) {
+      throw new BadRequestException('Приложите GPX-файл или ссылку nakarte');
+    }
+
+    let segments: [number, number][][];
+
+    if (hasFile) {
+      if (file!.size > MAX_UPLOAD_BYTES) {
+        throw new PayloadTooLargeException('GPX-файл слишком большой');
+      }
+      const text = file!.buffer.toString('utf8');
+      if (!/<gpx[\s>]/i.test(text)) {
+        throw new BadRequestException(
+          'Это не GPX-файл: нужен файл с расширением .gpx',
+        );
+      }
+      segments = parseUploadedGpx(text).map((segment) =>
+        segment.map((point) => [point.lng, point.lat] as [number, number]),
+      );
+    } else {
+      const url = normalizeTrackUrl(link);
+      const keys = extractTrackKeys(url);
+      if (keys.length !== 1) {
+        throw new BadRequestException(
+          'В ссылке должен быть ровно один трек: скопируйте ссылку на него в nakarte',
+        );
+      }
+      const tracks = await this.nakarteTracks.resolveGeometry(keys[0]!);
+      if (tracks === null || tracks.length === 0) {
+        throw new BadRequestException(
+          'Не удалось получить геометрию трека из nakarte — попробуйте ещё раз или загрузите GPX',
+        );
+      }
+      if (tracks.length > 1) {
+        throw new BadRequestException(
+          'В ссылке несколько треков — оставьте один и скопируйте ссылку заново',
+        );
+      }
+      segments = tracks[0]!.segments.map((segment) =>
+        segment.map((point) => [point.lng, point.lat] as [number, number]),
+      );
+    }
+
+    segments = segments.filter((segment) => segment.length >= 2);
+    if (segments.length === 0) {
+      throw new BadRequestException(
+        'В треке нет линии: нужны хотя бы две точки в сегменте',
+      );
+    }
+
+    return segments.length === 1
+      ? { type: 'LineString', coordinates: segments[0]! }
+      : { type: 'MultiLineString', coordinates: segments };
+  }
+
+  private async processPhoto(file: Express.Multer.File): Promise<Buffer> {
+    if (!file || !file.buffer) {
+      throw new BadRequestException('Файл фото не передан');
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const megabytes = Math.round(MAX_UPLOAD_BYTES / (1024 * 1024));
+      throw new PayloadTooLargeException(
+        `Фото больше ${megabytes} МБ. Выберите файл поменьше.`,
+      );
+    }
+    const allowed = ALLOWED_IMAGE_MIME_TYPES as readonly string[];
+    if (!allowed.includes(file.mimetype)) {
+      throw new BadRequestException(
+        `Формат ${file.mimetype} не поддерживается. Допустимы ${ALLOWED_PHOTO_TITLES}.`,
+      );
+    }
+
+    try {
+      return await sharp(file.buffer, { limitInputPixels: MAX_INPUT_PIXELS })
+        .rotate()
+        .resize({
+          width: GEO_PHOTO_MAX_WIDTH,
+          height: GEO_PHOTO_MAX_HEIGHT,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: GEO_PHOTO_QUALITY })
+        .toBuffer();
+    } catch {
+      throw new BadRequestException(
+        `Не удалось прочитать изображение. Допустимы ${ALLOWED_PHOTO_TITLES}.`,
+      );
+    }
+  }
+
+  /** До трёх случайных картографов, кроме автора трека. */
+  private async pickAssignees(
+    manager: EntityManager,
+    authorUserId: string,
+  ): Promise<Assignee[]> {
+    const rows = await manager.query(
+      `SELECT u.id::text AS id, u.display_name AS "displayName"
+         FROM user_group_members m
+         JOIN users u ON u.id = m.user_id
+        WHERE m.group_code = $1
+          AND u.deleted_at IS NULL
+          AND u.is_virtual = false
+          AND u.id <> $2
+        ORDER BY random()
+        LIMIT 3`,
+      [USER_GROUP.cartographers, authorUserId],
+    );
+    return rows as Assignee[];
+  }
+
+  private async userName(
+    manager: EntityManager,
+    userId: string,
+  ): Promise<string> {
+    const rows = await manager.query(
+      `SELECT display_name FROM users WHERE id = $1`,
+      [userId],
+    );
+    return (rows[0]?.display_name as string | undefined) ?? 'Неизвестный';
+  }
+
+  private async writeReviewAssigned(
+    manager: EntityManager,
+    geoObjectId: string,
+    geoObjectName: string,
+    actorUserId: string | null,
+    actorName: string,
+    round: number,
+    assignees: readonly Assignee[],
+  ): Promise<void> {
+    await this.writeHistory(manager, {
+      event: 'geo_review_assigned',
+      actorUserId,
+      actorName,
+      geoObjectId,
+      geoObjectName,
+      details: {
+        round,
+        dueAt: new Date(Date.now() + REVIEW_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+        cartographerIds: assignees.map((assignee) => assignee.id),
+        cartographerNames: assignees.map((assignee) => assignee.displayName),
+      },
+    });
+  }
+
+  private async writeHistory(
+    manager: EntityManager,
+    params: {
+      event: string;
+      actorUserId: string | null;
+      actorName: string;
+      geoObjectId: string;
+      geoObjectName: string;
+      details: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    await manager.getRepository(ProjectHistoryEntry).save({
+      event: params.event,
+      actorUserId: params.actorUserId,
+      actorName: params.actorName,
+      objectId: null,
+      objectName: null,
+      geoObjectId: params.geoObjectId,
+      geoObjectName: params.geoObjectName,
+      details: params.details,
+    });
+  }
+}
+
+/**
+ * Проверка id для `saveGeoPhoto`: у `StorageService` свой формат, но здесь
+ * id уже проверен выше; оставляем отдельную функцию, чтобы не тащить
+ * приватный регэксп из хранилища.
+ */
+function createdPhotoObjectId(id: string): string | null {
+  return /^\d{1,18}$/.test(id) ? id : null;
 }

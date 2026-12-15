@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {
   AVATARS_DIR,
   AVATAR_URL_PREFIX,
+  GEO_PHOTOS_DIR,
   PHOTOS_DIR,
   PHOTO_URL_PREFIX,
   TRACKS_DIR,
@@ -39,6 +40,9 @@ const ALMANAC_PHOTOS_ROOT = join(PHOTOS_ROOT, 'almanac');
 
 /** Предложения обложки: <uploads>/photos/covers. */
 const COVER_PROPOSALS_ROOT = join(PHOTOS_ROOT, 'covers');
+
+/** Фото гео-объектов: <uploads>/photos/geo. */
+const GEO_PHOTOS_ROOT = join(PHOTOS_ROOT, GEO_PHOTOS_DIR);
 
 /** GPX треков похода: <uploads>/tracks. */
 const TRACKS_ROOT = join(UPLOADS_DIR, TRACKS_DIR);
@@ -101,6 +105,7 @@ export class StorageService {
     await mkdir(DIARY_PHOTOS_ROOT, { recursive: true });
     await mkdir(ALMANAC_PHOTOS_ROOT, { recursive: true });
     await mkdir(COVER_PROPOSALS_ROOT, { recursive: true });
+    await mkdir(GEO_PHOTOS_ROOT, { recursive: true });
     await mkdir(TRACKS_ROOT, { recursive: true });
   }
 
@@ -322,6 +327,47 @@ export class StorageService {
   }
 
   /**
+   * Сохранить фото гео-объекта: `<uploads>/photos/geo/<objectId>/<uuid>.webp`.
+   *
+   * Id уже есть к моменту загрузки фото: объект сначала создаётся, потом
+   * к нему крепятся файлы. Имя генерируем сами — как у остальных фото.
+   */
+  async saveGeoPhoto(objectId: string, data: Buffer): Promise<SavedFile> {
+    if (!TRIP_ID_RE.test(objectId)) {
+      throw new Error(`Некорректный id гео-объекта: ${objectId}`);
+    }
+
+    const dir = join(GEO_PHOTOS_ROOT, objectId);
+    await mkdir(dir, { recursive: true });
+
+    const fileName = `${randomUUID()}.webp`;
+    const filePath = join(dir, fileName);
+    await writeFile(filePath, data);
+
+    return {
+      url: `${PHOTO_URL_PREFIX}/${GEO_PHOTOS_DIR}/${objectId}/${fileName}`,
+      filePath,
+    };
+  }
+
+  /** Разобрать URL фото гео-объекта: `<prefix>/geo/<objectId>/<uuid>.webp`. */
+  parseGeoPhotoUrl(url: string): {
+    objectId: string;
+    fileName: string;
+  } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/${GEO_PHOTOS_DIR}/`;
+    if (!url.startsWith(prefix)) return null;
+
+    const rest = url.slice(prefix.length).split('/');
+    if (rest.length !== 2) return null;
+
+    const [objectId, fileName] = rest as [string, string];
+    if (!TRIP_ID_RE.test(objectId) || !FILE_NAME_RE.test(fileName)) return null;
+
+    return { objectId, fileName };
+  }
+
+  /**
    * Удалить фотографию по публичному URL.
    *
    * Как и у аватарок: «лучше не удалить, чем удалить не то». Путь
@@ -330,6 +376,13 @@ export class StorageService {
    * дневника — вызывающему не нужно помнить, какой это домен.
    */
   async deletePhotoByUrl(url: string): Promise<boolean> {
+    const geoPhoto = this.parseGeoPhotoUrl(url);
+    if (geoPhoto) {
+      return this.unlinkIfExists(
+        join(GEO_PHOTOS_ROOT, geoPhoto.objectId, geoPhoto.fileName),
+      );
+    }
+
     const almanacPhoto = this.parseAlmanacPhotoUrl(url);
     if (almanacPhoto) {
       return this.unlinkIfExists(
@@ -434,7 +487,8 @@ export class StorageService {
       this.parseTripPhotoUrl(url) !== null ||
       this.parseDiaryPhotoUrl(url) !== null ||
       this.parseAlmanacPhotoUrl(url) !== null ||
-      this.parseCoverProposalUrl(url) !== null
+      this.parseCoverProposalUrl(url) !== null ||
+      this.parseGeoPhotoUrl(url) !== null
     );
   }
 

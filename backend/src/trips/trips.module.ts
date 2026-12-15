@@ -253,6 +253,9 @@ import { ObjectsService } from './objects.service';
     ConversationsService,
     ConversationEventsService,
     NotificationsService,
+    // Гео-слой «Треки и маршруты» (15.12.2026) берёт геометрию по ссылке
+    // nakarte тем же сервисом, что и треки походов.
+    NakarteTrackService,
   ],
 })
 export class TripsModule {}

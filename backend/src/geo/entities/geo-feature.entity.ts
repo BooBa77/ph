@@ -38,7 +38,7 @@ import { GeoType } from './geo-type.entity';
 @Index('IDX_geo_objects_geom', ['geom'], { spatial: true })
 @Check(
   'chk_geo_objects_geom_type',
-  `GeometryType("geom") IN ('POINT', 'LINESTRING')`,
+  `GeometryType("geom") IN ('POINT', 'LINESTRING', 'MULTILINESTRING')`,
 )
 export class GeoFeature {
   @PrimaryGeneratedColumn({ type: 'bigint' })
@@ -80,6 +80,29 @@ export class GeoFeature {
     foreignKeyConstraintName: 'FK_geo_objects_author',
   })
   author: User;
+
+  /** Когда трек утверждён картографом; `NULL` — ещё ждёт решения. */
+  @Column({ name: 'approved_at', type: 'timestamptz', nullable: true })
+  approvedAt: Date | null;
+
+  /** Кто утвердил; `SET NULL` — человек удалён, факт утверждения остался. */
+  @Column({ name: 'approved_by_user_id', type: 'uuid', nullable: true })
+  approvedByUserId: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'approved_by_user_id',
+    foreignKeyConstraintName: 'FK_geo_objects_approved_by',
+  })
+  approvedBy: User | null;
+
+  /** Номер круга проверки; 0 — объект вне приёмки (демо и старые линии). */
+  @Column({ name: 'review_round', type: 'integer', default: 0 })
+  reviewRound: number;
+
+  /** Когда истекает неделя текущего круга; `NULL` — приёмка не идёт. */
+  @Column({ name: 'review_due_at', type: 'timestamptz', nullable: true })
+  reviewDueAt: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

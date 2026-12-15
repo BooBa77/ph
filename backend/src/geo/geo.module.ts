@@ -1,10 +1,14 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { StorageModule } from '../storage/storage.module';
+import { TripsModule } from '../trips/trips.module';
+import { UsersModule } from '../users/users.module';
 import { GeoController } from './geo.controller';
 import { GeoService } from './geo.service';
 import { GeoFeature } from './entities/geo-feature.entity';
 import { GeoPhoto } from './entities/geo-photo.entity';
+import { GeoReviewAssignment } from './entities/geo-review-assignment.entity';
 import { GeoType } from './entities/geo-type.entity';
 
 /**
@@ -16,7 +20,19 @@ import { GeoType } from './entities/geo-type.entity';
  * `autoLoadEntities`; чтение идёт через `DataSource` (PostGIS-функции).
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([GeoType, GeoFeature, GeoPhoto])],
+  imports: [
+    TypeOrmModule.forFeature([
+      GeoType,
+      GeoFeature,
+      GeoPhoto,
+      GeoReviewAssignment,
+    ]),
+    StorageModule,
+    UsersModule,
+    // Уведомления, события и разбор nakarte уже живут в домене походов;
+    // гео-слой переиспользует их, не копируя.
+    TripsModule,
+  ],
   controllers: [GeoController],
   providers: [GeoService],
 })

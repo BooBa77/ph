@@ -52,6 +52,15 @@ export const AVATARS_DIR = 'avatars';
 export const PHOTOS_DIR = 'photos';
 
 /**
+ * Фото гео-объектов «Треки и маршруты» (15.12.2026).
+ *
+ * Раскладка: `photos/geo/<objectId>/<uuid>.webp`. Демо-сид кладёт
+ * заглушки плоско (`photos/geo/<file>.webp`), но они не удаляются через
+ * сервис — для них достаточно раздачи статикой.
+ */
+export const GEO_PHOTOS_DIR = 'geo';
+
+/**
  * Подкаталог для GPX треков похода (12.12.2026).
  *
  * Раскладка: `tracks/<tripId>/<trackId>.gpx`. Имя файла — id трека: связь

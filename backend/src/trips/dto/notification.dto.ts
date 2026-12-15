@@ -71,6 +71,12 @@ export class NotificationDto {
   @ApiProperty({ description: 'Поход, если уведомление про поход', nullable: true })
   tripId: string | null;
 
+  @ApiProperty({
+    description: 'Трек «Треков и маршрутов», если уведомление про него',
+    nullable: true,
+  })
+  geoObjectId: string | null;
+
   @ApiProperty({ description: 'Перевод, если уведомление про деньги', nullable: true })
   compensationId: string | null;
 
@@ -162,6 +168,12 @@ export class NotificationListDto {
 
   @ApiProperty({ type: [NotificationDto] })
   personal: NotificationDto[];
+
+  @ApiProperty({
+    description: 'Уведомления по трекам «Треки и маршруты»',
+    type: [NotificationDto],
+  })
+  geo: NotificationDto[];
 
   @ApiProperty({ description: 'Сколько секций походов с карточками' })
   tripCount: number;

@@ -126,6 +126,17 @@ function uniqueIds(ids: readonly string[]): string[] {
   return [...new Set(ids)];
 }
 
+/** Виды приёмки треков «Треки и маршруты» (15.12.2026). */
+const GEO_TRACK_KINDS: readonly NotificationKind[] = [
+  'geo_track_review',
+  'geo_track_approved',
+  'geo_track_rejected',
+];
+
+function isGeoTrackKind(kind: NotificationKind): boolean {
+  return GEO_TRACK_KINDS.includes(kind);
+}
+
 /** Виды чатов: их карточки показывают последние сообщения и непрочитанное. */
 const CHAT_KINDS: NotificationKind[] = ['trip_chat', 'direct_chat'];
 
@@ -182,6 +193,8 @@ interface NotificationInsert {
   tripId?: string | null;
   compensationId?: string | null;
   subjectUserId?: string | null;
+  /** Трек «Треков и маршрутов»: ссылка из карточки (15.12.2026). */
+  geoObjectId?: string | null;
 }
 
 /**
@@ -274,8 +287,18 @@ export class NotificationsService {
           Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
       );
 
+    const geo = dtos
+      .filter((dto) => isGeoTrackKind(dto.kind))
+      .sort(
+        (left, right) =>
+          notificationPriority(right.kind) - notificationPriority(left.kind) ||
+          Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+      );
+
     const system = dtos
-      .filter((dto) => dto.kind !== 'direct_chat')
+      .filter(
+        (dto) => dto.kind !== 'direct_chat' && !isGeoTrackKind(dto.kind),
+      )
       .sort(
         (left, right) =>
           notificationPriority(right.kind) - notificationPriority(left.kind) ||
@@ -287,9 +310,10 @@ export class NotificationsService {
     return {
       sections,
       personal,
+      geo,
       tripCount: sections.length,
       personalCount: personal.length,
-      total: system.length + personal.length,
+      total: system.length + personal.length + geo.length,
     };
   }
 
@@ -403,6 +427,12 @@ export class NotificationsService {
     if (row.kind === 'money_transfer') {
       throw new BadRequestException(
         'Перевод закрывается подтверждением или истечением 72 часов',
+      );
+    }
+
+    if (row.kind === 'geo_track_review') {
+      throw new BadRequestException(
+        'Запрос на проверку трека закрывается утверждением или отклонением',
       );
     }
 
@@ -1523,6 +1553,110 @@ export class NotificationsService {
   }
 
   /**
+   * Запрос картографу проверить трек (15.12.2026).
+   *
+   * Получатели — уже выбранные сервисом гео-слоя до трёх картографов.
+   * Ключ содержит трек и круг: переназначение через неделю создаёт новый
+   * круг и новую карточку, старые карточки сервис снимает отдельно.
+   */
+  async notifyGeoReview(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      round: number;
+      trackName: string;
+      authorUserId: string;
+      authorName: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_review',
+        title: 'Проверка трека',
+        announce: `Новый трек «${params.trackName}» ждёт проверки`,
+        body:
+          `Исследователь ${params.authorName} опубликовал трек ` +
+          `«${params.trackName}». Проверьте его и утвердите или отклоните.`,
+        dedupKey: `geo_track_review:${params.geoObjectId}:${params.round}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.authorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /** Снять все активные запросы проверки этого трека, вернуть получателей. */
+  async dropGeoReviewCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" = 'geo_track_review'
+            AND "geo_object_id" = $1
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /** Трек утверждён — сообщить автору (15.12.2026). */
+  async notifyGeoApproved(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      authorUserId: string;
+      actorName: string;
+    },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.authorUserId,
+      kind: 'geo_track_approved',
+      title: 'Трек утверждён',
+      announce: `Трек «${params.trackName}» утверждён`,
+      body: `Картограф ${params.actorName} утвердил трек «${params.trackName}».`,
+      dedupKey: `geo_track_approved:${params.geoObjectId}`,
+      geoObjectId: params.geoObjectId,
+    });
+
+    return [params.authorUserId];
+  }
+
+  /** Трек отклонён и удалён — сообщить автору (15.12.2026). */
+  async notifyGeoRejected(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      authorUserId: string;
+      actorName: string;
+    },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.authorUserId,
+      kind: 'geo_track_rejected',
+      title: 'Трек снят с публикации',
+      announce: `Трек «${params.trackName}» снят с публикации`,
+      body:
+        `Картограф ${params.actorName} отклонил трек ` +
+        `«${params.trackName}» и снял его с публикации.`,
+      dedupKey: `geo_track_rejected:${params.geoObjectId}`,
+      geoObjectId: params.geoObjectId,
+    });
+
+    return [params.authorUserId];
+  }
+
+  /**
    * Кому лично адресована карточка (§4.2): виртуальному — его ведущему.
    *
    * У человека без аккаунта входа нет. Если владельца нет (так не должно
@@ -1851,6 +1985,7 @@ export class NotificationsService {
       body,
       conversationId: row.conversationId,
       tripId: row.tripId,
+      geoObjectId: row.geoObjectId,
       compensationId: row.compensationId,
       subjectUserId: row.subjectUserId,
       subjectName: row.subjectUser?.displayName ?? null,
@@ -2001,6 +2136,16 @@ export class NotificationsService {
           WHERE "recipient_user_id" = $1
             AND "dedup_key" = $2`,
         [insert.recipientUserId, insert.dedupKey, insert.subjectUserId],
+      );
+    }
+
+    if (insert.geoObjectId) {
+      await manager.query(
+        `UPDATE "notifications"
+            SET "geo_object_id" = $3
+          WHERE "recipient_user_id" = $1
+            AND "dedup_key" = $2`,
+        [insert.recipientUserId, insert.dedupKey, insert.geoObjectId],
       );
     }
   }

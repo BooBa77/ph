@@ -63,6 +63,11 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   almanac_changed: 3,
   trip_chat: 0,
   direct_chat: 0,
+  // Приёмка треков исследователей (15.12.2026): запрос картографу — к
+  // действию, информация автору — спокойная лента.
+  geo_track_review: 10,
+  geo_track_approved: 3,
+  geo_track_rejected: 3,
 };
 
 /** Приоритет вида; незнакомый вид — 5 («средний»). */

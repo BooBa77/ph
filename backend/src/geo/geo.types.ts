@@ -22,6 +22,25 @@ export interface GeoFeatureAuthorDto {
   displayName: string;
 }
 
+export interface GeoPhotoDto {
+  id: string;
+  url: string;
+}
+
+export interface GeoReviewAssigneeDto {
+  id: string;
+  displayName: string;
+}
+
+/** Состояние приёмки трека; `null` — объект вне приёмки (демо/старые линии). */
+export interface GeoReviewDto {
+  round: number;
+  dueAt: string | null;
+  approvedAt: string | null;
+  approvedBy: GeoReviewAssigneeDto | null;
+  assignees: GeoReviewAssigneeDto[];
+}
+
 export interface GeoFeatureProperties {
   id: string;
   name: string;
@@ -31,6 +50,8 @@ export interface GeoFeatureProperties {
   updatedAt: string;
   description: string | null;
   photos: string[];
+  photoItems: GeoPhotoDto[];
+  review: GeoReviewDto | null;
 }
 
 export type GeoGeometry =
