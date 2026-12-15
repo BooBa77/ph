@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 
@@ -29,6 +29,9 @@ const emit = defineEmits<{
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
+/** Карта на весь экран (15.12.2026): кнопка на карте и Escape для выхода. */
+const fullscreen = ref(false)
+let previousBodyOverflow = ''
 
 /** Карта и слой объектов — не реактивные значения, обычные переменные setup. */
 let map: L.Map | null = null
@@ -48,6 +51,15 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
+}
+
+function toggleFullscreen(): void {
+  fullscreen.value = !fullscreen.value
+  void nextTick(() => map?.invalidateSize())
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && fullscreen.value) toggleFullscreen()
 }
 
 function emitBbox(): void {
@@ -169,12 +181,24 @@ onMounted(() => {
   drawFeatures()
   emitBbox()
   focusOn(props.focus)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  document.body.style.overflow = previousBodyOverflow
   map?.remove()
   map = null
   featureLayer = null
+})
+
+watch(fullscreen, (value) => {
+  if (value) {
+    previousBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  } else {
+    document.body.style.overflow = previousBodyOverflow
+  }
 })
 
 watch(
@@ -190,9 +214,26 @@ watch(
 
 <template>
   <div
-    ref="container"
-    class="h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface"
+    :class="
+      fullscreen
+        ? 'fixed inset-0 z-[3000] h-screen w-screen overflow-hidden bg-surface'
+        : 'relative h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface'
+    "
     data-test="geo-map"
     aria-label="Карта гео-объектов"
-  />
+  >
+    <div ref="container" class="h-full w-full" />
+    <button
+      type="button"
+      class="absolute bottom-2 right-2 z-[1000] rounded-lg border border-border bg-surface/95 px-2.5 py-1.5 text-xs font-medium text-text shadow-sm transition-colors hover:bg-surface"
+      :aria-label="
+        fullscreen ? 'Свернуть карту' : 'Развернуть карту на весь экран'
+      "
+      :title="fullscreen ? 'Свернуть карту' : 'Развернуть на весь экран'"
+      data-test="geo-fullscreen"
+      @click.stop="toggleFullscreen"
+    >
+      {{ fullscreen ? 'Свернуть' : 'На весь экран' }}
+    </button>
+  </div>
 </template>

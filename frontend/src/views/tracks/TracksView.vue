@@ -1,23 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 
 import {
+  addGeoMessage,
   approveGeoObjectTrack,
   createGeoObjectTrack,
   downloadGeoGpx,
   getGeoObject,
+  listGeoMessages,
   listGeoObjects,
   listGeoTypes,
   rejectGeoObjectTrack,
+  requestGeoDeletion,
   updateGeoObjectTrack,
   type GeoTrackPayload,
 } from '@/api/geo'
 import GeoMap from '@/components/tracks/GeoMap.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import type {
   GeoBbox,
   GeoFeature,
+  GeoMessage,
   GeoPhotoItem,
   GeoType,
 } from '@/types/geo'
@@ -26,10 +31,12 @@ import type {
  * «Треки и маршруты» — демостенд и приёмка треков (15.12.2026).
  *
  * Страница под `requiresAuth`: карта Leaflet с объектами текущего bbox,
- * фильтр по типам, карточка по клику (у точки — фото) и экспорт видимых
- * объектов одним GPX. Исследователь (группа `researchers`) добавляет треки
- * и правит их до утверждения; картограф (группа `cartographers`) утверждает
- * назначенный ему трек или снимает с публикации любой трек.
+ * фильтр по типам, карточка по клику (у точки — фото, у трека — чат) и
+ * экспорт видимых объектов одним GPX. Трек может добавить любой участник и
+ * править его до утверждения; топограф (группа `topographers`) утверждает
+ * назначенный трек, отклоняет его на проверке, а утверждённый — удаляет
+ * запросом утвердившему топографу. Имена людей в карточке — ссылки на
+ * профиль с аватарками; чат трека показывает сообщения от новых к старым.
  *
  * **Данные — только по видимому окну.** Карта сообщает bbox при старте и
  * после каждого pan/zoom; страница перечитывает GeoJSON. Устаревшие ответы
@@ -54,9 +61,17 @@ const loadError = ref<string | null>(null)
 const exporting = ref(false)
 const exportError = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+const actionNotice = ref<string | null>(null)
 const actionBusy = ref(false)
 
-/** Форма добавления/правки трека исследователя. */
+/** Чат трека: только текст, новые сообщения сверху. */
+const messages = ref<GeoMessage[]>([])
+const messagesLoading = ref(false)
+const messagesError = ref<string | null>(null)
+const messageText = ref('')
+const messageBusy = ref(false)
+
+/** Форма добавления/правки трека. */
 const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
@@ -74,10 +89,10 @@ const formBusy = ref(false)
 
 let currentBbox: GeoBbox | null = null
 let requestSeq = 0
+let messagesSeq = 0
 
 const groups = computed(() => auth.user?.groups ?? [])
-const isResearcher = computed(() => groups.value.includes('researchers'))
-const isCartographer = computed(() => groups.value.includes('cartographers'))
+const isTopographer = computed(() => groups.value.includes('topographers'))
 const lineTypes = computed(() =>
   types.value.filter((type) => type.geometryKind === 'line'),
 )
@@ -86,7 +101,7 @@ const tooMany = computed(() => features.value.length > EXPORT_LIMIT)
 
 const canEditSelected = computed(() => {
   const feature = selectedFeature.value
-  if (!feature || !isResearcher.value) return false
+  if (!feature) return false
   if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   return (
@@ -98,17 +113,36 @@ const canEditSelected = computed(() => {
 
 const canApproveSelected = computed(() => {
   const feature = selectedFeature.value
-  if (!feature || !isCartographer.value) return false
+  if (!feature || !isTopographer.value) return false
   const review = feature.properties.review
   if (review === null || review.approvedAt !== null) return false
   return review.assignees.some((assignee) => assignee.id === auth.user?.id)
 })
 
+/** Отклонить можно только трек на проверке. */
 const canRejectSelected = computed(() => {
   const feature = selectedFeature.value
-  if (!feature || !isCartographer.value) return false
-  return feature.geometry.type !== 'Point'
+  if (!feature || !isTopographer.value) return false
+  if (feature.geometry.type === 'Point') return false
+  const review = feature.properties.review
+  return review !== null && review.approvedAt === null
 })
+
+/** Утверждённый трек топограф удаляет запросом утвердившему топографу. */
+const canDeleteSelected = computed(() => {
+  const feature = selectedFeature.value
+  if (!feature || !isTopographer.value) return false
+  if (feature.geometry.type === 'Point') return false
+  const review = feature.properties.review
+  return review !== null && review.approvedAt !== null
+})
+
+const selectedApproved = computed(
+  () => selectedFeature.value?.properties.review?.approvedAt != null,
+)
+const selectedApprovedBy = computed(
+  () => selectedFeature.value?.properties.review?.approvedBy ?? null,
+)
 
 function formatDate(iso: string): string {
   const date = new Date(iso)
@@ -118,6 +152,58 @@ function formatDate(iso: string): string {
     month: 'long',
     year: 'numeric',
   })
+}
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+/** Загрузить чат выбранного трека; устаревший ответ отбрасываем. */
+async function loadMessages(objectId: string): Promise<void> {
+  const seq = ++messagesSeq
+  messages.value = []
+  messagesError.value = null
+  messagesLoading.value = true
+  try {
+    const list = await listGeoMessages(objectId)
+    if (seq !== messagesSeq) return
+    messages.value = list
+  } catch (error) {
+    if (seq !== messagesSeq) return
+    messagesError.value =
+      error instanceof Error ? error.message : 'Не удалось загрузить сообщения'
+  } finally {
+    if (seq === messagesSeq) messagesLoading.value = false
+  }
+}
+
+async function sendMessage(): Promise<void> {
+  const feature = selectedFeature.value
+  const text = messageText.value.trim()
+  if (!feature || text === '' || messageBusy.value) return
+
+  messageBusy.value = true
+  messagesError.value = null
+  try {
+    const created = await addGeoMessage(feature.id, text)
+    if (selectedFeature.value?.id === feature.id) {
+      messages.value = [created, ...messages.value]
+      messageText.value = ''
+    }
+  } catch (error) {
+    messagesError.value =
+      error instanceof Error ? error.message : 'Не удалось отправить сообщение'
+  } finally {
+    messageBusy.value = false
+  }
 }
 
 /** Перечитать объекты текущего окна с учётом выбранных типов. */
@@ -163,6 +249,15 @@ function onSelect(feature: GeoFeature): void {
   selectedFeature.value = feature
   focusFeature.value = null
   actionError.value = null
+  actionNotice.value = null
+  void loadMessages(feature.id)
+}
+
+function closeCard(): void {
+  selectedFeature.value = null
+  messagesSeq += 1
+  messages.value = []
+  messagesError.value = null
 }
 
 async function loadTypes(): Promise<void> {
@@ -187,6 +282,8 @@ async function openFeatureById(id: string): Promise<void> {
     selectedFeature.value = feature
     focusFeature.value = feature
     actionError.value = null
+    actionNotice.value = null
+    void loadMessages(feature.id)
   } catch {
     // Ссылка из уведомления могла устареть: трек уже снят.
   }
@@ -301,10 +398,6 @@ async function submitForm(): Promise<void> {
   if (formBusy.value) return
   formError.value = null
 
-  if (formName.value.trim() === '') {
-    formError.value = 'Укажите название трека'
-    return
-  }
   if (formTypeCode.value === '') {
     formError.value = 'Выберите тип трека'
     return
@@ -321,7 +414,8 @@ async function submitForm(): Promise<void> {
   }
 
   const payload: GeoTrackPayload = {
-    name: formName.value,
+    // Пустое название не ошибка: сервер сам даст «тип_псевдослучайность».
+    name: formName.value.trim(),
     typeCode: formTypeCode.value,
     description: formDescription.value,
   }
@@ -343,6 +437,8 @@ async function submitForm(): Promise<void> {
     formOpen.value = false
     selectedFeature.value = saved
     focusFeature.value = saved
+    actionNotice.value = null
+    void loadMessages(saved.id)
     await loadObjects()
   } catch (error) {
     formError.value =
@@ -379,23 +475,45 @@ async function rejectSelected(): Promise<void> {
   try {
     await rejectGeoObjectTrack(feature.id)
     selectedFeature.value = null
+    messagesSeq += 1
+    messages.value = []
     if (focusFeature.value?.id === feature.id) focusFeature.value = null
     await loadObjects()
   } catch (error) {
     actionError.value =
-      error instanceof Error ? error.message : 'Не удалось снять трек'
+      error instanceof Error ? error.message : 'Не удалось отклонить трек'
   } finally {
     actionBusy.value = false
   }
 }
 
-function reviewStatus(feature: GeoFeature): string {
-  const review = feature.properties.review
-  if (review === null) return ''
-  if (review.approvedAt !== null) {
-    return `Утверждён картографом${review.approvedBy ? `: ${review.approvedBy.displayName}` : ''}`
+/** Удалить утверждённый трек: уходит запрос утвердившему топографу. */
+async function deleteSelected(): Promise<void> {
+  const feature = selectedFeature.value
+  if (!feature || !canDeleteSelected.value || actionBusy.value) return
+
+  const selfApproved = feature.properties.review?.approvedBy?.id === auth.user?.id
+  actionBusy.value = true
+  actionError.value = null
+  actionNotice.value = null
+  try {
+    await requestGeoDeletion(feature.id)
+    if (selfApproved) {
+      // Кто утверждал трек, тот и решает: запрос закрывается сразу.
+      actionNotice.value = 'Трек удалён.'
+      closeCard()
+      if (focusFeature.value?.id === feature.id) focusFeature.value = null
+    } else {
+      actionNotice.value =
+        'Запрос на удаление отправлен утвердившему топографу. На ответ — неделя.'
+    }
+    await loadObjects()
+  } catch (error) {
+    actionError.value =
+      error instanceof Error ? error.message : 'Не удалось запросить удаление'
+  } finally {
+    actionBusy.value = false
   }
-  return 'На проверке у картографов'
 }
 </script>
 
@@ -406,7 +524,7 @@ function reviewStatus(feature: GeoFeature): string {
         <h1 class="text-2xl font-bold text-text">Треки и маршруты</h1>
         <p class="mt-1 max-w-2xl text-sm text-muted">
           Карта гео-объектов в районе Байкала: точки и линии, карточка и экспорт
-          GPX. Исследователь добавляет треки, картографы их проверяют.
+          GPX. Трек может добавить любой участник, проверяют их Топографы.
         </p>
       </div>
 
@@ -415,7 +533,6 @@ function reviewStatus(feature: GeoFeature): string {
           Объектов в видимой области: {{ features.length }}
         </span>
         <button
-          v-if="isResearcher"
           type="button"
           class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
           data-test="geo-add"
@@ -472,11 +589,12 @@ function reviewStatus(feature: GeoFeature): string {
 
       <div class="grid gap-3 md:grid-cols-2">
         <label class="flex flex-col gap-1 text-sm text-muted">
-          Название
+          Название <span class="text-xs">(необязательно)</span>
           <input
             v-model="formName"
             type="text"
             maxlength="200"
+            placeholder="Оставьте пустым — придумаем автоматически"
             class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
             data-test="geo-form-name"
           />
@@ -540,14 +658,20 @@ function reviewStatus(feature: GeoFeature): string {
           </label>
         </div>
 
-        <input
+        <label
           v-if="formSource === 'file'"
-          type="file"
-          accept=".gpx,application/gpx+xml"
-          class="text-sm text-text"
-          data-test="geo-form-file"
-          @change="onFormFile"
-        />
+          class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+          data-test="geo-form-file-button"
+        >
+          <input
+            type="file"
+            accept=".gpx,application/gpx+xml"
+            class="sr-only"
+            data-test="geo-form-file"
+            @change="onFormFile"
+          />
+          Выбрать GPX-файл
+        </label>
         <input
           v-else
           v-model="formLink"
@@ -556,8 +680,8 @@ function reviewStatus(feature: GeoFeature): string {
           class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
           data-test="geo-form-link"
         />
-        <span v-if="formFile" class="text-xs text-muted">
-          Файл: {{ formFile.name }}
+        <span v-if="formSource === 'file'" class="text-xs text-muted">
+          {{ formFile ? `Файл: ${formFile.name}` : 'Файл не выбран' }}
         </span>
       </fieldset>
 
@@ -582,14 +706,20 @@ function reviewStatus(feature: GeoFeature): string {
             Убрать
           </label>
         </div>
-        <input
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          multiple
-          class="text-sm text-text"
-          data-test="geo-form-photos"
-          @change="onFormPhotos"
-        />
+        <label
+          class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+          data-test="geo-form-photos-button"
+        >
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            class="sr-only"
+            data-test="geo-form-photos"
+            @change="onFormPhotos"
+          />
+          Выбрать фото
+        </label>
         <span v-if="formPhotos.length > 0" class="text-xs text-muted">
           Новых фото: {{ formPhotos.length }}
         </span>
@@ -655,6 +785,14 @@ function reviewStatus(feature: GeoFeature): string {
     </p>
 
     <p
+      v-if="actionNotice"
+      class="rounded-xl border border-primary/40 bg-primary/5 p-3 text-sm text-text"
+      data-test="geo-action-notice"
+    >
+      {{ actionNotice }}
+    </p>
+
+    <p
       v-if="tooMany"
       class="rounded-xl border border-amber-400/60 bg-amber-50 p-3 text-sm text-amber-900"
       data-test="geo-export-warning"
@@ -687,15 +825,26 @@ function reviewStatus(feature: GeoFeature): string {
         data-test="geo-card"
       >
         <div class="flex items-start justify-between gap-2">
-          <h2 class="text-lg font-semibold text-text" data-test="geo-card-name">
-            {{ selectedFeature.properties.name }}
+          <h2 class="flex items-start gap-1.5 text-lg font-semibold text-text">
+            <span
+              v-if="selectedApproved"
+              class="mt-0.5 shrink-0 text-emerald-600"
+              aria-label="Трек утверждён"
+              title="Трек утверждён"
+              data-test="geo-card-approved"
+            >
+              ✓
+            </span>
+            <span data-test="geo-card-name">
+              {{ selectedFeature.properties.name }}
+            </span>
           </h2>
           <button
             type="button"
             class="shrink-0 rounded-lg px-2 py-0.5 text-lg text-muted hover:text-text"
             aria-label="Закрыть карточку"
             data-test="geo-card-close"
-            @click="selectedFeature = null"
+            @click="closeCard"
           >
             ×
           </button>
@@ -711,7 +860,41 @@ function reviewStatus(feature: GeoFeature): string {
           <div class="flex gap-2">
             <dt class="text-muted">Автор:</dt>
             <dd class="text-text" data-test="geo-card-author">
-              {{ selectedFeature.properties.author.displayName }}
+              <RouterLink
+                :to="{ name: 'person', params: { id: selectedFeature.properties.author.id } }"
+                class="inline-flex items-center gap-1.5 align-middle hover:text-primary hover:underline"
+                :data-test="`geo-author-link-${selectedFeature.properties.author.id}`"
+              >
+                <UserAvatar
+                  :src="selectedFeature.properties.author.avatarUrl"
+                  :alt="selectedFeature.properties.author.displayName"
+                  :size="24"
+                />
+                <span>{{ selectedFeature.properties.author.displayName }}</span>
+              </RouterLink>
+            </dd>
+          </div>
+          <div
+            v-if="isTopographer && selectedApprovedBy"
+            class="flex flex-wrap items-center gap-1.5"
+            data-test="geo-card-approved-by"
+          >
+            <dt class="text-muted">Проверил:</dt>
+            <dd class="text-text">
+              <RouterLink
+                :to="{
+                  name: 'person',
+                  params: { id: selectedApprovedBy.id },
+                }"
+                class="inline-flex items-center gap-1.5 align-middle hover:text-primary hover:underline"
+              >
+                <UserAvatar
+                  :src="selectedApprovedBy.avatarUrl"
+                  :alt="selectedApprovedBy.displayName"
+                  :size="24"
+                />
+                <span>{{ selectedApprovedBy.displayName }}</span>
+              </RouterLink>
             </dd>
           </div>
           <div class="flex gap-2">
@@ -738,39 +921,12 @@ function reviewStatus(feature: GeoFeature): string {
         </p>
 
         <div
-          v-if="selectedFeature.properties.review"
-          class="mt-3 rounded-xl border border-border bg-bg p-2 text-xs text-muted"
-          data-test="geo-card-review"
-        >
-          <p class="font-medium text-text">
-            {{ reviewStatus(selectedFeature) }}
-          </p>
-          <p
-            v-if="
-              selectedFeature.properties.review.approvedAt === null &&
-              selectedFeature.properties.review.assignees.length > 0
-            "
-            class="mt-1"
-            data-test="geo-card-reviewers"
-          >
-            Проверяют:
-            {{
-              selectedFeature.properties.review.assignees
-                .map((assignee) => assignee.displayName)
-                .join(', ')
-            }}
-          </p>
-          <p
-            v-if="selectedFeature.properties.review.dueAt"
-            class="mt-1"
-            data-test="geo-card-review-due"
-          >
-            Срок проверки: {{ formatDate(selectedFeature.properties.review.dueAt) }}
-          </p>
-        </div>
-
-        <div
-          v-if="canEditSelected || canApproveSelected || canRejectSelected"
+          v-if="
+            canEditSelected ||
+            canApproveSelected ||
+            canRejectSelected ||
+            canDeleteSelected
+          "
           class="mt-3 flex flex-wrap gap-2"
           data-test="geo-card-actions"
         >
@@ -801,7 +957,17 @@ function reviewStatus(feature: GeoFeature): string {
             :disabled="actionBusy"
             @click="rejectSelected"
           >
-            Снять с публикации
+            Отклонить
+          </button>
+          <button
+            v-if="canDeleteSelected"
+            type="button"
+            class="rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+            data-test="geo-delete"
+            :disabled="actionBusy"
+            @click="deleteSelected"
+          >
+            Удалить трек
           </button>
         </div>
 
@@ -817,6 +983,93 @@ function reviewStatus(feature: GeoFeature): string {
             :alt="`Фото: ${selectedFeature.properties.name} — ${index + 1}`"
             class="w-full rounded-lg border border-border object-cover"
           />
+        </div>
+
+        <div class="mt-4 border-t border-border pt-3" data-test="geo-card-chat">
+          <h3 class="text-sm font-semibold text-text">Чат трека</h3>
+          <p class="mt-0.5 text-xs text-muted">
+            Что сейчас на тропе: состояние, завалы, вода, переправы.
+          </p>
+          <div class="mt-2 flex gap-1.5">
+            <input
+              v-model="messageText"
+              type="text"
+              maxlength="2000"
+              placeholder="Актуальное состояние тропы…"
+              class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+              data-test="geo-chat-input"
+              @keyup.enter="sendMessage"
+            />
+            <button
+              type="button"
+              class="shrink-0 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              data-test="geo-chat-send"
+              :disabled="messageBusy || messageText.trim() === ''"
+              @click="sendMessage"
+            >
+              {{ messageBusy ? 'Отправляю…' : 'Отправить' }}
+            </button>
+          </div>
+          <p
+            v-if="messagesError"
+            class="mt-1 text-xs text-danger"
+            data-test="geo-chat-error"
+          >
+            {{ messagesError }}
+          </p>
+          <p
+            v-if="messagesLoading"
+            class="mt-2 text-xs text-muted"
+            data-test="geo-chat-loading"
+          >
+            Загружаю сообщения…
+          </p>
+          <ul
+            v-else-if="messages.length > 0"
+            class="mt-2 flex flex-col gap-2"
+            data-test="geo-chat-messages"
+          >
+            <li
+              v-for="message in messages"
+              :key="message.id"
+              class="rounded-xl border border-border bg-bg p-2"
+              data-test="geo-chat-message"
+            >
+              <div class="flex items-center gap-1.5 text-xs">
+                <RouterLink
+                  :to="{ name: 'person', params: { id: message.author.id } }"
+                  class="shrink-0"
+                  :aria-label="`Профиль: ${message.author.displayName}`"
+                >
+                  <UserAvatar
+                    :src="message.author.avatarUrl"
+                    :alt="message.author.displayName"
+                    :size="20"
+                  />
+                </RouterLink>
+                <RouterLink
+                  :to="{ name: 'person', params: { id: message.author.id } }"
+                  class="font-medium text-text hover:text-primary hover:underline"
+                  data-test="geo-chat-author"
+                >
+                  {{ message.author.displayName }}
+                </RouterLink>
+                <span class="ml-auto text-muted">
+                  {{ formatDateTime(message.createdAt) }}
+                </span>
+              </div>
+              <p class="mt-1 whitespace-pre-line text-sm text-text">
+                {{ message.body }}
+              </p>
+            </li>
+          </ul>
+          <p
+            v-else
+            class="mt-2 text-xs text-muted"
+            data-test="geo-chat-empty"
+          >
+            Сообщений пока нет.
+          </p>
         </div>
       </aside>
     </div>

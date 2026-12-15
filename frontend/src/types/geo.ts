@@ -26,6 +26,7 @@ export interface GeoBbox {
 export interface GeoFeatureAuthor {
   id: string
   displayName: string
+  avatarUrl: string | null
 }
 
 export interface GeoPhotoItem {
@@ -36,6 +37,15 @@ export interface GeoPhotoItem {
 export interface GeoReviewAssignee {
   id: string
   displayName: string
+  avatarUrl: string | null
+}
+
+/** Сообщение чата трека (15.12.2026). */
+export interface GeoMessage {
+  id: string
+  body: string
+  createdAt: string
+  author: GeoFeatureAuthor
 }
 
 /** Состояние приёмки трека; `null` — объект вне приёмки (демо). */

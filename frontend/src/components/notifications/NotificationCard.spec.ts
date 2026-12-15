@@ -20,6 +20,8 @@ const { push, notificationsApi, conversationsApi, financeApi, tripsApi, geoApi }
   geoApi: {
     approveGeoObjectTrack: vi.fn(),
     rejectGeoObjectTrack: vi.fn(),
+    approveGeoDeletion: vi.fn(),
+    declineGeoDeletion: vi.fn(),
   },
 }))
 
@@ -134,6 +136,8 @@ beforeEach(() => {
   tripsApi.deleteRequest.mockResolvedValue(undefined)
   geoApi.approveGeoObjectTrack.mockResolvedValue({})
   geoApi.rejectGeoObjectTrack.mockResolvedValue(undefined)
+  geoApi.approveGeoDeletion.mockResolvedValue(undefined)
+  geoApi.declineGeoDeletion.mockResolvedValue(undefined)
 })
 
 describe('NotificationCard', () => {
@@ -794,5 +798,39 @@ describe('NotificationCard', () => {
     await flushPromises()
 
     expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6')
+  })
+
+  it('утвердивший топограф подтверждает или отклоняет запрос на удаление', async () => {
+    const wrapper = mount(NotificationCard, {
+      props: {
+        notification: notification({
+          id: 'geo3',
+          kind: 'geo_track_delete_request',
+          title: 'Запрос на удаление трека',
+          announce: 'Трек «Старый»: запрос на удаление',
+          body: 'Просит удалить утверждённый трек «Старый». На ответ — неделя.',
+          conversationId: null,
+          tripId: null,
+          geoObjectId: '7',
+          subjectUserId: 'topographer1',
+          subjectName: 'Иван',
+          compensationId: null,
+        }),
+        expanded: true,
+        testPrefix: 'rail',
+      },
+      global: { plugins: [createPinia()], stubs: { RouterLink: RouterLinkStub } },
+    })
+
+    expect(wrapper.find('[data-test="rail-geo-subject-name"]').text()).toBe('Иван')
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="rail-geo-delete-approve"]').trigger('click')
+    await flushPromises()
+    expect(geoApi.approveGeoDeletion).toHaveBeenCalledWith('7')
+
+    await wrapper.get('[data-test="rail-geo-delete-decline"]').trigger('click')
+    await flushPromises()
+    expect(geoApi.declineGeoDeletion).toHaveBeenCalledWith('7')
   })
 })

@@ -52,10 +52,16 @@ export type NotificationKind =
   | 'almanac_changed'
   | 'trip_chat'
   | 'direct_chat'
-  // Приёмка треков «Треки и маршруты» (15.12.2026).
+  // Приёмка треков «Треки и маршруты» (15.12.2026): проверка топографами,
+  // чат и запросы удаления утверждённых треков.
   | 'geo_track_review'
   | 'geo_track_approved'
   | 'geo_track_rejected'
+  | 'geo_track_delete_request'
+  | 'geo_track_delete_requested'
+  | 'geo_track_deleted'
+  | 'geo_track_delete_declined'
+  | 'geo_track_delete_expired'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {

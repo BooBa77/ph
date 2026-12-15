@@ -5,7 +5,12 @@ import { RouterLink, useRouter } from 'vue-router'
 import { openDirectConversation, sendConversationMessage } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { confirmTripCompensation } from '@/api/finance'
-import { approveGeoObjectTrack, rejectGeoObjectTrack } from '@/api/geo'
+import {
+  approveGeoDeletion,
+  approveGeoObjectTrack,
+  declineGeoDeletion,
+  rejectGeoObjectTrack,
+} from '@/api/geo'
 import { closeNotification } from '@/api/notifications'
 import { acceptRequest, deleteRequest } from '@/api/trips'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -85,12 +90,21 @@ const unread = computed(() => chatUnreadOf(item.value))
 
 /** Приёмка треков «Треки и маршруты» (15.12.2026). */
 const isGeoReview = computed(() => item.value.kind === 'geo_track_review')
+const isGeoDeleteRequest = computed(
+  () => item.value.kind === 'geo_track_delete_request',
+)
 const isGeoNotice = computed(
   () =>
     item.value.kind === 'geo_track_approved' ||
-    item.value.kind === 'geo_track_rejected',
+    item.value.kind === 'geo_track_rejected' ||
+    item.value.kind === 'geo_track_delete_requested' ||
+    item.value.kind === 'geo_track_deleted' ||
+    item.value.kind === 'geo_track_delete_declined' ||
+    item.value.kind === 'geo_track_delete_expired',
 )
-const isGeo = computed(() => isGeoReview.value || isGeoNotice.value)
+const isGeo = computed(
+  () => isGeoReview.value || isGeoDeleteRequest.value || isGeoNotice.value,
+)
 const canOpenGeo = computed(
   () => isGeo.value && item.value.geoObjectId !== null,
 )
@@ -169,6 +183,11 @@ const genericTab = computed(() => {
     kind === 'geo_track_review' ||
     kind === 'geo_track_approved' ||
     kind === 'geo_track_rejected' ||
+    kind === 'geo_track_delete_request' ||
+    kind === 'geo_track_delete_requested' ||
+    kind === 'geo_track_deleted' ||
+    kind === 'geo_track_delete_declined' ||
+    kind === 'geo_track_delete_expired' ||
     /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
@@ -205,8 +224,10 @@ const canMarkOk = computed(
     !isPaymentRequest.value &&
     // Заявку не закрывают «ОК»: она уходит, когда её приняли или отклонили.
     !isParticipantRequest.value &&
-    // Запрос на проверку трека закрывается только решением картографа.
+    // Запрос на проверку трека закрывается только решением топографа.
     !isGeoReview.value &&
+    // Запрос на удаление закрывается только решением утвердившего топографа.
+    !isGeoDeleteRequest.value &&
     // Приглашение не архивируется «ОК» (09.12.2026): у карточки одно
     // действие — «Посмотреть», закрытие — двойной галочкой секции.
     !isTripInvite.value,
@@ -422,7 +443,7 @@ async function send(): Promise<void> {
 
   try {
     if (canGeoReply.value && item.value.subjectUserId !== null) {
-      // Картограф пишет исследователю в обычный личный диалог — без
+      // Топограф пишет автору в обычный личный диалог — без
       // отдельного мессенджера и без хранения текста в уведомлении.
       const conversation = await openDirectConversation(item.value.subjectUserId)
       await sendConversationMessage(conversation.id, body)
@@ -479,6 +500,40 @@ async function rejectGeo(): Promise<void> {
     await store.refresh()
   } catch (problem) {
     error.value = describe(problem, 'Не удалось отклонить трек')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+/** Подтвердить удаление трека (утвердивший топограф). */
+async function approveGeoDelete(): Promise<void> {
+  const id = item.value.geoObjectId
+  if (!isGeoDeleteRequest.value || !id || isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+  try {
+    await approveGeoDeletion(id)
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось удалить трек')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+/** Оставить трек: запрос на удаление отклонён. */
+async function declineGeoDelete(): Promise<void> {
+  const id = item.value.geoObjectId
+  if (!isGeoDeleteRequest.value || !id || isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+  try {
+    await declineGeoDeletion(id)
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось отклонить запрос')
   } finally {
     isBusy.value = false
   }
@@ -609,6 +664,36 @@ function openDirectChat(): void {
       </p>
 
       <!--
+        Упомянутый человек в уведомлениях по трекам — ссылка на профиль с
+        аватаркой (15.12.2026). Имя в `body` не дублируем: оно приходит
+        отдельным полем `subject*`.
+      -->
+      <div
+        v-if="isGeo && item.subjectUserId"
+        class="flex items-center gap-2 text-xs leading-relaxed text-text"
+        :data-test="`${testPrefix}-geo-subject`"
+      >
+        <RouterLink
+          :to="{ name: 'person', params: { id: item.subjectUserId } }"
+          class="shrink-0"
+          :aria-label="`Профиль: ${item.subjectName ?? 'участник'}`"
+        >
+          <UserAvatar
+            :src="item.subjectAvatarUrl"
+            :alt="item.subjectName ?? 'Участник'"
+            :size="24"
+          />
+        </RouterLink>
+        <RouterLink
+          :to="{ name: 'person', params: { id: item.subjectUserId } }"
+          class="font-medium text-text hover:text-primary hover:underline"
+          :data-test="`${testPrefix}-geo-subject-name`"
+        >
+          {{ item.subjectName ?? 'Участник' }}
+        </RouterLink>
+      </div>
+
+      <!--
         Содержимое заявки (28.11.2026): аватарка и имя кандидата —
         кликабельные, ведут в его профиль. Собираем здесь, а не из `body`:
         аватарку и ссылку текстом не передать.
@@ -687,14 +772,14 @@ function openDirectChat(): void {
             isTransfer
               ? 'Сообщение отправителю:'
               : canGeoReply
-                ? 'Сообщение исследователю:'
+                ? 'Сообщение автору:'
                 : 'Ответить…'
           "
           :aria-label="
             isTransfer
               ? 'Сообщение отправителю'
               : canGeoReply
-                ? 'Сообщение исследователю'
+                ? 'Сообщение автору'
                 : 'Быстрый ответ'
           "
           :data-test="`${testPrefix}-reply-input`"
@@ -752,6 +837,28 @@ function openDirectChat(): void {
           @click="rejectGeo()"
         >
           Отклонить
+        </button>
+
+        <button
+          v-if="isGeoDeleteRequest"
+          type="button"
+          class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-geo-delete-approve`"
+          @click="approveGeoDelete()"
+        >
+          Удалить трек
+        </button>
+
+        <button
+          v-if="isGeoDeleteRequest"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-geo-delete-decline`"
+          @click="declineGeoDelete()"
+        >
+          Оставить
         </button>
 
         <button

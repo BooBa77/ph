@@ -24,6 +24,7 @@ const leaflet = vi.hoisted(() => {
       getEast: () => 110,
       getNorth: () => 56,
     })),
+    invalidateSize: vi.fn(),
     remove: vi.fn(),
   }
 
@@ -115,7 +116,7 @@ function feature(overrides: Partial<GeoFeature> = {}): GeoFeature {
         color: '#92400e',
         sortOrder: 40,
       },
-      author: { id: 'u1', displayName: 'Ирина' },
+      author: { id: 'u1', displayName: 'Ирина', avatarUrl: null },
       createdAt: '2026-11-21T01:30:00.000Z',
       updatedAt: '2026-11-21T01:30:00.000Z',
       description: 'Тёплая изба',
@@ -231,6 +232,26 @@ describe('GeoMap', () => {
       maxLon: 110,
       maxLat: 56,
     })
+  })
+
+  it('кнопка включает и выключает полноэкранный режим карты', async () => {
+    const wrapper = mount(GeoMap, { props: { features: [] } })
+    expect(wrapper.find('[data-test="geo-map"]').classes()).not.toContain(
+      'fixed',
+    )
+
+    await wrapper.find('[data-test="geo-fullscreen"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-map"]').classes()).toContain('fixed')
+    expect(leaflet.map.invalidateSize).toHaveBeenCalled()
+    expect(wrapper.find('[data-test="geo-fullscreen"]').text()).toBe('Свернуть')
+
+    await wrapper.find('[data-test="geo-fullscreen"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-map"]').classes()).not.toContain(
+      'fixed',
+    )
   })
 
   it('при смене features перерисовывает слой', async () => {

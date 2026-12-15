@@ -3,6 +3,7 @@ import type {
   GeoBbox,
   GeoFeature,
   GeoFeatureCollection,
+  GeoMessage,
   GeoType,
 } from '@/types/geo'
 
@@ -118,4 +119,42 @@ export function rejectGeoObjectTrack(id: string): Promise<void> {
   return apiFetch<void>(`/geo/tracks/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
   })
+}
+
+/** Запросить удаление утверждённого трека у утвердившего топографа. */
+export function requestGeoDeletion(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/geo/tracks/${encodeURIComponent(id)}/delete-request`,
+    { method: 'POST' },
+  )
+}
+
+export function approveGeoDeletion(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/geo/tracks/${encodeURIComponent(id)}/delete-request/approve`,
+    { method: 'POST' },
+  )
+}
+
+export function declineGeoDeletion(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/geo/tracks/${encodeURIComponent(id)}/delete-request/decline`,
+    { method: 'POST' },
+  )
+}
+
+export function listGeoMessages(objectId: string): Promise<GeoMessage[]> {
+  return apiFetch<{ messages: GeoMessage[] }>(
+    `/geo/objects/${encodeURIComponent(objectId)}/messages`,
+  ).then((result) => result.messages)
+}
+
+export function addGeoMessage(
+  objectId: string,
+  body: string,
+): Promise<GeoMessage> {
+  return apiFetch<GeoMessage>(
+    `/geo/objects/${encodeURIComponent(objectId)}/messages`,
+    { method: 'POST', body: JSON.stringify({ body }) },
+  )
 }

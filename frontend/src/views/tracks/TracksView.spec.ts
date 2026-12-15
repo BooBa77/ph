@@ -18,9 +18,20 @@ const testData = vi.hoisted(() => ({
   bbox: { minLon: 103, minLat: 51, maxLon: 110, maxLat: 56 },
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
-}))
+vi.mock('vue-router', async () => {
+  const { defineComponent, h } = await import('vue')
+
+  return {
+    useRoute: () => ({ query: {} }),
+    RouterLink: defineComponent({
+      name: 'RouterLink',
+      props: { to: { type: [String, Object], default: null } },
+      setup(_props, { slots }) {
+        return () => h('a', slots.default?.())
+      },
+    }),
+  }
+})
 
 vi.mock('@/components/tracks/GeoMap.vue', async () => {
   const { defineComponent, h, onMounted } = await import('vue')
@@ -50,15 +61,21 @@ vi.mock('@/api/geo', () => ({
   updateGeoObjectTrack: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
   rejectGeoObjectTrack: vi.fn(),
+  requestGeoDeletion: vi.fn(),
+  listGeoMessages: vi.fn(),
+  addGeoMessage: vi.fn(),
 }))
 
 import {
+  addGeoMessage,
   approveGeoObjectTrack,
   createGeoObjectTrack,
   downloadGeoGpx,
+  listGeoMessages,
   listGeoObjects,
   listGeoTypes,
   rejectGeoObjectTrack,
+  requestGeoDeletion,
   updateGeoObjectTrack,
 } from '@/api/geo'
 import TracksView from '@/views/tracks/TracksView.vue'
@@ -90,7 +107,7 @@ const POINT: GeoFeature = {
     id: '1',
     name: 'Изба на Малом Море',
     type: TYPES[0]!,
-    author: { id: 'u1', displayName: 'Ирина Соколова' },
+    author: { id: 'u1', displayName: 'Ирина Соколова', avatarUrl: null },
     createdAt: '2026-11-21T01:30:00.000Z',
     updatedAt: '2026-11-21T01:30:00.000Z',
     description: 'Бревенчатая изба с печкой.',
@@ -116,7 +133,7 @@ const LINE: GeoFeature = {
     id: '2',
     name: 'Тропа Листвянка — Большие Коты',
     type: TYPES[1]!,
-    author: { id: 'u2', displayName: 'Максим Ветров' },
+    author: { id: 'u2', displayName: 'Максим Ветров', avatarUrl: null },
     createdAt: '2026-08-05T00:50:00.000Z',
     updatedAt: '2026-08-05T00:50:00.000Z',
     description: 'Береговая тропа.',
@@ -156,6 +173,7 @@ describe('TracksView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(listGeoTypes).mockResolvedValue(TYPES)
+    vi.mocked(listGeoMessages).mockResolvedValue([])
     vi.mocked(listGeoObjects).mockImplementation(
       async (_bbox, codes) =>
         collection(
@@ -317,7 +335,7 @@ describe('TracksView', () => {
     )
   })
 
-  it('исследователь добавляет трек ссылкой nakarte', async () => {
+  it('участник без особой роли добавляет трек ссылкой nakarte', async () => {
     vi.mocked(createGeoObjectTrack).mockResolvedValue({
       ...LINE,
       id: '10',
@@ -328,7 +346,7 @@ describe('TracksView', () => {
       },
     })
 
-    const wrapper = mountView(['researchers'])
+    const wrapper = mountView(['topographers'])
     await flushPromises()
 
     await wrapper.find('[data-test="geo-add"]').trigger('click')
@@ -361,13 +379,13 @@ describe('TracksView', () => {
         ...LINE.properties,
         id: '20',
         name: 'Трек до правки',
-        author: { id: 'me', displayName: 'Я' },
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
         review: {
           round: 1,
           dueAt: '2026-12-22T00:00:00.000Z',
           approvedAt: null,
           approvedBy: null,
-          assignees: [{ id: 'cart1', displayName: 'Картограф' }],
+          assignees: [{ id: 'top1', displayName: 'Топограф', avatarUrl: null }],
         },
       },
     }
@@ -377,7 +395,7 @@ describe('TracksView', () => {
       properties: { ...editable.properties, name: 'Трек после правки' },
     })
 
-    const wrapper = mountView(['researchers'])
+    const wrapper = mountView(['topographers'])
     await flushPromises()
     wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', editable)
     await wrapper.vm.$nextTick()
@@ -396,7 +414,7 @@ describe('TracksView', () => {
     )
   })
 
-  it('назначенный картограф утверждает трек', async () => {
+  it('назначенный топограф утверждает трек', async () => {
     const pending: GeoFeature = {
       ...LINE,
       id: '30',
@@ -404,13 +422,13 @@ describe('TracksView', () => {
         ...LINE.properties,
         id: '30',
         name: 'Трек на проверке',
-        author: { id: 'author1', displayName: 'Исследователь' },
+        author: { id: 'author1', displayName: 'Автор', avatarUrl: null },
         review: {
           round: 1,
           dueAt: '2026-12-22T00:00:00.000Z',
           approvedAt: null,
           approvedBy: null,
-          assignees: [{ id: 'me', displayName: 'Картограф' }],
+          assignees: [{ id: 'me', displayName: 'Топограф', avatarUrl: null }],
         },
       },
     }
@@ -421,14 +439,14 @@ describe('TracksView', () => {
         review: {
           ...pending.properties.review!,
           approvedAt: '2026-12-15T10:00:00.000Z',
-          approvedBy: { id: 'me', displayName: 'Картограф' },
+          approvedBy: { id: 'me', displayName: 'Топограф', avatarUrl: null },
         },
       },
     }
     vi.mocked(listGeoObjects).mockResolvedValue(collection([pending]))
     vi.mocked(approveGeoObjectTrack).mockResolvedValue(approved)
 
-    const wrapper = mountView(['cartographers'])
+    const wrapper = mountView(['topographers'])
     await flushPromises()
     wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', pending)
     await wrapper.vm.$nextTick()
@@ -440,7 +458,7 @@ describe('TracksView', () => {
     expect(approveGeoObjectTrack).toHaveBeenCalledWith('30')
   })
 
-  it('картограф снимает трек с публикации', async () => {
+  it('топограф отклоняет трек на проверке', async () => {
     const pending: GeoFeature = {
       ...LINE,
       id: '40',
@@ -448,20 +466,20 @@ describe('TracksView', () => {
         ...LINE.properties,
         id: '40',
         name: 'Трек под снятие',
-        author: { id: 'author1', displayName: 'Исследователь' },
+        author: { id: 'author1', displayName: 'Автор', avatarUrl: null },
         review: {
           round: 1,
           dueAt: '2026-12-22T00:00:00.000Z',
           approvedAt: null,
           approvedBy: null,
-          assignees: [{ id: 'me', displayName: 'Картограф' }],
+          assignees: [{ id: 'me', displayName: 'Топограф', avatarUrl: null }],
         },
       },
     }
     vi.mocked(listGeoObjects).mockResolvedValue(collection([pending]))
     vi.mocked(rejectGeoObjectTrack).mockResolvedValue(undefined)
 
-    const wrapper = mountView(['cartographers'])
+    const wrapper = mountView(['topographers'])
     await flushPromises()
     wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', pending)
     await wrapper.vm.$nextTick()
@@ -471,5 +489,183 @@ describe('TracksView', () => {
 
     expect(rejectGeoObjectTrack).toHaveBeenCalledWith('40')
     expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+  })
+
+  it('пустое название не ошибка: сервер сам даёт имя', async () => {
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '50',
+      properties: {
+        ...LINE.properties,
+        id: '50',
+        name: 'Тропа_a1b2c3',
+      },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    await wrapper.find('[data-test="geo-form-source-link"]').setValue(true)
+    await wrapper
+      .find('[data-test="geo-form-link"]')
+      .setValue('https://nakarte.me/#m=13/53/107&nktl=abc')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '', typeCode: 'trail' }),
+    )
+    expect(wrapper.find('[data-test="geo-form-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-card-name"]').text()).toBe(
+      'Тропа_a1b2c3',
+    )
+  })
+
+  it('в карточке чат трека: новые сообщения сверху, автор — ссылкой', async () => {
+    const first = {
+      id: 'm1',
+      body: 'Тропа сухая',
+      createdAt: '2026-12-15T10:00:00.000Z',
+      author: { id: 'u2', displayName: 'Максим Ветров', avatarUrl: null },
+    }
+    vi.mocked(listGeoMessages).mockResolvedValue([first])
+    vi.mocked(addGeoMessage).mockResolvedValue({
+      id: 'm2',
+      body: 'Появился завал',
+      createdAt: '2026-12-15T11:00:00.000Z',
+      author: { id: 'me', displayName: 'Я', avatarUrl: null },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+
+    expect(listGeoMessages).toHaveBeenCalledWith('2')
+    expect(wrapper.find('[data-test="geo-chat-messages"]').text()).toContain(
+      'Тропа сухая',
+    )
+    const authorLink = wrapper.find('[data-test="geo-chat-author"]')
+    expect(authorLink.text()).toBe('Максим Ветров')
+    expect(authorLink.element.tagName).toBe('A')
+
+    await wrapper.find('[data-test="geo-chat-input"]').setValue('Появился завал')
+    await wrapper.find('[data-test="geo-chat-send"]').trigger('click')
+    await flushPromises()
+
+    expect(addGeoMessage).toHaveBeenCalledWith('2', 'Появился завал')
+    const items = wrapper.findAll('[data-test="geo-chat-message"]')
+    expect(items).toHaveLength(2)
+    expect(items[0]?.text()).toContain('Появился завал')
+    expect(items[1]?.text()).toContain('Тропа сухая')
+    expect(
+      (wrapper.find('[data-test="geo-chat-input"]').element as HTMLInputElement)
+        .value,
+    ).toBe('')
+  })
+
+  it('утверждённый трек: зелёная галочка всем, «Проверил» — топографу', async () => {
+    const approved: GeoFeature = {
+      ...LINE,
+      id: '60',
+      properties: {
+        ...LINE.properties,
+        id: '60',
+        name: 'Старый трек',
+        review: {
+          round: 1,
+          dueAt: null,
+          approvedAt: '2026-12-15T10:00:00.000Z',
+          approvedBy: { id: 'top1', displayName: 'Иван', avatarUrl: null },
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([approved]))
+
+    const writer = mountView()
+    await flushPromises()
+    writer.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
+    await flushPromises()
+    expect(writer.find('[data-test="geo-card-approved"]').exists()).toBe(true)
+    expect(writer.find('[data-test="geo-card-approved-by"]').exists()).toBe(false)
+
+    const topographer = mountView(['topographers'])
+    await flushPromises()
+    topographer.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
+    await flushPromises()
+    expect(
+      topographer.find('[data-test="geo-card-approved-by"]').text(),
+    ).toContain('Иван')
+  })
+
+  it('топограф запрашивает удаление утверждённого трека', async () => {
+    const approved: GeoFeature = {
+      ...LINE,
+      id: '70',
+      properties: {
+        ...LINE.properties,
+        id: '70',
+        name: 'Старый трек',
+        review: {
+          round: 1,
+          dueAt: null,
+          approvedAt: '2026-12-15T10:00:00.000Z',
+          approvedBy: { id: 'top2', displayName: 'Иван', avatarUrl: null },
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([approved]))
+    vi.mocked(requestGeoDeletion).mockResolvedValue(undefined)
+
+    const wrapper = mountView(['topographers'])
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-delete"]').trigger('click')
+    await flushPromises()
+
+    expect(requestGeoDeletion).toHaveBeenCalledWith('70')
+    expect(wrapper.find('[data-test="geo-action-notice"]').text()).toContain(
+      'Запрос на удаление отправлен',
+    )
+  })
+
+  it('топограф, утвердивший трек, удаляет его сразу после подтверждения', async () => {
+    const approved: GeoFeature = {
+      ...LINE,
+      id: '71',
+      properties: {
+        ...LINE.properties,
+        id: '71',
+        name: 'Свой утверждённый трек',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: null,
+          approvedAt: '2026-12-15T10:00:00.000Z',
+          approvedBy: { id: 'me', displayName: 'Я', avatarUrl: null },
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([approved]))
+    vi.mocked(requestGeoDeletion).mockResolvedValue(undefined)
+
+    const wrapper = mountView(['topographers'])
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-delete"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-action-notice"]').text()).toContain(
+      'Трек удалён',
+    )
   })
 })
