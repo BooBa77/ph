@@ -82,6 +82,24 @@ describe('AppHeader', () => {
     expect(link.text()).toContain('PeakHunter')
   })
 
+  it('на мобиле знак меньше и не свисает под шапку', async () => {
+    const wrapper = await mountHeader()
+
+    const logo = wrapper.get('a[aria-label="На главную"] img')
+    const classes = logo.classes()
+
+    // До `sm` — 48×48 с полями по 4 px: в высоте строки участвуют те же
+    // 40 px, что и у крупного знака, поэтому шапка не прыгает по высоте.
+    expect(classes).toContain('h-12')
+    expect(classes).toContain('w-12')
+    expect(classes).toContain('-mt-1')
+    expect(classes).toContain('-mb-1')
+    // На широком экране остаётся прежний крупный знак с выносом.
+    expect(classes).toContain('sm:h-24')
+    expect(classes).toContain('sm:w-24')
+    expect(classes).toContain('sm:-mb-12')
+  })
+
   it('без входа аватарки нет', async () => {
     const wrapper = await mountHeader(false)
 
