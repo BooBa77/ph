@@ -331,16 +331,26 @@ describe('TripTracks', () => {
     // Прежней подписи про имя слоя больше нет.
     expect(form.text()).not.toContain('станет именем слоя')
 
-    // Пока способ не выбран, блока объектов и ОК нет.
-    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(false)
+    // Поля живут в корне формы и видны сразу, до выбора способа (15.12.2026).
+    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-submit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(false)
 
     await wrapper
       .get('[data-test="tracks-add-url"]')
       .setValue('https://nakarte.me/#nktl=walk_KEY')
     await flushPromises()
 
-    expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(true)
     expect(wrapper.get('[data-test="tracks-add-submit"]').text()).toBe('ОК')
+    // Ссылка выбрана — способ «GPX файл» скрыт, а пустое имя подсвечено.
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="tracks-add-name"]').attributes('aria-invalid')).toBe(
+      'true',
+    )
+    expect(wrapper.find('[data-test="tracks-add-required"]').exists()).toBe(true)
 
     // ОК неактивна без имени трека и активна, когда имя заполнено.
     expect(
@@ -355,6 +365,91 @@ describe('TripTracks', () => {
     expect(
       wrapper.get('[data-test="tracks-add-submit"]').attributes('disabled'),
     ).toBeUndefined()
+    expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-required"]').exists()).toBe(false)
+  })
+
+  it('файл и ссылка — взаимоисключающие способы', async () => {
+    mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    // Изначально видны оба способа и разделитель.
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(true)
+
+    const input = wrapper.get('[data-test="tracks-gpx-input"]')
+    const file = new File(['<gpx/>'], 'track.gpx', {
+      type: 'application/gpx+xml',
+    })
+    Object.defineProperty(input.element, 'files', {
+      value: [file],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    // Файл выбран — ввод ссылки и разделитель скрыты.
+    expect(wrapper.find('[data-test="tracks-gpx-selected"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(false)
+
+    // Убрали файл — снова оба способа.
+    await wrapper.get('[data-test="tracks-gpx-clear"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(true)
+
+    // Начали вводить ссылку — блок файла скрыт.
+    await wrapper
+      .get('[data-test="tracks-add-url"]')
+      .setValue('https://nakarte.me/#nktl=walk_KEY')
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
+
+    // Очистили ссылку — блок файла вернулся.
+    await wrapper.get('[data-test="tracks-add-url"]').setValue('')
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+  })
+
+  it('после начала заполнения подсвечивает пустые имя, источник, объекты и способ', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({ tracks: [], canManage: true }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    // Пока ничего не введено, замечаний нет.
+    expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="tracks-add-details"]').classes()).not.toContain(
+      'border-amber-300',
+    )
+
+    await wrapper.get('[data-test="tracks-add-name"]').setValue('Пешая часть')
+    await flushPromises()
+
+    // Начали с имени — источник не выбран, он подсвечен.
+    expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+
+    await wrapper
+      .get('[data-test="tracks-add-url"]')
+      .setValue('https://nakarte.me/#nktl=walk_KEY')
+    await flushPromises()
+
+    // Источник появился: пустые необязательные поля подсвечены мягко.
+    expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="tracks-add-details"]').classes()).toContain(
+      'border-amber-300',
+    )
+    expect(wrapper.get('[data-test="tracks-add-movement"]').classes()).toContain(
+      'border-amber-300',
+    )
   })
 
   it('выбранный GPX заводится под именем из поля, а не по имени файла', async () => {
@@ -634,11 +729,14 @@ describe('TripTracks', () => {
       'Объектов пока нет',
     )
 
-    wrapper.findComponent(GeoObjectPickerStub).vm.$emit('select', {
-      id: '7',
-      name: 'Витязь',
-      url: null,
-    })
+    wrapper
+      .get('[data-test="track-editor-picker"]')
+      .findComponent(GeoObjectPickerStub)
+      .vm.$emit('select', {
+        id: '7',
+        name: 'Витязь',
+        url: null,
+      })
     await flushPromises()
 
     expect(wrapper.get('[data-test="track-editor-object"]').text()).toContain(
@@ -682,11 +780,14 @@ describe('TripTracks', () => {
       false,
     )
 
-    wrapper.findComponent(GeoObjectPickerStub).vm.$emit('select', {
-      id: '7',
-      name: 'Витязь',
-      url: null,
-    })
+    wrapper
+      .get('[data-test="track-editor-picker"]')
+      .findComponent(GeoObjectPickerStub)
+      .vm.$emit('select', {
+        id: '7',
+        name: 'Витязь',
+        url: null,
+      })
     await flushPromises()
     await wrapper.get('[data-test="track-editor-save"]').trigger('click')
     await flushPromises()

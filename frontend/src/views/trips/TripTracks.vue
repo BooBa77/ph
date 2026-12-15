@@ -232,17 +232,52 @@ function movementLabel(track: TripTrack): string | null {
 /**
  * Трек добавлен «любым способом» — есть файл или ссылка (12.12.2026).
  *
- * До этого блок объектов, способа и ОК не показываем: заполнять нечего.
+ * С 15.12.2026 форма не прячет объекты, способ и ОК до выбора источника:
+ * все поля живут в корне секции, а ошибки подсвечиваются, как только
+ * человек начал заполнение. Источник при этом один из двух: выбран файл
+ * или введена ссылка.
  */
 const sourceChosen = computed(
   () => gpxFile.value !== null || url.value.trim().length > 0,
 )
 
+/** Заполнение началось: показать незаполненные обязательные поля. */
+const formStarted = computed(
+  () =>
+    sourceChosen.value ||
+    name.value.trim().length > 0 ||
+    addObjects.value.length > 0 ||
+    addMovement.value !== '',
+)
+
+const nameMissing = computed(
+  () => formStarted.value && name.value.trim().length === 0,
+)
+
+const sourceMissing = computed(
+  () => formStarted.value && !sourceChosen.value,
+)
+
 /**
- * ОК активна, только когда заполнено имя трека (заказчик 12.12.2026).
- *
- * Имя — обязательное поле и для файла: трек заводится под ним, а не под
- * именем `.gpx`, поэтому пустое имя не даёт отправить форму.
+ * Пустые объекты и способ перемещения — не запрет: по модели они
+ * необязательны. Но после начала заполнения их пустота видна, чтобы
+ * человек решал осознанно (подсветка мягче, чем у обязательных полей).
+ */
+const objectsMissing = computed(
+  () => formStarted.value && addObjects.value.length === 0,
+)
+
+const movementMissing = computed(
+  () =>
+    formStarted.value &&
+    data.value?.canManage === true &&
+    addMovement.value === '',
+)
+
+/**
+ * ОК активна, только когда заполнено имя и выбран один из способов
+ * (заказчик 12.12.2026). Имя — обязательное поле и для файла: трек
+ * заводится под ним, а не под именем `.gpx`.
  */
 const canSubmit = computed(
   () => name.value.trim().length > 0 && sourceChosen.value && !isSaving.value,
@@ -679,10 +714,13 @@ watch(
       -->
       <template v-if="!isResultGuest && !toolsHidden">
       <!--
-        Форма добавления (решения владельца 12.12.2026): имя → «Добавить
-        GPX файл» → «--- или ---» → ссылка nakarte.me → объекты и способ
-        перемещения → ОК. ОК активна только при заполненном имени: файл
-        заводится под именем из поля, а не под именем `.gpx`.
+        Форма добавления (решения владельца 12.12.2026, реорганизация
+        15.12.2026): имя, выбор трека (GPX-файл или ссылка — два
+        взаимоисключающих способа), объекты, способ перемещения и ОК
+        живут в корне формы и видны сразу. После начала заполнения пустые
+        поля подсвечиваются: имя и источник — красным, необязательные
+        объекты и способ — мягким янтарным. ОК активна только при
+        заполненном имени и выбранном источнике.
       -->
       <form
         v-if="data.canAdd"
@@ -698,12 +736,33 @@ watch(
             type="text"
             maxlength="120"
             placeholder="«Пешая часть»"
-            class="w-full rounded-xl border border-border bg-surface px-3 py-2 text-base text-text transition-colors focus:border-primary focus:outline-none"
+            class="w-full rounded-xl border bg-surface px-3 py-2 text-base text-text transition-colors focus:outline-none"
+            :class="nameMissing ? 'border-red-400 focus:border-red-500' : 'border-border focus:border-primary'"
+            :aria-invalid="nameMissing"
             data-test="tracks-add-name"
           />
+          <span
+            v-if="nameMissing"
+            class="text-[11px] text-red-600"
+            data-test="tracks-add-name-missing"
+          >
+            Укажи имя трека — без него ОК не станет активной.
+          </span>
         </label>
 
-        <div class="flex flex-wrap items-center gap-2">
+        <p
+          v-if="sourceMissing"
+          class="text-xs text-red-600"
+          data-test="tracks-source-missing"
+        >
+          Выбери трек: загрузи GPX-файл или вставь ссылку nakarte.me.
+        </p>
+
+        <div
+          v-if="url.trim().length === 0"
+          class="flex flex-wrap items-center gap-2"
+          data-test="tracks-add-file"
+        >
           <button
             type="button"
             class="cursor-pointer rounded-xl border border-primary bg-surface px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
@@ -740,6 +799,7 @@ watch(
         </div>
 
         <div
+          v-if="gpxFile === null && url.trim().length === 0"
           class="flex items-center gap-2 text-[11px] text-muted"
           data-test="tracks-add-divider"
         >
@@ -749,6 +809,7 @@ watch(
         </div>
 
         <div
+          v-if="gpxFile === null"
           class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3"
           data-test="tracks-add-link"
         >
@@ -788,85 +849,95 @@ watch(
         </div>
 
         <!--
-          Трек «добавлен любым способом» — выбран файл или набрана ссылка:
-          показываем объекты, способ перемещения и ОК. Объекты — право
-          автора трека, способ — только автора похода (12.12.2026).
+          Объекты, способ перемещения и ОК — в корне формы (15.12.2026):
+          поля видны сразу, а не появляются после выбора источника.
+          Пустые объекты и способ подсвечиваются мягко: по модели они
+          необязательны.
         -->
-        <template v-if="sourceChosen">
-          <div
-            class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3"
-            data-test="tracks-add-details"
-          >
-            <span class="text-xs text-muted">Объекты на треке</span>
+        <div
+          class="flex flex-col gap-2 rounded-xl border bg-surface p-3 transition-colors"
+          :class="objectsMissing ? 'border-amber-300 bg-amber-50/40' : 'border-border'"
+          data-test="tracks-add-details"
+        >
+          <span class="text-xs text-muted">Объекты на треке</span>
 
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span
-                v-for="id in addObjects"
-                :key="id"
-                class="inline-flex items-center gap-1 rounded-full border border-border bg-field px-2 py-0.5 text-xs text-text"
-                data-test="tracks-add-object"
-              >
-                {{ objectLabel(id) }}
-                <button
-                  type="button"
-                  class="cursor-pointer px-0.5 text-muted transition-colors hover:text-red-600"
-                  :aria-label="`Убрать объект ${objectLabel(id)}`"
-                  data-test="tracks-add-object-remove"
-                  @click="removeFormObject(id)"
-                >
-                  ×
-                </button>
-              </span>
-
-              <span
-                v-if="addObjects.length === 0"
-                class="text-xs text-muted"
-                data-test="tracks-add-objects-empty"
-              >
-                Объектов пока нет.
-              </span>
-            </div>
-
-            <div data-test="tracks-add-objects-picker">
-              <GeoObjectPicker
-                placeholder="Укажи объекты на треке"
-                @select="addFormObject"
-              />
-            </div>
-
-            <label
-              v-if="data.canManage"
-              class="flex flex-wrap items-center gap-2 text-xs text-muted"
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span
+              v-for="id in addObjects"
+              :key="id"
+              class="inline-flex items-center gap-1 rounded-full border border-border bg-field px-2 py-0.5 text-xs text-text"
+              data-test="tracks-add-object"
             >
-              Способ перемещения
-              <select
-                v-model="addMovement"
-                class="rounded-xl border border-border bg-surface px-3 py-1.5 text-sm text-text focus:border-primary focus:outline-none"
-                data-test="tracks-add-movement"
-              >
-                <option value="">не выбран</option>
-                <option
-                  v-for="option in TRACK_MOVEMENT_OPTIONS"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </option>
-              </select>
-            </label>
-
-            <div>
+              {{ objectLabel(id) }}
               <button
-                type="submit"
-                class="cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
-                :disabled="!canSubmit"
-                data-test="tracks-add-submit"
+                type="button"
+                class="cursor-pointer px-0.5 text-muted transition-colors hover:text-red-600"
+                :aria-label="`Убрать объект ${objectLabel(id)}`"
+                data-test="tracks-add-object-remove"
+                @click="removeFormObject(id)"
               >
-                {{ isSaving ? 'Добавляем…' : 'ОК' }}
+                ×
               </button>
-            </div>
+            </span>
+
+            <span
+              v-if="addObjects.length === 0"
+              class="text-xs text-muted"
+              data-test="tracks-add-objects-empty"
+            >
+              Объектов пока нет.
+            </span>
           </div>
-        </template>
+
+          <div data-test="tracks-add-objects-picker">
+            <GeoObjectPicker
+              placeholder="Укажи объекты на треке"
+              @select="addFormObject"
+            />
+          </div>
+        </div>
+
+        <label
+          v-if="data.canManage"
+          class="flex flex-wrap items-center gap-2 text-xs text-muted"
+        >
+          Способ перемещения
+          <select
+            v-model="addMovement"
+            class="rounded-xl border bg-surface px-3 py-1.5 text-sm text-text focus:outline-none"
+            :class="movementMissing ? 'border-amber-300 focus:border-amber-400' : 'border-border focus:border-primary'"
+            data-test="tracks-add-movement"
+          >
+            <option value="">не выбран</option>
+            <option
+              v-for="option in TRACK_MOVEMENT_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+
+        <p
+          v-if="formStarted && !canSubmit && !isSaving"
+          class="text-xs text-muted"
+          data-test="tracks-add-required"
+        >
+          Заполни имя трека и выбери файл или ссылку — тогда ОК станет
+          активной.
+        </p>
+
+        <div>
+          <button
+            type="submit"
+            class="cursor-pointer rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!canSubmit"
+            data-test="tracks-add-submit"
+          >
+            {{ isSaving ? 'Добавляем…' : 'ОК' }}
+          </button>
+        </div>
 
         <p v-if="actionError" class="text-sm text-red-600" data-test="tracks-add-error">
           {{ actionError }}
