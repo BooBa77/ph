@@ -195,6 +195,105 @@ describe('TripTracks', () => {
     expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(false)
   })
 
+  it('планируемый поход без треков: гость и участник секции не видят', async () => {
+    // Гость: ни добавить, ни скачать — секции с заголовком и «Треков пока нет» нет.
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: false,
+        canManage: false,
+        showDownloadHint: false,
+        mapUrl: null,
+        tracks: [],
+      }),
+    )
+    const guest = mountTracks()
+    await flushPromises()
+    expect(guest.find('[data-test="tracks-section"]').exists()).toBe(false)
+
+    // Участник: видит подпись «как скачать», но без единого трека секции нет.
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: false,
+        canManage: false,
+        showDownloadHint: true,
+        mapUrl: null,
+        tracks: [],
+      }),
+    )
+    const participant = mountTracks()
+    await flushPromises()
+    expect(participant.find('[data-test="tracks-section"]').exists()).toBe(false)
+    expect(participant.find('[data-test="tracks-download-hint"]').exists()).toBe(false)
+  })
+
+  it('планируемый поход без треков: организатор видит секцию с формой', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: true,
+        canManage: true,
+        showDownloadHint: true,
+        mapUrl: null,
+        tracks: [],
+      }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add"]').exists()).toBe(true)
+  })
+
+  it('после появления первого планируемого трека секция раскрывается у всех', async () => {
+    const hidden = section({
+      phase: 'planned',
+      canAdd: false,
+      canManage: false,
+      mapUrl: null,
+      tracks: [],
+    })
+    mocks.getTripTracks.mockResolvedValue(hidden)
+
+    const wrapper = mountTracks()
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(false)
+
+    mocks.getTripTracks.mockResolvedValue(
+      section({
+        phase: 'planned',
+        canAdd: false,
+        canManage: false,
+        mapUrl: 'https://nakarte.me/#min=2/1/1/1&nktj=abc',
+        tracks: [
+          track({
+            approvedAt: '2026-12-12T09:00:00.000Z',
+            approvedBy: 'u-author',
+          }),
+        ],
+      }),
+    )
+    await wrapper.setProps({ liveVersion: 1 })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="track-item"]')).toHaveLength(1)
+  })
+
+  it('итоговый поход без треков у участника секция остаётся как раньше', async () => {
+    mocks.getTripTracks.mockResolvedValue(
+      section({ canAdd: true, canManage: false, mapUrl: null, tracks: [] }),
+    )
+
+    const wrapper = mountTracks()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="tracks-section"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-empty"]').exists()).toBe(true)
+  })
+
   it('планируемый поход: гость видит список и скачивает GPX, но без подписи', async () => {
     mocks.getTripTracks.mockResolvedValue(
       section({

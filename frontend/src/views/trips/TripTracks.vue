@@ -154,6 +154,23 @@ const isResultGuest = computed(
     !data.value.canManage,
 )
 
+/**
+ * Пустая секция «Треки» у незавершённого похода (15.12.2026).
+ *
+ * Заказчик: если организатор ещё не добавил ни одного планируемого трека,
+ * гостям и участникам секция не нужна — смотреть в ней нечего. Организатору
+ * её оставляем: в ней его форма «Добавить трек», иначе первый трек некуда
+ * добавить. Признак организатора — `canManage` от сервера: права экран
+ * не повторяет. Завершённый поход живёт по прежним правилам: там секция
+ * показывает итоговые треки и прячется только у гостя без карты.
+ */
+const hideEmptyPlanned = computed(
+  () =>
+    data.value?.phase === 'planned' &&
+    tracks.value.length === 0 &&
+    data.value.canManage !== true,
+)
+
 /** «⋯» скрывает всё, кроме миникарты, — как у Альманаха. */
 const toolsHidden = ref(false)
 
@@ -647,7 +664,7 @@ watch(
 
 <template>
   <details
-    v-if="data === null || !isResultGuest || data.mapUrl"
+    v-if="(data === null || !isResultGuest || data.mapUrl) && !hideEmptyPlanned"
     :open="isResultGuest ? true : isOpen"
     class="rounded-2xl border border-border bg-surface"
     data-test="tracks-section"
