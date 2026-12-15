@@ -120,6 +120,8 @@ function feature(overrides: Partial<GeoFeature> = {}): GeoFeature {
       updatedAt: '2026-11-21T01:30:00.000Z',
       description: 'Тёплая изба',
       photos: [],
+      photoItems: [],
+      review: null,
     },
     ...overrides,
   }

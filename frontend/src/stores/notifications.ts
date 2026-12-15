@@ -41,6 +41,7 @@ const REFRESH_MS = 60_000
 export const useNotificationsStore = defineStore('notifications', () => {
   const sections = ref<NotificationSectionDto[]>([])
   const personal = ref<AppNotification[]>([])
+  const geo = ref<AppNotification[]>([])
   const isLoading = ref(true)
   const error = ref<string | null>(null)
 
@@ -50,9 +51,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
   /** Счётчик «Сообщений»: активные карточки личных диалогов. */
   const personalCount = computed(() => personal.value.length)
 
-  /** Сумма активных карточек по всем походам — счётчик треугольника. */
-  const tripCards = computed(() =>
-    sections.value.reduce((sum, section) => sum + section.items.length, 0),
+  /** Карточки по трекам «Треки и маршруты». */
+  const geoCards = computed(() => geo.value.length)
+
+  /**
+   * Сумма активных карточек по всем походам и трекам — счётчик треугольника.
+   * Проверка треков — тоже уведомление, которое ждёт решения, поэтому
+   * мобильный треугольник показывает их вместе с походными.
+   */
+  const tripCards = computed(
+    () =>
+      sections.value.reduce((sum, section) => sum + section.items.length, 0) +
+      geoCards.value,
   )
 
   /** Всего активных: по нему решается, закрывать ли пустую мобильную панель. */
@@ -64,6 +74,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       sections.value = data.sections
       personal.value = data.personal
+      geo.value = data.geo ?? []
       error.value = null
     } catch (problem) {
       error.value =
@@ -164,6 +175,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
   return {
     sections,
     personal,
+    geo,
+    geoCards,
     isLoading,
     error,
     tripCount,

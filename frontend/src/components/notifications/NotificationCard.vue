@@ -5,6 +5,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { openDirectConversation, sendConversationMessage } from '@/api/conversations'
 import { ApiError } from '@/api/errors'
 import { confirmTripCompensation } from '@/api/finance'
+import { approveGeoObjectTrack, rejectGeoObjectTrack } from '@/api/geo'
 import { closeNotification } from '@/api/notifications'
 import { acceptRequest, deleteRequest } from '@/api/trips'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -82,6 +83,21 @@ const isAlmanac = computed(
 const isDirectChat = computed(() => item.value.kind === 'direct_chat')
 const unread = computed(() => chatUnreadOf(item.value))
 
+/** Приёмка треков «Треки и маршруты» (15.12.2026). */
+const isGeoReview = computed(() => item.value.kind === 'geo_track_review')
+const isGeoNotice = computed(
+  () =>
+    item.value.kind === 'geo_track_approved' ||
+    item.value.kind === 'geo_track_rejected',
+)
+const isGeo = computed(() => isGeoReview.value || isGeoNotice.value)
+const canOpenGeo = computed(
+  () => isGeo.value && item.value.geoObjectId !== null,
+)
+const canGeoReply = computed(
+  () => isGeoReview.value && item.value.subjectUserId !== null,
+)
+
 /**
  * Заявка на участие (28.11.2026).
  *
@@ -147,6 +163,13 @@ const genericTab = computed(() => {
      */
     kind === 'participant_request' ||
     /**
+     * Приёмка треков (15.12.2026): у карточки свои кнопки, перехода на
+     * вкладку похода нет.
+     */
+    kind === 'geo_track_review' ||
+    kind === 'geo_track_approved' ||
+    kind === 'geo_track_rejected' ||
+    /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
      * или в «Гостевую» с историей некуда. Деньги открыты, но это его
@@ -182,6 +205,8 @@ const canMarkOk = computed(
     !isPaymentRequest.value &&
     // Заявку не закрывают «ОК»: она уходит, когда её приняли или отклонили.
     !isParticipantRequest.value &&
+    // Запрос на проверку трека закрывается только решением картографа.
+    !isGeoReview.value &&
     // Приглашение не архивируется «ОК» (09.12.2026): у карточки одно
     // действие — «Посмотреть», закрытие — двойной галочкой секции.
     !isTripInvite.value,
@@ -389,14 +414,25 @@ async function openCandidateChat(): Promise<void> {
  */
 async function send(): Promise<void> {
   const body = draft.value.trim()
-  const conversationId = item.value.conversationId
 
-  if (!body || conversationId === null || isBusy.value) return
+  if (!body || isBusy.value) return
 
   isBusy.value = true
   error.value = null
 
   try {
+    if (canGeoReply.value && item.value.subjectUserId !== null) {
+      // Картограф пишет исследователю в обычный личный диалог — без
+      // отдельного мессенджера и без хранения текста в уведомлении.
+      const conversation = await openDirectConversation(item.value.subjectUserId)
+      await sendConversationMessage(conversation.id, body)
+      draft.value = ''
+      return
+    }
+
+    const conversationId = item.value.conversationId
+    if (conversationId === null) return
+
     await sendConversationMessage(conversationId, body)
     draft.value = ''
     // Предпросмотр карточки собирает сервер из сообщений: своё сообщение
@@ -404,6 +440,45 @@ async function send(): Promise<void> {
     await store.refresh()
   } catch (problem) {
     error.value = describe(problem, 'Не удалось отправить сообщение')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+/** «Открыть трек» — страница «Треки и маршруты» с выбранным объектом. */
+async function openGeoTrack(): Promise<void> {
+  const id = item.value.geoObjectId
+  if (!id) return
+  await router.push({ path: '/tracks', query: { object: id } })
+}
+
+async function approveGeo(): Promise<void> {
+  const id = item.value.geoObjectId
+  if (!isGeoReview.value || !id || isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+  try {
+    await approveGeoObjectTrack(id)
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось утвердить трек')
+  } finally {
+    isBusy.value = false
+  }
+}
+
+async function rejectGeo(): Promise<void> {
+  const id = item.value.geoObjectId
+  if (!isGeoReview.value || !id || isBusy.value) return
+
+  isBusy.value = true
+  error.value = null
+  try {
+    await rejectGeoObjectTrack(id)
+    await store.refresh()
+  } catch (problem) {
+    error.value = describe(problem, 'Не удалось отклонить трек')
   } finally {
     isBusy.value = false
   }
@@ -603,13 +678,25 @@ function openDirectChat(): void {
       </ol>
 
       <!-- Поле ответа: «Сообщение отправителю» у денег, быстрый ответ у чатов. -->
-      <div v-if="canReply" class="flex gap-1">
+      <div v-if="canReply || canGeoReply" class="flex gap-1">
         <input
           v-model="draft"
           type="text"
           class="min-w-0 flex-1 rounded-lg border border-border bg-field px-2 py-1 text-xs text-text outline-none focus:border-primary"
-          :placeholder="isTransfer ? 'Сообщение отправителю:' : 'Ответить…'"
-          :aria-label="isTransfer ? 'Сообщение отправителю' : 'Быстрый ответ'"
+          :placeholder="
+            isTransfer
+              ? 'Сообщение отправителю:'
+              : canGeoReply
+                ? 'Сообщение исследователю:'
+                : 'Ответить…'
+          "
+          :aria-label="
+            isTransfer
+              ? 'Сообщение отправителю'
+              : canGeoReply
+                ? 'Сообщение исследователю'
+                : 'Быстрый ответ'
+          "
           :data-test="`${testPrefix}-reply-input`"
         />
         <button
@@ -633,6 +720,38 @@ function openDirectChat(): void {
           @click="confirm()"
         >
           Подтвердить
+        </button>
+
+        <button
+          v-if="canOpenGeo"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text"
+          :data-test="`${testPrefix}-geo-open`"
+          @click="openGeoTrack()"
+        >
+          Открыть трек
+        </button>
+
+        <button
+          v-if="isGeoReview"
+          type="button"
+          class="cursor-pointer rounded-lg bg-primary px-2 py-1 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-geo-approve`"
+          @click="approveGeo()"
+        >
+          Утвердить
+        </button>
+
+        <button
+          v-if="isGeoReview"
+          type="button"
+          class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isBusy"
+          :data-test="`${testPrefix}-geo-reject`"
+          @click="rejectGeo()"
+        >
+          Отклонить
         </button>
 
         <button

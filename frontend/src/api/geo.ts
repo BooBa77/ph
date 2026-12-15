@@ -1,6 +1,7 @@
 import { apiDownload, apiFetch } from '@/api/client'
 import type {
   GeoBbox,
+  GeoFeature,
   GeoFeatureCollection,
   GeoType,
 } from '@/types/geo'
@@ -50,4 +51,71 @@ export function downloadGeoGpx(
   typeCodes: string[],
 ): Promise<Blob> {
   return apiDownload(`/geo/export.gpx?${geoQueryString(bbox, typeCodes)}`)
+}
+
+export function getGeoObject(id: string): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>(`/geo/objects/${encodeURIComponent(id)}`)
+}
+
+/** Что приходит из формы трека исследователя. */
+export interface GeoTrackPayload {
+  name?: string
+  typeCode?: string
+  description?: string
+  nakarteUrl?: string
+  file?: File | null
+  photos?: File[]
+  removePhotoIds?: string[]
+}
+
+function geoTrackForm(payload: GeoTrackPayload): FormData {
+  const body = new FormData()
+
+  if (payload.name !== undefined) body.append('name', payload.name)
+  if (payload.typeCode !== undefined) body.append('typeCode', payload.typeCode)
+  if (payload.description !== undefined) {
+    body.append('description', payload.description)
+  }
+  if (payload.nakarteUrl !== undefined && payload.nakarteUrl.trim() !== '') {
+    body.append('nakarteUrl', payload.nakarteUrl.trim())
+  }
+  if (payload.file) body.append('file', payload.file)
+  for (const photo of payload.photos ?? []) body.append('photos', photo)
+  if ((payload.removePhotoIds ?? []).length > 0) {
+    body.append('removePhotoIds', (payload.removePhotoIds ?? []).join(','))
+  }
+
+  return body
+}
+
+export function createGeoObjectTrack(
+  payload: GeoTrackPayload,
+): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>('/geo/tracks', {
+    method: 'POST',
+    body: geoTrackForm(payload),
+  })
+}
+
+export function updateGeoObjectTrack(
+  id: string,
+  payload: GeoTrackPayload,
+): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>(`/geo/tracks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: geoTrackForm(payload),
+  })
+}
+
+export function approveGeoObjectTrack(id: string): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>(
+    `/geo/tracks/${encodeURIComponent(id)}/approve`,
+    { method: 'POST' },
+  )
+}
+
+export function rejectGeoObjectTrack(id: string): Promise<void> {
+  return apiFetch<void>(`/geo/tracks/${encodeURIComponent(id)}/reject`, {
+    method: 'POST',
+  })
 }

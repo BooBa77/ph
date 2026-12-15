@@ -25,6 +25,7 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
     body: 'В походе «Пик Черского» новая редакция альманаха',
     conversationId: null,
     tripId: '810',
+    geoObjectId: null,
     compensationId: null,
     subjectUserId: null,
     subjectName: null,

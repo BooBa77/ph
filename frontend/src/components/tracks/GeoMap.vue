@@ -19,6 +19,8 @@ import type { GeoBbox, GeoFeature } from '@/types/geo'
  */
 const props = defineProps<{
   features: GeoFeature[]
+  /** Трек, на который нужно перейти (ссылка из уведомления). */
+  focus?: GeoFeature | null
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +59,32 @@ function emitBbox(): void {
     maxLon: bounds.getEast(),
     maxLat: bounds.getNorth(),
   })
+}
+
+/** Подвести карту к треку: к точке — ближе, к линии — по её границам. */
+function focusOn(feature: GeoFeature | null | undefined): void {
+  if (!map || !feature) return
+
+  const points: [number, number][] = []
+
+  if (feature.geometry.type === 'Point') {
+    const [lon, lat] = feature.geometry.coordinates
+    points.push([lat, lon])
+  } else if (feature.geometry.type === 'LineString') {
+    for (const [lon, lat] of feature.geometry.coordinates) points.push([lat, lon])
+  } else {
+    for (const segment of feature.geometry.coordinates) {
+      for (const [lon, lat] of segment) points.push([lat, lon])
+    }
+  }
+
+  if (points.length === 0) return
+  if (points.length === 1) {
+    map.setView(points[0]!, 13)
+    return
+  }
+
+  map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 14 })
 }
 
 function drawFeatures(): void {
@@ -140,6 +168,7 @@ onMounted(() => {
   map.on('moveend', emitBbox)
   drawFeatures()
   emitBbox()
+  focusOn(props.focus)
 })
 
 onBeforeUnmount(() => {
@@ -151,6 +180,11 @@ onBeforeUnmount(() => {
 watch(
   () => props.features,
   () => drawFeatures(),
+)
+
+watch(
+  () => props.focus,
+  (feature) => focusOn(feature),
 )
 </script>
 

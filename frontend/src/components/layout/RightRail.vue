@@ -8,6 +8,8 @@ import { useConversationsStore } from '@/stores/conversations'
 import { useFilterWatchStore } from '@/stores/filterWatch'
 import { useNotificationsStore } from '@/stores/notifications'
 import {
+  GEO_SECTION_KEY,
+  GEO_SECTION_TITLE,
   MESSAGES_SECTION_KEY,
   canReadAllSection,
   readSectionOpen,
@@ -173,6 +175,24 @@ onUnmounted(() => {
           @toggle="toggleSection(tripSectionKey(section.tripId))"
           @expand="expand"
           @read-all="readAll(section.tripId)"
+        />
+
+        <!--
+          Проверка треков исследователей (15.12.2026): своя секция, потому
+          что уведомления не относятся к походу и не должны попадать в
+          «Сообщения». Двойной галочки нет: запрос закрывается решением.
+        -->
+        <NotificationSection
+          v-if="notifications.geo.length > 0"
+          :section-key="GEO_SECTION_KEY"
+          :title="GEO_SECTION_TITLE"
+          :items="notifications.geo"
+          :open="isOpen(GEO_SECTION_KEY)"
+          :expanded-id="expandedId"
+          :can-read-all="false"
+          test-prefix="rail"
+          @toggle="toggleSection(GEO_SECTION_KEY)"
+          @expand="expand"
         />
 
         <!--

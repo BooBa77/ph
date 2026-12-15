@@ -8,6 +8,8 @@ import SidebarIcon from '@/components/ui/SidebarIcon.vue'
 import { useConversationsStore } from '@/stores/conversations'
 import { useNotificationsStore } from '@/stores/notifications'
 import {
+  GEO_SECTION_KEY,
+  GEO_SECTION_TITLE,
   canReadAllSection,
   readSectionOpen,
   tripSectionKey,
@@ -369,6 +371,19 @@ onUnmounted(() => {
                 @toggle="toggleSection(tripSectionKey(section.tripId))"
                 @expand="expand"
                 @read-all="readAll(section.tripId)"
+              />
+
+              <NotificationSection
+                v-if="notifications.geo.length > 0"
+                :section-key="GEO_SECTION_KEY"
+                :title="GEO_SECTION_TITLE"
+                :items="notifications.geo"
+                :open="isOpenSection(GEO_SECTION_KEY)"
+                :expanded-id="expandedId"
+                :can-read-all="false"
+                test-prefix="mobile-messages"
+                @toggle="toggleSection(GEO_SECTION_KEY)"
+                @expand="expand"
               />
             </template>
 

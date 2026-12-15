@@ -19,6 +19,9 @@ import type { AppNotification, NotificationKind } from '@/types/notifications'
 /** Заголовок секции личных диалогов. */
 export const PERSONAL_SECTION_TITLE = 'Сообщения'
 
+/** Секция уведомлений по трекам «Треки и маршруты» (15.12.2026). */
+export const GEO_SECTION_TITLE = 'Треки и маршруты'
+
 /**
  * Заголовок секции похода (§1.2): `Поход «Цель похода»` (09.12.2026).
  *
@@ -295,6 +298,9 @@ export const PERSONAL_SECTION_KEY = 'personal'
  */
 export const MESSAGES_SECTION_KEY = 'messages'
 
+/** Ключ секции уведомлений по трекам. */
+export const GEO_SECTION_KEY = 'geo'
+
 /** Ключ секции похода: `trip-<id>`. */
 export function tripSectionKey(tripId: string): string {
   return `trip-${tripId}`
@@ -315,6 +321,10 @@ function sectionStorageKey(sectionKey: string): string {
 
   if (sectionKey === PERSONAL_SECTION_KEY) {
     return 'ph.notifications.section.personal.open'
+  }
+
+  if (sectionKey === GEO_SECTION_KEY) {
+    return 'ph.notifications.section.geo.open'
   }
 
   // Секция «по шаблону» помнит свою свёрнутость отдельно от походов:

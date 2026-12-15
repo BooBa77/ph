@@ -28,6 +28,25 @@ export interface GeoFeatureAuthor {
   displayName: string
 }
 
+export interface GeoPhotoItem {
+  id: string
+  url: string
+}
+
+export interface GeoReviewAssignee {
+  id: string
+  displayName: string
+}
+
+/** Состояние приёмки трека; `null` — объект вне приёмки (демо). */
+export interface GeoReview {
+  round: number
+  dueAt: string | null
+  approvedAt: string | null
+  approvedBy: GeoReviewAssignee | null
+  assignees: GeoReviewAssignee[]
+}
+
 export interface GeoFeatureProperties {
   id: string
   name: string
@@ -37,6 +56,8 @@ export interface GeoFeatureProperties {
   updatedAt: string
   description: string | null
   photos: string[]
+  photoItems: GeoPhotoItem[]
+  review: GeoReview | null
 }
 
 export type GeoGeometry =

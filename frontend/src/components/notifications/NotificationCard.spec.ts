@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotificationCard from '@/components/notifications/NotificationCard.vue'
 import type { AppNotification } from '@/types/notifications'
 
-const { push, notificationsApi, conversationsApi, financeApi, tripsApi } = vi.hoisted(() => ({
+const { push, notificationsApi, conversationsApi, financeApi, tripsApi, geoApi } = vi.hoisted(() => ({
   push: vi.fn(),
   notificationsApi: {
     listNotifications: vi.fn(),
@@ -17,6 +17,10 @@ const { push, notificationsApi, conversationsApi, financeApi, tripsApi } = vi.ho
   },
   financeApi: { confirmTripCompensation: vi.fn() },
   tripsApi: { acceptRequest: vi.fn(), deleteRequest: vi.fn() },
+  geoApi: {
+    approveGeoObjectTrack: vi.fn(),
+    rejectGeoObjectTrack: vi.fn(),
+  },
 }))
 
 vi.mock('vue-router', () => ({
@@ -32,6 +36,7 @@ vi.mock('@/api/notifications', () => notificationsApi)
 vi.mock('@/api/conversations', () => conversationsApi)
 vi.mock('@/api/finance', () => financeApi)
 vi.mock('@/api/trips', () => tripsApi)
+vi.mock('@/api/geo', () => geoApi)
 
 function notification(overrides: Partial<AppNotification> = {}): AppNotification {
   return {
@@ -42,6 +47,7 @@ function notification(overrides: Partial<AppNotification> = {}): AppNotification
     body: 'Анна перевела тебе 1 000 ₽ за поход «Хамар-Дабан».',
     conversationId: '1268',
     tripId: '193',
+    geoObjectId: null,
     compensationId: '55',
     subjectUserId: null,
     subjectName: null,
@@ -106,6 +112,7 @@ beforeEach(() => {
   notificationsApi.listNotifications.mockResolvedValue({
     sections: [],
     personal: [],
+    geo: [],
     tripCount: 0,
     personalCount: 0,
     total: 0,
@@ -125,6 +132,8 @@ beforeEach(() => {
   financeApi.confirmTripCompensation.mockResolvedValue({})
   tripsApi.acceptRequest.mockResolvedValue({})
   tripsApi.deleteRequest.mockResolvedValue(undefined)
+  geoApi.approveGeoObjectTrack.mockResolvedValue({})
+  geoApi.rejectGeoObjectTrack.mockResolvedValue(undefined)
 })
 
 describe('NotificationCard', () => {
@@ -721,5 +730,69 @@ describe('NotificationCard', () => {
     await wrapper.get('[data-test="rail-card-1"] button').trigger('click')
 
     expect(wrapper.emitted('toggle')).toHaveLength(1)
+  })
+
+  it('карточка проверки трека ведёт на трек, утверждает и пишет исследователю', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'geo1',
+        kind: 'geo_track_review',
+        title: 'Проверка трека',
+        announce: 'Новый трек ждёт проверки',
+        body: 'Исследователь Борис опубликовал трек «Дорога».',
+        conversationId: null,
+        tripId: null,
+        geoObjectId: '5',
+        subjectUserId: 'author1',
+        subjectName: 'Борис',
+        compensationId: null,
+      }),
+    )
+
+    expect(wrapper.find('[data-test="rail-geo-open"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-geo-approve"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-geo-reject"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="rail-geo-open"]').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({
+      path: '/tracks',
+      query: { object: '5' },
+    })
+
+    await wrapper.get('[data-test="rail-reply-input"]').setValue('Проверьте трек')
+    await wrapper.get('[data-test="rail-reply-send"]').trigger('click')
+    await flushPromises()
+
+    expect(conversationsApi.openDirectConversation).toHaveBeenCalledWith('author1')
+    expect(conversationsApi.sendConversationMessage).toHaveBeenCalledWith(
+      '77',
+      'Проверьте трек',
+    )
+
+    await wrapper.get('[data-test="rail-geo-approve"]').trigger('click')
+    await flushPromises()
+
+    expect(geoApi.approveGeoObjectTrack).toHaveBeenCalledWith('5')
+  })
+
+  it('отклонение в карточке проверки снимает трек', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'geo2',
+        kind: 'geo_track_review',
+        title: 'Проверка трека',
+        conversationId: null,
+        tripId: null,
+        geoObjectId: '6',
+        subjectUserId: 'author1',
+        compensationId: null,
+      }),
+    )
+
+    await wrapper.get('[data-test="rail-geo-reject"]').trigger('click')
+    await flushPromises()
+
+    expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6')
   })
 })

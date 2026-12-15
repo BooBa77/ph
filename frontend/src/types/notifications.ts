@@ -52,6 +52,10 @@ export type NotificationKind =
   | 'almanac_changed'
   | 'trip_chat'
   | 'direct_chat'
+  // Приёмка треков «Треки и маршруты» (15.12.2026).
+  | 'geo_track_review'
+  | 'geo_track_approved'
+  | 'geo_track_rejected'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {
@@ -79,6 +83,8 @@ export interface AppNotification {
   conversationId: string | null
   /** Поход: заголовок секции, «Перейти» и подтверждение перевода. */
   tripId: string | null
+  /** Трек «Треков и маршрутов», если уведомление про приёмку трека. */
+  geoObjectId: string | null
   /** Перевод, если карточка денежная: по нему подтверждение. */
   compensationId: string | null
   /**
@@ -127,6 +133,8 @@ export interface NotificationSectionDto {
 export interface NotificationList {
   sections: NotificationSectionDto[]
   personal: AppNotification[]
+  /** Уведомления по трекам «Треки и маршруты». */
+  geo: AppNotification[]
   tripCount: number
   personalCount: number
   total: number

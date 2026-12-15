@@ -57,6 +57,7 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
     body: 'Анна перевела тебе 1 000 ₽ за поход «Хамар-Дабан».',
     conversationId: '1268',
     tripId: '193',
+    geoObjectId: null,
     compensationId: '55',
     subjectUserId: null,
     subjectName: null,

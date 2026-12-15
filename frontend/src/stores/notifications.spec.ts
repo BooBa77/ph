@@ -28,6 +28,7 @@ function card(overrides: Partial<AppNotification> = {}): AppNotification {
     body: 'Анна перевела тебе 1 000 ₽',
     conversationId: '1268',
     tripId: '193',
+    geoObjectId: null,
     compensationId: '55',
     subjectUserId: null,
     subjectName: null,
@@ -54,6 +55,7 @@ function answer(sections: NotificationSectionDto[], personal: AppNotification[])
   return {
     sections,
     personal,
+    geo: [],
     tripCount: sections.length,
     personalCount: personal.length,
     total:
