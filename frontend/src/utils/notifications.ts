@@ -19,8 +19,8 @@ import type { AppNotification, NotificationKind } from '@/types/notifications'
 /** Заголовок секции личных диалогов. */
 export const PERSONAL_SECTION_TITLE = 'Сообщения'
 
-/** Секция уведомлений по трекам «Треки и маршруты» (15.12.2026). */
-export const GEO_SECTION_TITLE = 'Треки и маршруты'
+/** Секция уведомлений по «Тропам» (15.12.2026; переименована 16.12.2026). */
+export const GEO_SECTION_TITLE = 'Тропы'
 
 /**
  * Заголовок секции похода (§1.2): `Поход «Цель похода»` (09.12.2026).

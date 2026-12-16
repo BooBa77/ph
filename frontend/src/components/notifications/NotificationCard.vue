@@ -100,8 +100,17 @@ const isGeoNotice = computed(
     item.value.kind === 'geo_track_delete_requested' ||
     item.value.kind === 'geo_track_deleted' ||
     item.value.kind === 'geo_track_delete_declined' ||
-    item.value.kind === 'geo_track_delete_expired',
+    item.value.kind === 'geo_track_delete_expired' ||
+    item.value.kind === 'geo_track_attention',
 )
+/** «Просит обратить внимание»: имя трека берём из текста карточки. */
+const isGeoAttention = computed(() => item.value.kind === 'geo_track_attention')
+const attentionTrackName = computed(() => {
+  const match =
+    /«([^»]+)»/.exec(item.value.body) ??
+    /«([^»]+)»/.exec(item.value.announce)
+  return match?.[1] ?? 'трек'
+})
 const isGeo = computed(
   () => isGeoReview.value || isGeoDeleteRequest.value || isGeoNotice.value,
 )
@@ -188,6 +197,7 @@ const genericTab = computed(() => {
     kind === 'geo_track_deleted' ||
     kind === 'geo_track_delete_declined' ||
     kind === 'geo_track_delete_expired' ||
+    kind === 'geo_track_attention' ||
     /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
@@ -659,7 +669,7 @@ function openDirectChat(): void {
         последние сообщения: заголовок уже показывает последнее, повторять
         его абзацем незачем.
       -->
-      <p v-if="!isChat && !isParticipantRequest" class="text-xs leading-relaxed text-text">
+      <p v-if="!isChat && !isParticipantRequest && !isGeoAttention" class="text-xs leading-relaxed text-text">
         {{ plain(item.body) }}
       </p>
 
@@ -692,6 +702,23 @@ function openDirectChat(): void {
           {{ item.subjectName ?? 'Участник' }}
         </RouterLink>
       </div>
+
+      <!-- «Просит обратить внимание»: пользователь (аватар и имя выше) +
+           ссылка на трек (16.12.2026). -->
+      <p
+        v-if="isGeoAttention"
+        class="text-xs leading-relaxed text-text"
+        :data-test="`${testPrefix}-geo-attention-text`"
+      >
+        просит обратить внимание на
+        <RouterLink
+          :to="{ path: '/tracks', query: { object: item.geoObjectId } }"
+          class="font-medium text-primary hover:underline"
+          :data-test="`${testPrefix}-geo-attention-track`"
+        >
+          {{ attentionTrackName }}
+        </RouterLink>
+      </p>
 
       <!--
         Содержимое заявки (28.11.2026): аватарка и имя кандидата —

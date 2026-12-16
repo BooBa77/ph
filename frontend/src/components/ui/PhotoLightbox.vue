@@ -48,7 +48,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/85 p-4"
+    class="fixed inset-0 z-[4000] flex items-center justify-center overflow-hidden bg-black/85 p-4"
     role="dialog"
     aria-modal="true"
     :aria-label="props.alt"

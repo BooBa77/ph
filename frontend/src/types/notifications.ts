@@ -62,6 +62,8 @@ export type NotificationKind =
   | 'geo_track_deleted'
   | 'geo_track_delete_declined'
   | 'geo_track_delete_expired'
+  // «Просит обратить внимание» из чата трека (16.12.2026).
+  | 'geo_track_attention'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {

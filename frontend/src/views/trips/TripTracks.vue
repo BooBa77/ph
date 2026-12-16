@@ -96,7 +96,7 @@ const isSaving = ref(false)
 const nameInput = ref<HTMLInputElement | null>(null)
 
 /**
- * Добавление файлом GPX (12.12.2026).
+ * Добавление файлом GPX/KML/KMZ (12.12.2026; KML/KMZ с 16.12.2026).
  *
  * Файл сначала **выбирается**, а не уходит сразу: имя трека, объекты
  * и способ перемещения задаются в той же форме, и только ОК заводит трек
@@ -379,14 +379,14 @@ function resetForm(): void {
   addMovement.value = ''
 }
 
-/** Открыть выбор файла GPX: имя уже введено, дальше — сам файл. */
+/** Открыть выбор файла GPX/KML: имя уже введено, дальше — сам файл. */
 function pickGpx(): void {
   actionError.value = null
   gpxInput.value?.click()
 }
 
 /**
- * Выбрать файл GPX (12.12.2026).
+ * Выбрать файл GPX/KML/KMZ (12.12.2026; KML/KMZ с 16.12.2026).
  *
  * Файл **не отправляется сразу**: сначала имя, объекты и способ, потом ОК.
  * Выбор ссылки и файла взаимоисключающий — иначе непонятно, что именно
@@ -821,12 +821,12 @@ watch(
               data-test="tracks-add-gpx"
               @click="pickGpx"
             >
-              Выбрать GPX-файл
+              Выбрать GPX/KML-файл
             </button>
             <input
               ref="gpxInput"
               type="file"
-              accept=".gpx,application/gpx+xml,text/xml"
+              accept=".gpx,.kml,.kmz,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,text/xml"
               class="hidden"
               data-test="tracks-gpx-input"
               @change="onGpxPicked"

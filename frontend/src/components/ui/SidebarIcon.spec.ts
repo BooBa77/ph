@@ -14,15 +14,19 @@ import SidebarIcon from '@/components/ui/SidebarIcon.vue'
  * контур такого силуэта рассыпается), снег — дырка в массе (`evenodd`),
  * а не вторая фигура поверх.
  */
-describe('SidebarIcon: tracks (временная из Tabler)', () => {
-  it('рисует путь между двумя точками в общей сетке', () => {
+describe('SidebarIcon: tracks (своя иконка «Тропы»)', () => {
+  it('рисует петляющую между ёлок линию в стиле Tabler толщиной 2', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'tracks' } })
     const svg = wrapper.find('svg')
 
     expect(svg.attributes('viewBox')).toBe('0 0 24 24')
+    expect(svg.attributes('fill')).toBe('none')
+    expect(svg.attributes('stroke')).toBe('currentColor')
     expect(svg.attributes('stroke-width')).toBe('2.4')
-    expect(wrapper.findAll('circle')).toHaveLength(2)
-    expect(wrapper.findAll('path')).toHaveLength(1)
+    const group = wrapper.find('g')
+    expect(group.attributes('stroke-width')).toBe('2')
+    expect(wrapper.findAll('path').length).toBeGreaterThanOrEqual(5)
+    expect(wrapper.findAll('circle')).toHaveLength(0)
   })
 })
 

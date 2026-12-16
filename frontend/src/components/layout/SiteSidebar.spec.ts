@@ -169,7 +169,7 @@ describe('SiteSidebar', () => {
     expect(labels).toEqual([
       'Профиль',
       'Походы',
-      'Треки и маршруты',
+      'Тропы',
       'Объекты',
       'Контакты',
       'Календарь',
@@ -190,14 +190,14 @@ describe('SiteSidebar', () => {
     expect(wrapper.text()).not.toContain('Главная')
   })
 
-  it('«Треки и маршруты» стоят сразу после «Походов»', async () => {
+  it('«Тропы» стоят сразу после «Походов»', async () => {
     const { wrapper } = await mountSidebar()
 
     const labels = wrapper.findAll('a').map((link) => link.attributes('aria-label'))
-    expect(labels.indexOf('Треки и маршруты')).toBe(labels.indexOf('Походы') + 1)
+    expect(labels.indexOf('Тропы')).toBe(labels.indexOf('Походы') + 1)
 
     const link = wrapper.findAll('a').find(
-      (item) => item.attributes('aria-label') === 'Треки и маршруты',
+      (item) => item.attributes('aria-label') === 'Тропы',
     )
     expect(link?.attributes('href')).toBe('/tracks')
   })

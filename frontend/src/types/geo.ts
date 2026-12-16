@@ -46,6 +46,8 @@ export interface GeoMessage {
   body: string
   createdAt: string
   author: GeoFeatureAuthor
+  /** `user` — обычное сообщение, `system` — след правки утверждённого трека. */
+  kind: 'user' | 'system'
 }
 
 /** Состояние приёмки трека; `null` — объект вне приёмки (демо). */
@@ -65,6 +67,8 @@ export interface GeoFeatureProperties {
   createdAt: string
   updatedAt: string
   description: string | null
+  /** Длина линии в метрах; у точки `null`. */
+  lengthMeters: number | null
   photos: string[]
   photoItems: GeoPhotoItem[]
   review: GeoReview | null
@@ -85,4 +89,15 @@ export interface GeoFeature {
 export interface GeoFeatureCollection {
   type: 'FeatureCollection'
   features: GeoFeature[]
+}
+
+/** Ответ осмотра KMZ до загрузки: фото и наличие линии. */
+export interface GeoKmzInspectPhoto {
+  name: string
+  preview: string
+}
+
+export interface GeoKmzInspect {
+  photos: GeoKmzInspectPhoto[]
+  hasLine: boolean
 }

@@ -3,16 +3,18 @@ import type {
   GeoBbox,
   GeoFeature,
   GeoFeatureCollection,
+  GeoKmzInspect,
   GeoMessage,
   GeoType,
 } from '@/types/geo'
 
 /**
- * Гео-слой «Треки и маршруты» (15.12.2026).
+ * Гео-слой «Тропы» (15.12.2026; переименован 16.12.2026).
  *
- * Три ручки: справочник типов, объекты текущего окна карты (GeoJSON) и
- * один GPX по тому же окну и фильтрам. Сборка GPX — на сервере, чтобы
- * файл и карта не разошлись; здесь только запрос и скачивание blob-ом.
+ * Справочник типов, объекты текущего окна карты (GeoJSON), экспорт
+ * (один GPX/KML или послойный ZIP), чат трека и «обратить внимание».
+ * Сборка файлов — на сервере, чтобы карта и экспорт не разошлись; здесь
+ * только запрос и скачивание blob-ом.
  */
 export async function listGeoTypes(): Promise<GeoType[]> {
   const response = await apiFetch<{ types: GeoType[] }>('/geo/types')
@@ -25,40 +27,81 @@ export function bboxQuery(bbox: GeoBbox): string {
 }
 
 /**
- * Параметры выборки: bbox обязателен, `types` — коды через запятую.
- * Пустой список типов не превращаем в «все типы»: страница в этом случае
- * не запрашивает объекты вовсе, а API без `types` возвращает все.
+ * Параметры выборки: bbox обязателен; `types` и `authors` — через запятую.
+ * Пустой набор не отправляем: сервер трактует отсутствие как ANY (все).
  */
-export function geoQueryString(bbox: GeoBbox, typeCodes: string[]): string {
+export function geoQueryString(
+  bbox: GeoBbox,
+  typeCodes: string[],
+  authorIds: string[] = [],
+): string {
   const params = new URLSearchParams()
   params.set('bbox', bboxQuery(bbox))
-  if (typeCodes.length > 0) {
-    params.set('types', typeCodes.join(','))
-  }
+  if (typeCodes.length > 0) params.set('types', typeCodes.join(','))
+  if (authorIds.length > 0) params.set('authors', authorIds.join(','))
   return params.toString()
 }
 
 export function listGeoObjects(
   bbox: GeoBbox,
   typeCodes: string[],
+  authorIds: string[] = [],
 ): Promise<GeoFeatureCollection> {
   return apiFetch<GeoFeatureCollection>(
-    `/geo/objects?${geoQueryString(bbox, typeCodes)}`,
+    `/geo/objects?${geoQueryString(bbox, typeCodes, authorIds)}`,
   )
 }
 
 export function downloadGeoGpx(
   bbox: GeoBbox,
   typeCodes: string[],
+  authorIds: string[] = [],
 ): Promise<Blob> {
-  return apiDownload(`/geo/export.gpx?${geoQueryString(bbox, typeCodes)}`)
+  return apiDownload(
+    `/geo/export.gpx?${geoQueryString(bbox, typeCodes, authorIds)}`,
+  )
+}
+
+export function downloadGeoKml(
+  bbox: GeoBbox,
+  typeCodes: string[],
+  authorIds: string[] = [],
+  withPhotos = false,
+): Promise<Blob> {
+  const query = geoQueryString(bbox, typeCodes, authorIds)
+  return apiDownload(`/geo/export.kml?${query}${withPhotos ? '&photos=1' : ''}`)
+}
+
+/** Послойный экспорт: один ZIP с файлом на каждый непустой тип. */
+export function downloadGeoLayered(
+  bbox: GeoBbox,
+  typeCodes: string[],
+  authorIds: string[],
+  format: 'gpx' | 'kml',
+  withPhotos: boolean,
+): Promise<Blob> {
+  const query = geoQueryString(bbox, typeCodes, authorIds)
+  const photos = withPhotos ? '&photos=1' : ''
+  return apiDownload(
+    `/geo/export/layered?${query}&format=${format}${photos}`,
+  )
 }
 
 export function getGeoObject(id: string): Promise<GeoFeature> {
   return apiFetch<GeoFeature>(`/geo/objects/${encodeURIComponent(id)}`)
 }
 
-/** Что приходит из формы трека исследователя. */
+/** Осмотреть KMZ: список фото (имя + превью) и есть ли линия. */
+export function inspectGeoKmz(file: File): Promise<GeoKmzInspect> {
+  const body = new FormData()
+  body.append('file', file)
+  return apiFetch<GeoKmzInspect>('/geo/kmz-inspect', {
+    method: 'POST',
+    body,
+  })
+}
+
+/** Что приходит из формы трека (GPX/KML/KMZ, nakarte, фото). */
 export interface GeoTrackPayload {
   name?: string
   typeCode?: string
@@ -67,6 +110,8 @@ export interface GeoTrackPayload {
   file?: File | null
   photos?: File[]
   removePhotoIds?: string[]
+  /** Имя фото из KMZ, которое прикрепить (остальные не берутся). */
+  kmzPhoto?: string
 }
 
 function geoTrackForm(payload: GeoTrackPayload): FormData {
@@ -84,6 +129,9 @@ function geoTrackForm(payload: GeoTrackPayload): FormData {
   for (const photo of payload.photos ?? []) body.append('photos', photo)
   if ((payload.removePhotoIds ?? []).length > 0) {
     body.append('removePhotoIds', (payload.removePhotoIds ?? []).join(','))
+  }
+  if (payload.kmzPhoto !== undefined && payload.kmzPhoto !== '') {
+    body.append('kmzPhoto', payload.kmzPhoto)
   }
 
   return body
@@ -156,5 +204,15 @@ export function addGeoMessage(
   return apiFetch<GeoMessage>(
     `/geo/objects/${encodeURIComponent(objectId)}/messages`,
     { method: 'POST', body: JSON.stringify({ body }) },
+  )
+}
+
+/** «Просит обратить внимание»: уведомляет топографов, возвращает их число. */
+export function requestGeoAttention(
+  objectId: string,
+): Promise<{ recipients: number }> {
+  return apiFetch<{ recipients: number }>(
+    `/geo/objects/${encodeURIComponent(objectId)}/attention`,
+    { method: 'POST' },
   )
 }

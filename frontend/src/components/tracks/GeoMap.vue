@@ -3,35 +3,44 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 
+import { geoPointIconHtml } from '@/components/tracks/geo-type-icons'
 import type { GeoBbox, GeoFeature } from '@/types/geo'
 
 /**
- * Карта гео-объектов на Leaflet (15.12.2026).
+ * Карта гео-объектов на Leaflet (15.12.2026; «Тропы» с 16.12.2026).
  *
  * Подложки — OpenStreetMap и OpenTopoMap с обязательной атрибуцией;
  * переключатель слоёв стандартный. Данные приходят снаружи (компонент не
  * ходит в API): страница запрашивает их по bbox и передаёт сюда список
  * объектов. Pan/zoom перечитывает — компонент сообщает новый bbox событием.
  *
- * Точки рисуются цветными кружками по цвету типа, линии — полилиниями.
+ * Точки рисуются иконками типов в стиле Tabler (свои SVG по `icon`), а для
+ * неизвестного/пустого имени — прежним цветным кружком; линии — полилиниями.
  * Клик по объекту отдаёт его наверх для карточки. Ни рисования, ни
  * редактирования здесь нет.
+ *
+ * Полноэкранный режим с 16.12.2026 поднимает состояние на страницу:
+ * карта только сообщает `toggle-fullscreen`, а фильтр и карточка в
+ * полноэкранном режиме рисуются страницей поверх карты.
  */
-const props = defineProps<{
-  features: GeoFeature[]
-  /** Трек, на который нужно перейти (ссылка из уведомления). */
-  focus?: GeoFeature | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    features: GeoFeature[]
+    /** Трек, на который нужно перейти (ссылка из уведомления). */
+    focus?: GeoFeature | null
+    /** Развёрнута ли карта страницей на весь экран. */
+    fullscreen?: boolean
+  }>(),
+  { focus: null, fullscreen: false },
+)
 
 const emit = defineEmits<{
   (event: 'bbox-change', bbox: GeoBbox): void
   (event: 'select', feature: GeoFeature): void
+  (event: 'toggle-fullscreen'): void
 }>()
 
 const container = ref<HTMLDivElement | null>(null)
-/** Карта на весь экран (15.12.2026): кнопка на карте и Escape для выхода. */
-const fullscreen = ref(false)
-let previousBodyOverflow = ''
 
 /** Карта и слой объектов — не реактивные значения, обычные переменные setup. */
 let map: L.Map | null = null
@@ -51,15 +60,6 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
-}
-
-function toggleFullscreen(): void {
-  fullscreen.value = !fullscreen.value
-  void nextTick(() => map?.invalidateSize())
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && fullscreen.value) toggleFullscreen()
 }
 
 function emitBbox(): void {
@@ -109,6 +109,25 @@ function drawFeatures(): void {
 
     if (feature.geometry.type === 'Point') {
       const [lon, lat] = feature.geometry.coordinates
+      const iconHtml = geoPointIconHtml(feature.properties.type.icon, color)
+
+      if (iconHtml !== null) {
+        const icon = L.divIcon({
+          className: 'geo-type-marker',
+          html: iconHtml,
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+          tooltipAnchor: [0, -16],
+        })
+        const marker = L.marker([lat, lon], { icon })
+        marker.bindTooltip(escapeHtml(feature.properties.name), {
+          direction: 'top',
+        })
+        marker.on('click', () => emit('select', feature))
+        marker.addTo(featureLayer)
+        continue
+      }
+
       const marker = L.circleMarker([lat, lon], {
         radius: 8,
         color: '#ffffff',
@@ -181,25 +200,20 @@ onMounted(() => {
   drawFeatures()
   emitBbox()
   focusOn(props.focus)
-  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown)
-  document.body.style.overflow = previousBodyOverflow
   map?.remove()
   map = null
   featureLayer = null
 })
 
-watch(fullscreen, (value) => {
-  if (value) {
-    previousBodyOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-  } else {
-    document.body.style.overflow = previousBodyOverflow
-  }
-})
+watch(
+  () => props.fullscreen,
+  () => {
+    void nextTick(() => map?.invalidateSize())
+  },
+)
 
 watch(
   () => props.features,
@@ -215,8 +229,8 @@ watch(
 <template>
   <div
     :class="
-      fullscreen
-        ? 'fixed inset-0 z-[3000] h-screen w-screen overflow-hidden bg-surface'
+      props.fullscreen
+        ? 'relative h-full w-full overflow-hidden bg-surface'
         : 'relative h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface'
     "
     data-test="geo-map"
@@ -227,13 +241,13 @@ watch(
       type="button"
       class="absolute bottom-2 right-2 z-[1000] rounded-lg border border-border bg-surface/95 px-2.5 py-1.5 text-xs font-medium text-text shadow-sm transition-colors hover:bg-surface"
       :aria-label="
-        fullscreen ? 'Свернуть карту' : 'Развернуть карту на весь экран'
+        props.fullscreen ? 'Свернуть карту' : 'Развернуть карту на весь экран'
       "
-      :title="fullscreen ? 'Свернуть карту' : 'Развернуть на весь экран'"
+      :title="props.fullscreen ? 'Свернуть карту' : 'Развернуть на весь экран'"
       data-test="geo-fullscreen"
-      @click.stop="toggleFullscreen"
+      @click.stop="emit('toggle-fullscreen')"
     >
-      {{ fullscreen ? 'Свернуть' : 'На весь экран' }}
+      {{ props.fullscreen ? 'Свернуть' : 'На весь экран' }}
     </button>
   </div>
 </template>

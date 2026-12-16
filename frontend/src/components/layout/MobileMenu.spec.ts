@@ -159,13 +159,13 @@ describe('MobileMenu', () => {
     expect(wrapper.get('[data-test="mobile-menu-title"]').text()).toBe('Разделы сайта')
     expect(wrapper.findAll('[data-test="mobile-menu-link"]')).toHaveLength(11)
     expect(wrapper.text()).toContain('Походы')
-    expect(wrapper.text()).toContain('Треки и маршруты')
+    expect(wrapper.text()).toContain('Тропы')
     expect(wrapper.text()).toContain('Объекты')
     expect(wrapper.text()).toContain('Настройки')
     expect(wrapper.text()).not.toContain('Главная')
   })
 
-  it('«Треки и маршруты» в гамбургере стоят сразу после «Походов»', async () => {
+  it('«Тропы» в гамбургере стоят сразу после «Походов»', async () => {
     const { wrapper } = await mountMenu()
     await openMenu(wrapper)
 
@@ -173,11 +173,11 @@ describe('MobileMenu', () => {
       .findAll('[data-test="mobile-menu-link"]')
       .map((link) => link.text())
     expect(labels[0]).toBe('Профиль')
-    expect(labels.indexOf('Треки и маршруты')).toBe(labels.indexOf('Походы') + 1)
+    expect(labels.indexOf('Тропы')).toBe(labels.indexOf('Походы') + 1)
 
     const tracks = wrapper
       .findAll('[data-test="mobile-menu-link"]')
-      .find((link) => link.text() === 'Треки и маршруты')
+      .find((link) => link.text() === 'Тропы')
     expect(tracks?.attributes('href')).toBe('/tracks')
   })
 
@@ -213,7 +213,7 @@ describe('MobileMenu', () => {
       .findAll('[data-test="mobile-menu-link"]')
       .map((link) => link.text())
     expect(labels).toEqual(['Походы'])
-    expect(wrapper.text()).not.toContain('Треки и маршруты')
+    expect(wrapper.text()).not.toContain('Тропы')
   })
 
   it('по кнопке похода показывает вкладки похода, а не разделы сайта', async () => {

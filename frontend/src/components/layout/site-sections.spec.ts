@@ -17,13 +17,13 @@ describe('site-sections: разделы сайта', () => {
     expect(paths).not.toContain('/')
   })
 
-  it('пункт «Треки и маршруты» идёт сразу после «Походов»', () => {
+  it('пункт «Тропы» идёт сразу после «Походов»', () => {
     const trips = SITE_SECTIONS.findIndex((section) => section.to === '/trips')
     const tracks = SITE_SECTIONS.findIndex((section) => section.to === '/tracks')
 
     expect(tracks).toBe(trips + 1)
     expect(SITE_SECTIONS[tracks]).toMatchObject({
-      label: 'Треки и маршруты',
+      label: 'Тропы',
       icon: 'tracks',
     })
   })

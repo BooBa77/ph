@@ -4,12 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GeoFeature } from '@/types/geo'
 
 /**
- * Карта гео-объектов (15.12.2026).
+ * Карта гео-объектов (15.12.2026; иконки точек и полноэкранный режим —
+ * 16.12.2026).
  *
- * Leaflet в jsdom не работает (нет размеров и тайлов), поэтому здесь
- * подменён небольшим двойником: он запоминает вызовы, а тест сам дёргает
- * обработчики клика и moveend. Проверяем то, что действительно наше:
- * подложки с атрибуцией, отрисовку точек/линий и события наружу.
+ * Leaflet в jsdom не работает, поэтому подменён небольшим двойником.
+ * Проверяем: подложки с атрибуцией, иконки точек через divIcon по `icon`
+ * (и прежний кружок для неизвестного/пустого), линии, события наружу и
+ * кнопку полноэкранного режима (состояние теперь на странице).
  */
 const leaflet = vi.hoisted(() => {
   const handlers = new Map<string, () => void>()
@@ -34,22 +35,38 @@ const leaflet = vi.hoisted(() => {
   }
   layerGroup.addTo.mockReturnValue(layerGroup)
 
-  const circleMarker = vi.fn((coords: unknown, options: unknown) => {
-    const marker = {
+  const clickable = (
+    coords: unknown,
+    options: unknown,
+  ): {
+    coords: unknown
+    options: unknown
+    handler: null | (() => void)
+    bindTooltip: ReturnType<typeof vi.fn>
+    on: ReturnType<typeof vi.fn>
+    addTo: ReturnType<typeof vi.fn>
+  } => {
+    const item = {
       coords,
       options,
       handler: null as null | (() => void),
       bindTooltip: vi.fn(),
       on: vi.fn((event: string, handler: () => void) => {
-        if (event === 'click') marker.handler = handler
-        return marker
+        if (event === 'click') item.handler = handler
+        return item
       }),
       addTo: vi.fn(),
     }
-    marker.addTo.mockReturnValue(marker)
-    return marker
-  })
+    item.addTo.mockReturnValue(item)
+    return item
+  }
 
+  const circleMarker = vi.fn((coords: unknown, options: unknown) =>
+    clickable(coords, options),
+  )
+  const marker = vi.fn((coords: unknown, options: unknown) =>
+    clickable(coords, options),
+  )
   const polyline = vi.fn((points: unknown, options: unknown) => {
     const line = {
       points,
@@ -72,6 +89,7 @@ const leaflet = vi.hoisted(() => {
   }))
 
   const layersControl = { addTo: vi.fn() }
+  const divIcon = vi.fn((options: unknown) => ({ options }))
 
   const L = {
     map: vi.fn(() => map),
@@ -81,7 +99,9 @@ const leaflet = vi.hoisted(() => {
     },
     layerGroup: vi.fn(() => layerGroup),
     circleMarker,
+    marker,
     polyline,
+    divIcon,
   }
 
   return {
@@ -90,9 +110,11 @@ const leaflet = vi.hoisted(() => {
     handlers,
     layerGroup,
     circleMarker,
+    marker,
     polyline,
     tileLayer,
     layersControl,
+    divIcon,
   }
 })
 
@@ -120,6 +142,7 @@ function feature(overrides: Partial<GeoFeature> = {}): GeoFeature {
       createdAt: '2026-11-21T01:30:00.000Z',
       updatedAt: '2026-11-21T01:30:00.000Z',
       description: 'Тёплая изба',
+      lengthMeters: null,
       photos: [],
       photoItems: [],
       review: null,
@@ -160,7 +183,7 @@ describe('GeoMap', () => {
     ])
   })
 
-  it('рисует точку кружком и линию полилинией, клик отдаёт объект', async () => {
+  it('точку с известной иконкой рисует divIcon, линию — полилинией', () => {
     const point = feature()
     const line = feature({
       id: '2',
@@ -183,15 +206,28 @@ describe('GeoMap', () => {
           color: '#b45309',
           sortOrder: 10,
         },
+        lengthMeters: 1000,
       },
     })
 
     const wrapper = mount(GeoMap, { props: { features: [point, line] } })
 
-    expect(leaflet.circleMarker).toHaveBeenCalledWith(
-      [53.05, 106.9],
-      expect.objectContaining({ fillColor: '#92400e' }),
+    expect(leaflet.divIcon).toHaveBeenCalledWith(
+      expect.objectContaining({
+        html: expect.stringContaining('<svg'),
+        iconSize: [32, 32],
+      }),
     )
+    const iconHtml = String(
+      (leaflet.divIcon.mock.calls[0]?.[0] as { html: string }).html,
+    )
+    expect(iconHtml).toContain('border:2px solid #92400e')
+    expect(iconHtml).toContain('stroke-width="2"')
+    expect(leaflet.marker).toHaveBeenCalledWith(
+      [53.05, 106.9],
+      expect.anything(),
+    )
+    expect(leaflet.circleMarker).not.toHaveBeenCalled()
     expect(leaflet.polyline).toHaveBeenCalledWith(
       [
         [51.87, 105.07],
@@ -200,20 +236,39 @@ describe('GeoMap', () => {
       expect.objectContaining({ color: '#b45309' }),
     )
 
-    // Имя с угловыми скобками в подсказку попадает экранированным.
-    const marker = leaflet.circleMarker.mock.results[0]?.value as {
+    const markerMock = leaflet.marker.mock.results[0]?.value as {
       bindTooltip: ReturnType<typeof vi.fn>
       handler: null | (() => void)
     }
-    expect(marker.bindTooltip.mock.calls[0]?.[0]).toBe('Изба')
+    expect(markerMock.bindTooltip.mock.calls[0]?.[0]).toBe('Изба')
 
     const lineMock = leaflet.polyline.mock.results[0]?.value as {
       handler: null | (() => void)
     }
     lineMock.handler?.()
-
     const selected = wrapper.emitted('select')?.[0]?.[0] as GeoFeature
     expect(selected.id).toBe('2')
+  })
+
+  it('неизвестная или пустая иконка точки — прежний цветной кружок', () => {
+    const unknown = feature({
+      properties: {
+        ...feature().properties,
+        name: 'Неизвестная точка',
+        type: {
+          ...feature().properties.type,
+          code: 'custom',
+          icon: 'unknown-icon',
+        },
+      },
+    })
+    mount(GeoMap, { props: { features: [unknown] } })
+
+    expect(leaflet.divIcon).not.toHaveBeenCalled()
+    expect(leaflet.circleMarker).toHaveBeenCalledWith(
+      [53.05, 106.9],
+      expect.objectContaining({ fillColor: '#92400e' }),
+    )
   })
 
   it('после pan/zoom отдаёт новый bbox', async () => {
@@ -234,24 +289,20 @@ describe('GeoMap', () => {
     })
   })
 
-  it('кнопка включает и выключает полноэкранный режим карты', async () => {
+  it('кнопка сообщает о переключении полноэкранного режима наружу', async () => {
     const wrapper = mount(GeoMap, { props: { features: [] } })
     expect(wrapper.find('[data-test="geo-map"]').classes()).not.toContain(
       'fixed',
     )
 
     await wrapper.find('[data-test="geo-fullscreen"]').trigger('click')
-    await flushPromises()
+    expect(wrapper.emitted('toggle-fullscreen')).toHaveLength(1)
 
-    expect(wrapper.find('[data-test="geo-map"]').classes()).toContain('fixed')
+    await wrapper.setProps({ fullscreen: true })
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-map"]').classes()).toContain('h-full')
     expect(leaflet.map.invalidateSize).toHaveBeenCalled()
     expect(wrapper.find('[data-test="geo-fullscreen"]').text()).toBe('Свернуть')
-
-    await wrapper.find('[data-test="geo-fullscreen"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-test="geo-map"]').classes()).not.toContain(
-      'fixed',
-    )
   })
 
   it('при смене features перерисовывает слой', async () => {
@@ -263,6 +314,6 @@ describe('GeoMap', () => {
     expect(leaflet.layerGroup.clearLayers.mock.calls.length).toBeGreaterThan(
       clearBefore,
     )
-    expect(leaflet.circleMarker).toHaveBeenCalledTimes(1)
+    expect(leaflet.marker).toHaveBeenCalledTimes(1)
   })
 })
