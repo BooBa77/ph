@@ -95,7 +95,7 @@ export function renderGeoGpx(objects: readonly GeoGpxObject[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="PeakHunter" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata>
-    <name>PeakHunter — Треки и маршруты</name>
+    <name>PeakHunter — Тропы</name>
     <desc>Объектов: ${objects.length}</desc>
   </metadata>
 ${parts.join('\n')}${parts.length > 0 ? '\n' : ''}</gpx>

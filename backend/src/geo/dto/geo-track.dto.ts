@@ -40,4 +40,13 @@ export class GeoTrackInputDto {
   @IsString()
   @MaxLength(500)
   removePhotoIds?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Имя (или номер с нуля) фото из KMZ, которое прикрепить к треку; остальные не берутся',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  kmzPhoto?: string;
 }

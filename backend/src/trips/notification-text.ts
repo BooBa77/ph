@@ -73,6 +73,9 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   geo_track_deleted: 3,
   geo_track_delete_declined: 3,
   geo_track_delete_expired: 3,
+  // «Просит обратить внимание» (16.12.2026): к топографам, приоритет выше
+  // обычных информационных карточек — стоит рядом с запросом проверить.
+  geo_track_attention: 8,
 };
 
 /** Приоритет вида; незнакомый вид — 5 («средний»). */

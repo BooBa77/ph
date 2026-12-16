@@ -27,4 +27,29 @@ export class GeoQueryDto {
   @IsString()
   @MaxLength(500)
   types?: string;
+
+  @ApiPropertyOptional({
+    description: 'Id авторов через запятую; пусто — все авторы',
+    example: '00000000-0000-4000-8000-000000000001',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  authors?: string;
+
+  @ApiPropertyOptional({
+    description: 'Экспорт KML: `1` — встроить фото точечных объектов',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  photos?: string;
+
+  @ApiPropertyOptional({
+    description: 'Послойный экспорт: формат `gpx` или `kml`',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  format?: string;
 }

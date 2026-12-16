@@ -68,6 +68,9 @@ export const NOTIFICATION_KINDS = [
   'geo_track_deleted',
   'geo_track_delete_declined',
   'geo_track_delete_expired',
+  // «Обратить внимание» в чате трека (16.12.2026): карточка в общей секции
+  // geo, обновляется по ключу получатель+трек, а не плодит дубли.
+  'geo_track_attention',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];

@@ -20,7 +20,8 @@ import type {
   UpdateTripTrackDto,
 } from './dto/trip-tracks.dto';
 import type { Trip } from './entities/trip.entity';
-import { parseTrackGpx, parseUploadedGpx, renderTrackGpx } from './trip-tracks.gpx';
+import { parseTrackGpx, renderTrackGpx } from './trip-tracks.gpx';
+import { parseTrackFile } from './track-file';
 import {
   buildTracksMapUrl,
   buildTracksMapUrlFromGeometry,
@@ -224,20 +225,23 @@ export class TripTracksService {
     }
 
     const name = normalizeName(rawName ?? '');
-    const text = file.toString('utf8');
 
-    if (!/<gpx[\s>]/i.test(text)) {
+    // 16.12.2026: файл трека читаем не только из GPX, но и из KML/KMZ.
+    // Из KMZ берём только геометрию: фото в походах не используются.
+    let parsed;
+    try {
+      parsed = parseTrackFile(file, rawName ?? '');
+    } catch (error) {
       throw new BadRequestException(
-        'Это не GPX-файл: нужен файл с расширением .gpx',
+        error instanceof Error ? error.message : 'Не удалось прочитать файл трека',
       );
     }
-
-    const segments = parseUploadedGpx(text);
+    const segments = parsed.segments;
     const points = segments.reduce((sum, segment) => sum + segment.length, 0);
 
     if (points < 2) {
       throw new BadRequestException(
-        'В GPX не нашлось трека: нужны хотя бы две точки',
+        'В треке не нашлось линии: нужны хотя бы две точки',
       );
     }
 

@@ -136,6 +136,7 @@ const GEO_TRACK_KINDS: readonly NotificationKind[] = [
   'geo_track_deleted',
   'geo_track_delete_declined',
   'geo_track_delete_expired',
+  'geo_track_attention',
 ];
 
 function isGeoTrackKind(kind: NotificationKind): boolean {
@@ -1792,6 +1793,44 @@ export class NotificationsService {
         dedupKey: `geo_track_delete_declined:${params.requestId}:${recipientId}`,
         geoObjectId: params.geoObjectId,
         subjectUserId: params.actorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /**
+   * «Просит обратить внимание» (16.12.2026).
+   *
+   * Карточка уходит топографам в общую секцию geo. Ключ дедупликации —
+   * получатель и трек: повторные нажатия обновляют ту же карточку
+   * (`updated_at` сдвигается, карточка всплывает наверх), а не плодят
+   * бесконечные дубли. Получателей выбирает сервис гео-слоя.
+   */
+  async notifyGeoAttention(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      requesterUserId: string;
+      requesterName: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_attention',
+        title: 'Просят обратить внимание',
+        announce: `Трек «${params.trackName}»: просят обратить внимание`,
+        body:
+          `${params.requesterName} просит обратить внимание на ` +
+          `«${params.trackName}».`,
+        dedupKey: `geo_track_attention:${params.geoObjectId}:${recipientId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.requesterUserId,
       });
     }
 

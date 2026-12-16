@@ -24,11 +24,17 @@ import { NotificationsService } from '../trips/notifications.service';
 import { NakarteTrackService } from '../trips/nakarte-track';
 import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
-import { parseUploadedGpx } from '../trips/trip-tracks.gpx';
+import {
+  isKmzBuffer,
+  parseTrackFile,
+  buildZip,
+  type TrackFilePhoto,
+} from '../trips/track-file';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { renderGeoGpx } from './geo-gpx';
+import { renderGeoKml, type GeoKmlObject } from './geo-kml';
 import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
@@ -57,10 +63,16 @@ const REVIEW_SWEEP_MS = 5 * 60 * 1000;
 const GEO_MESSAGE_LIMIT = 200;
 const GEO_MESSAGE_MAX_LENGTH = 2000;
 
-/** Предел фото у одного трека и параметры их обработки. */
+/**
+ * Предел фото у одного трека и параметры их обработки.
+ *
+ * С 16.12.2026 новые фото ужимаются до 400×225 (WebP q82) с сохранением
+ * пропорций (`fit: inside`, без обрезки): фото тропы в карточке — превью,
+ * а не полноразмерная фотография, и место в upload-хранилище дороже.
+ */
 const MAX_GEO_PHOTOS = 10;
-const GEO_PHOTO_MAX_WIDTH = 1280;
-const GEO_PHOTO_MAX_HEIGHT = 900;
+const GEO_PHOTO_MAX_WIDTH = 400;
+const GEO_PHOTO_MAX_HEIGHT = 225;
 const GEO_PHOTO_QUALITY = 82;
 
 /** Тексты ошибок формата — как у фото походов, чтобы человек понял. */
@@ -99,6 +111,7 @@ interface FeatureRow {
   color: string;
   sort_order: number;
   geometry: string;
+  length_m: string | number | null;
   approved_at: Date | string | null;
   approved_by_user_id: string | null;
   approved_by_name: string | null;
@@ -130,6 +143,7 @@ interface Assignee {
 interface MessageRow {
   id: string;
   body: string;
+  kind: 'user' | 'system';
   created_at: Date | string;
   author_id: string;
   author_name: string;
@@ -193,8 +207,37 @@ export function parseTypeCodes(raw: string | undefined): string[] | null {
   return [...new Set(codes)];
 }
 
+/**
+ * Разобрать id авторов через запятую (16.12.2026).
+ *
+ * Пустой список — фильтра нет (все авторы). Не-uuid — понятная ошибка:
+ * параметр приходит из URL, а не из формы, и молча терять фильтр нельзя.
+ */
+export function parseAuthorIds(raw: string | undefined): string[] | null {
+  if (raw === undefined) return null;
+  const ids = raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  if (ids.length === 0) return null;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (ids.some((id) => !uuid.test(id))) {
+    throw new BadRequestException('Некорректный id автора в фильтре');
+  }
+  return [...new Set(ids.map((id) => id.toLowerCase()))];
+}
+
 const toIso = (value: Date | string): string =>
   value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+
+/** Метка времени для имён послойного экспорта: `YYYYMMDDHHmm`, одна на пакет. */
+function exportStamp(now: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return (
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `${pad(now.getHours())}${pad(now.getMinutes())}`
+  );
+}
 
 /**
  * Чтение и приёмка гео-слоя «Треки и маршруты» (15.12.2026).
@@ -255,11 +298,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  /** Объекты, пересекающие окно, с учётом фильтра типов. */
+  /** Объекты, пересекающие окно, с учётом фильтров типов и авторов. */
   async listObjects(query: GeoQueryDto): Promise<GeoFeatureCollectionDto> {
     const bbox = parseBbox(query.bbox);
     const typeCodes = parseTypeCodes(query.types);
-    const features = await this.selectFeatures(bbox, typeCodes);
+    const authorIds = parseAuthorIds(query.authors);
+    const features = await this.selectFeatures(bbox, typeCodes, authorIds);
 
     return { type: 'FeatureCollection', features };
   }
@@ -284,18 +328,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * откроется на телефоне или в навигаторе.
    */
   async exportGpx(query: GeoQueryDto): Promise<string> {
-    const bbox = parseBbox(query.bbox);
-    const typeCodes = parseTypeCodes(query.types);
-    const features = await this.selectFeatures(bbox, typeCodes);
-
-    if (features.length > MAX_EXPORT_OBJECTS) {
-      throw new PayloadTooLargeException(
-        `В видимой области ${features.length} объектов — больше предела ` +
-          `${MAX_EXPORT_OBJECTS} для одного GPX. Приблизьте карту или ` +
-          'снимите часть фильтров.',
-      );
-    }
-
+    const features = await this.selectForExport(query);
     return renderGeoGpx(
       features.map((feature) => ({
         name: feature.properties.name,
@@ -304,6 +337,117 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         geometry: feature.geometry,
       })),
     );
+  }
+
+  /**
+   * Один KML по объектам окна и фильтров (16.12.2026).
+   *
+   * При `withPhotos` в description точек встраиваются их фото data-URI;
+   * фото треков (линий) не выгружаются — решение заказчика.
+   */
+  async exportKml(
+    query: GeoQueryDto,
+    withPhotos: boolean,
+  ): Promise<string> {
+    const features = await this.selectForExport(query);
+    return renderGeoKml(await this.toKmlObjects(features, withPhotos));
+  }
+
+  /**
+   * Послойный экспорт: отдельный файл на каждый непустой тип в одном ZIP.
+   *
+   * Имя пакета — `ph_YYYYMMDDHHmm.zip`, файлы внутри — с тем же временем:
+   * `ph_YYYYMMDDHHmm_<тип>.<gpx|kml>`. Пустые типы файлов не создают.
+   * Возвращается ZIP, а не несколько загрузок подряд: браузеры блокируют
+   * пачку скачиваний, а один архив — предсказуемо.
+   */
+  async exportLayered(
+    query: GeoQueryDto,
+    format: 'gpx' | 'kml',
+    withPhotos: boolean,
+  ): Promise<{ filename: string; data: Buffer }> {
+    const features = await this.selectForExport(query);
+    const stamp = exportStamp(new Date());
+    const byType = new Map<
+      string,
+      { sortOrder: number; typeName: string; features: typeof features }
+    >();
+    for (const feature of features) {
+      const type = feature.properties.type;
+      const group = byType.get(type.code) ?? {
+        sortOrder: type.sortOrder,
+        typeName: type.name,
+        features: [],
+      };
+      group.features.push(feature);
+      byType.set(type.code, group);
+    }
+
+    const files: Array<{ name: string; data: Buffer }> = [];
+    for (const [code, group] of [...byType.entries()].sort(
+      (left, right) => left[1].sortOrder - right[1].sortOrder,
+    )) {
+      if (group.features.length === 0) continue;
+      const content =
+        format === 'gpx'
+          ? renderGeoGpx(
+              group.features.map((feature) => ({
+                name: feature.properties.name,
+                description: feature.properties.description,
+                typeName: feature.properties.type.name,
+                geometry: feature.geometry,
+              })),
+            )
+          : renderGeoKml(await this.toKmlObjects(group.features, withPhotos));
+      files.push({
+        name: `ph_${stamp}_${code}.${format}`,
+        data: Buffer.from(content, 'utf8'),
+      });
+    }
+
+    return { filename: `ph_${stamp}.zip`, data: buildZip(files) };
+  }
+
+  /** Выборка для экспорта с общим пределом 500 объектов. */
+  private async selectForExport(query: GeoQueryDto): Promise<GeoFeatureDto[]> {
+    const bbox = parseBbox(query.bbox);
+    const typeCodes = parseTypeCodes(query.types);
+    const authorIds = parseAuthorIds(query.authors);
+    const features = await this.selectFeatures(bbox, typeCodes, authorIds);
+
+    if (features.length > MAX_EXPORT_OBJECTS) {
+      throw new PayloadTooLargeException(
+        `В видимой области ${features.length} объектов — больше предела ` +
+          `${MAX_EXPORT_OBJECTS} для одного экспорта. Приблизьте карту или ` +
+          'снимите часть фильтров.',
+      );
+    }
+    return features;
+  }
+
+  /** Объекты для KML: фото читаем только у точек и только по просьбе. */
+  private async toKmlObjects(
+    features: readonly GeoFeatureDto[],
+    withPhotos: boolean,
+  ): Promise<GeoKmlObject[]> {
+    const result: GeoKmlObject[] = [];
+    for (const feature of features) {
+      const photos: Array<{ mime: string; data: Buffer }> = [];
+      if (withPhotos && feature.geometry.type === 'Point') {
+        for (const photo of feature.properties.photoItems) {
+          const data = await this.storage.readGeoPhoto(photo.url);
+          if (data !== null) photos.push({ mime: 'image/webp', data });
+        }
+      }
+      result.push({
+        name: feature.properties.name,
+        description: feature.properties.description,
+        typeName: feature.properties.type.name,
+        geometry: feature.geometry,
+        photos,
+      });
+    }
+    return result;
   }
 
   /** Создать трек и сразу опубликовать его. */
@@ -318,19 +462,25 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const type = await this.assertLineType(dto.typeCode);
     const name = this.normalizeName(dto.name, type.name);
     const description = this.normalizeDescriptionForCreate(dto.description);
-    const geometry = await this.resolveLineGeometry(
+    const resolved = await this.resolveTrackSource(
       dto.nakarteUrl,
       files.file?.[0],
     );
+    const geometry = resolved.geometry;
     const photoFiles = files.photos ?? [];
-    if (photoFiles.length > MAX_GEO_PHOTOS) {
+    const kmzPhoto =
+      resolved.source === 'kmz'
+        ? this.pickKmzPhoto(resolved.photos, dto.kmzPhoto)
+        : null;
+    if (photoFiles.length + (kmzPhoto ? 1 : 0) > MAX_GEO_PHOTOS) {
       throw new BadRequestException(
         `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
       );
     }
-    const processedPhotos = await Promise.all(
-      photoFiles.map((file) => this.processPhoto(file)),
-    );
+    const processedPhotos = await Promise.all([
+      ...(kmzPhoto ? [this.processPhoto(this.kmzPhotoFile(kmzPhoto))] : []),
+      ...photoFiles.map((file) => this.processPhoto(file)),
+    ]);
 
     const authorName = await this.userName(this.dataSource.manager, userId);
     const savedPhotoUrls: string[] = [];
@@ -379,7 +529,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           geoObjectName: name,
           details: {
             typeCode: type.code,
-            source: files.file?.[0] ? 'gpx' : 'nakarte',
+            source: resolved.source,
           },
         });
         await this.writeReviewAssigned(
@@ -414,7 +564,16 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return this.getObject(createdId!);
   }
 
-  /** Правка своего трека до утверждения. */
+  /**
+   * Правка трека (16.12.2026).
+   *
+   * Автор правит свой трек только до утверждения и может менять всё,
+   * включая геометрию. Топограф может править утверждённый трек — только
+   * семантику: название, тип, описание и фото. Геометрия утверждённого
+   * неизменна, GPX/KML/nakarte не принимаются. Автор после утверждения
+   * по-прежнему не редактирует. Каждая правка топографом пишется в
+   * project_history и системным сообщением в чат — по одному на поле.
+   */
   async updateTrack(
     userId: string,
     id: string,
@@ -438,10 +597,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         review_round: number;
         type_id: string;
         geometry_kind: GeoGeometryKind;
+        type_name: string;
       }>
     >(
       `SELECT g.id, g.name, g.description, g.author_user_id, g.approved_at,
-              g.review_round, g.type_id, t.geometry_kind
+              g.review_round, g.type_id, t.geometry_kind, t.name AS type_name
          FROM geo_objects g
          JOIN geo_types t ON t.id = g.type_id
         WHERE g.id = $1`,
@@ -449,17 +609,36 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     );
     const current = currentRows[0];
     if (!current) throw new NotFoundException('Трек не найден');
-    if (current.author_user_id !== userId) {
-      throw new ForbiddenException('Это не ваш трек');
-    }
     if (current.geometry_kind !== 'line') {
       throw new BadRequestException('Редактировать можно только трек');
     }
-    if (current.approved_at !== null) {
-      throw new ConflictException('Утверждённый трек редактировать нельзя');
+
+    let semanticOnly = false;
+    if (current.author_user_id === userId) {
+      if (current.approved_at !== null) {
+        throw new ConflictException('Утверждённый трек редактировать нельзя');
+      }
+      if (current.review_round <= 0) {
+        throw new ConflictException('Трек не находится на проверке');
+      }
+    } else {
+      await this.assertGroup(
+        userId,
+        USER_GROUP.topographers,
+        'Это не ваш трек',
+      );
+      if (current.approved_at === null) {
+        throw new ForbiddenException('Это не ваш трек');
+      }
+      semanticOnly = true;
     }
-    if (current.review_round <= 0) {
-      throw new ConflictException('Трек не находится на проверке');
+
+    const hasGeometryInput =
+      (dto.nakarteUrl ?? '').trim() !== '' || files.file?.[0] !== undefined;
+    if (semanticOnly && hasGeometryInput) {
+      throw new BadRequestException(
+        'Геометрия утверждённого трека не меняется: правьте название, тип, описание и фото',
+      );
     }
 
     const type =
@@ -475,10 +654,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         ? this.normalizeDescriptionForCreate(dto.description)
         : current.description;
 
-    const geometry =
-      (dto.nakarteUrl ?? '').trim() !== '' || files.file?.[0] !== undefined
-        ? await this.resolveLineGeometry(dto.nakarteUrl, files.file?.[0])
-        : null;
+    const geometry = !semanticOnly && hasGeometryInput
+      ? (await this.resolveTrackSource(dto.nakarteUrl, files.file?.[0]))
+          .geometry
+      : null;
 
     const removePhotoIds = this.parsePhotoIds(dto.removePhotoIds);
     const newPhotoFiles = files.photos ?? [];
@@ -498,12 +677,15 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.dataSource.transaction(async (manager) => {
         const locked = await manager.query(
-          `SELECT id, approved_at FROM geo_objects WHERE id = $1 FOR UPDATE`,
+          `SELECT id, approved_at, author_user_id FROM geo_objects WHERE id = $1 FOR UPDATE`,
           [id],
         );
         if (locked.length === 0) throw new NotFoundException('Трек не найден');
-        if (locked[0].approved_at !== null) {
+        if (locked[0].approved_at !== null && !semanticOnly) {
           throw new ConflictException('Утверждённый трек редактировать нельзя');
+        }
+        if (locked[0].author_user_id !== userId && !semanticOnly) {
+          throw new ForbiddenException('Это не ваш трек');
         }
 
         if (removePhotoIds.length > 0) {
@@ -563,6 +745,42 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           sortOrder += 1;
         }
 
+        const changedFields: string[] = [];
+        if (name !== current.name) changedFields.push('name');
+        if (type.id !== String(current.type_id)) changedFields.push('type');
+        if ((description ?? null) !== (current.description ?? null)) {
+          changedFields.push('description');
+        }
+        if (removePhotoIds.length > 0) changedFields.push('photosRemoved');
+        if (processedPhotos.length > 0) changedFields.push('photosAdded');
+
+        if (semanticOnly) {
+          const lines: string[] = [];
+          if (changedFields.includes('name')) {
+            lines.push(`изменил название на '${name}'`);
+          }
+          if (changedFields.includes('type')) {
+            lines.push(`изменил тип на '${type.name}'`);
+          }
+          if (changedFields.includes('description')) {
+            lines.push(`изменил описание на '${description ?? ''}'`);
+          }
+          if (
+            changedFields.includes('photosRemoved') ||
+            changedFields.includes('photosAdded')
+          ) {
+            lines.push('изменил фото');
+          }
+          for (const body of lines) {
+            await manager.query(
+              `INSERT INTO geo_object_messages
+                 (geo_object_id, author_user_id, body, kind)
+               VALUES ($1, $2, $3, 'system')`,
+              [id, userId, body],
+            );
+          }
+        }
+
         await this.writeHistory(manager, {
           event: 'geo_track_updated',
           actorUserId: userId,
@@ -573,6 +791,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
             geometryChanged: geometry !== null,
             photosAdded: processedPhotos.length,
             photosRemoved: removePhotoIds.length,
+            changedFields,
+            editedBy: semanticOnly ? 'topographer' : 'author',
           },
         });
       });
@@ -589,6 +809,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     return this.getObject(id);
   }
+
 
   /** Утвердить трек: любой один назначенный топограф. */
   async approveTrack(userId: string, id: string): Promise<GeoFeatureDto> {
@@ -785,8 +1006,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    *
    * Кнопка удаления у топографа не удаляет трек сразу: запрос уходит
    * топографу, который утвердил трек, и тому даётся неделя на ответ.
-   * Автор получает уведомление о самом запросе. Если запрос отправил тот же
-   * человек, кто утверждал трек, ждать некого — удаляем сразу.
+   * Автор получает уведомление о самом запросе. Даже если запрос отправил
+   * сам утвердивший, трек не удаляется сразу: подтверждение — отдельным
+   * действием по карточке (16.12.2026).
    */
   async requestDeletion(userId: string, id: string): Promise<void> {
     await this.assertGroup(
@@ -844,18 +1066,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException('Запрос на удаление уже отправлен');
       }
 
-      if (row.approved_by_user_id === userId) {
-        notified = await this.deleteTrackAndNotify(manager, {
-          id,
-          name: row.name,
-          authorUserId: row.author_user_id,
-          actorUserId: userId,
-          actorName,
-          photoUrls,
-          eventDetails: { reason: 'approver' },
-        });
-        return;
-      }
 
       const inserted = await manager.query(
         `INSERT INTO geo_delete_requests
@@ -1240,6 +1450,177 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     ];
   }
 
+  /**
+   * «Просит обратить внимание» (16.12.2026).
+   *
+   * Доступно любому авторизованному, кто видит чат. Получатели:
+   * - неутверждённый трек — назначенные топографы текущего круга;
+   * - утверждённый — новый случайный круг до трёх топографов, кроме автора,
+   *   утвердившего и самого просящего; по возможности не из прежних кругов.
+   * Повторное нажатие обновляет карточку получателя (dedupKey), а не
+   * плодит дубли. Событие пишется в project_history.
+   */
+  async requestAttention(
+    userId: string,
+    id: string,
+  ): Promise<{ recipients: number }> {
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+
+    const rows = await this.dataSource.query<
+      Array<{
+        id: string;
+        name: string;
+        author_user_id: string;
+        approved_at: Date | null;
+        approved_by_user_id: string | null;
+        review_round: number;
+        geometry_kind: GeoGeometryKind;
+      }>
+    >(
+      `SELECT g.id, g.name, g.author_user_id, g.approved_at,
+              g.approved_by_user_id, g.review_round, t.geometry_kind
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [id],
+    );
+    const track = rows[0];
+    if (!track) throw new NotFoundException('Трек не найден');
+    if (track.geometry_kind !== 'line') {
+      throw new BadRequestException('Обратить внимание можно только у трека');
+    }
+
+    let recipientRows: Array<{ id: string }>;
+    if (track.approved_at === null) {
+      recipientRows = await this.dataSource.query<Array<{ id: string }>>(
+        `SELECT DISTINCT r.user_id::text AS id
+           FROM geo_review_assignments r
+           JOIN users u ON u.id = r.user_id
+          WHERE r.geo_object_id = $1
+            AND r.round = $2
+            AND u.deleted_at IS NULL
+            AND u.id <> $3`,
+        [id, track.review_round, userId],
+      );
+    } else {
+      const excluded = [userId, track.author_user_id];
+      if (track.approved_by_user_id !== null) {
+        excluded.push(track.approved_by_user_id);
+      }
+      recipientRows = await this.dataSource.query<Array<{ id: string }>>(
+        `SELECT u.id::text AS id
+           FROM user_group_members m
+           JOIN users u ON u.id = m.user_id
+          WHERE m.group_code = $1
+            AND u.deleted_at IS NULL
+            AND u.is_virtual = false
+            AND NOT (u.id = ANY($2::uuid[]))
+          ORDER BY (u.id IN (
+            SELECT r.user_id FROM geo_review_assignments r
+             WHERE r.geo_object_id = $3
+          )) ASC, random()
+          LIMIT 3`,
+        [USER_GROUP.topographers, excluded, id],
+      );
+    }
+
+    const recipientIds = [...new Set(recipientRows.map((row) => row.id))];
+    if (recipientIds.length === 0) {
+      throw new ConflictException(
+        track.approved_at === null
+          ? 'У трека нет назначенных топографов — обратить внимание некому'
+          : 'Нет топографов, которым можно отправить запрос',
+      );
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let notified: string[] = [];
+    await this.dataSource.transaction(async (manager) => {
+      notified = await this.notifications.notifyGeoAttention(manager, {
+        geoObjectId: id,
+        trackName: track.name,
+        requesterUserId: userId,
+        requesterName: actorName,
+        recipientIds,
+      });
+      await this.writeHistory(manager, {
+        event: 'geo_track_attention',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: track.name,
+        details: {
+          geoObjectId: id,
+          approved: track.approved_at !== null,
+          round: track.review_round,
+          recipientIds,
+        },
+      });
+    });
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    return { recipients: notified.length };
+  }
+
+  /**
+   * Осмотр KMZ до загрузки (16.12.2026): какие в архиве фото и есть ли
+   * линия трека. Возвращаем имена и маленькие превью (WebP data-URI),
+   * чтобы форма дала выбрать одно фото; сами файлы не сохраняются.
+   */
+  async inspectKmz(
+    file: Express.Multer.File | undefined,
+  ): Promise<{
+    photos: Array<{ name: string; preview: string }>;
+    hasLine: boolean;
+  }> {
+    if (!file || !file.buffer) {
+      throw new BadRequestException('Файл KMZ не передан');
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new PayloadTooLargeException('Файл KMZ слишком большой');
+    }
+    if (!isKmzBuffer(file.buffer)) {
+      throw new BadRequestException('Это не KMZ-архив');
+    }
+
+    let parsed;
+    try {
+      parsed = parseTrackFile(file.buffer, file.originalname ?? '');
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Не удалось прочитать KMZ',
+      );
+    }
+
+    const photos: Array<{ name: string; preview: string }> = [];
+    for (const photo of parsed.photos) {
+      try {
+        const preview = await sharp(photo.data, {
+          limitInputPixels: MAX_INPUT_PIXELS,
+        })
+          .rotate()
+          .resize({
+            width: 128,
+            height: 128,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .webp({ quality: 70 })
+          .toBuffer();
+        photos.push({
+          name: photo.name,
+          preview: `data:image/webp;base64,${preview.toString('base64')}`,
+        });
+      } catch {
+        // Битое вложение не показываем и не выбираем.
+      }
+    }
+
+    return { photos, hasLine: parsed.segments.length > 0 };
+  }
+
   /** Сообщения чата трека: новые сверху. */
   async listMessages(objectId: string): Promise<GeoMessageDto[]> {
     if (!/^\d{1,18}$/.test(objectId)) {
@@ -1248,7 +1629,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     await this.assertObjectExists(this.dataSource.manager, objectId);
 
     const rows = await this.dataSource.query<MessageRow[]>(
-      `SELECT m.id::text AS id, m.body, m.created_at,
+      `SELECT m.id::text AS id, m.body, m.kind AS kind, m.created_at,
               u.id::text AS author_id, u.display_name AS author_name,
               u.avatar_url AS author_avatar_url
          FROM geo_object_messages m
@@ -1305,6 +1686,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const row: MessageRow = {
       id: inserted[0]!.id,
       body,
+      kind: 'user',
       created_at: inserted[0]!.created_at,
       author_id: author[0]?.author_id ?? userId,
       author_name: author[0]?.author_name ?? 'Неизвестный',
@@ -1317,6 +1699,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return {
       id: row.id,
       body: row.body,
+      kind: row.kind,
       createdAt: toIso(row.created_at),
       author: {
         id: row.author_id,
@@ -1450,6 +1833,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   private async selectFeatures(
     bbox: GeoBbox,
     typeCodes: string[] | null,
+    authorIds: string[] | null,
   ): Promise<GeoFeatureDto[]> {
     const params: unknown[] = [
       bbox.minLon,
@@ -1457,11 +1841,16 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       bbox.maxLon,
       bbox.maxLat,
     ];
-    let typeFilter = '';
+    const filters: string[] = [];
     if (typeCodes !== null) {
       params.push(typeCodes);
-      typeFilter = ` AND "t"."code" = ANY($5::text[])`;
+      filters.push(`"t"."code" = ANY($${params.length}::text[])`);
     }
+    if (authorIds !== null) {
+      params.push(authorIds);
+      filters.push(`"g"."author_user_id" = ANY($${params.length}::uuid[])`);
+    }
+    const extra = filters.length > 0 ? ` AND ${filters.join(' AND ')}` : '';
 
     return this.featuresByWhere(
       `ST_Intersects(
@@ -1473,7 +1862,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           $4::double precision,
           4326
         )
-      )${typeFilter}`,
+      )${extra}`,
       params,
     );
   }
@@ -1505,7 +1894,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         "ab"."avatar_url" AS "approved_by_avatar_url",
         "g"."review_round" AS "review_round",
         "g"."review_due_at" AS "review_due_at",
-        ST_AsGeoJSON("g"."geom") AS "geometry"
+        ST_AsGeoJSON("g"."geom") AS "geometry",
+        CASE WHEN GeometryType("g"."geom") = 'POINT' THEN NULL
+             ELSE ST_Length("g"."geom"::geography) END AS "length_m"
       FROM "geo_objects" "g"
       JOIN "geo_types" "t" ON "t"."id" = "g"."type_id"
       JOIN "users" "u" ON "u"."id" = "g"."author_user_id"
@@ -1607,6 +1998,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           createdAt: toIso(row.created_at),
           updatedAt: toIso(row.updated_at),
           description: row.description,
+          lengthMeters:
+            row.length_m === null || row.length_m === undefined
+              ? null
+              : Number(row.length_m),
           photos: photoItems.map((photo) => photo.url),
           photoItems,
           review,
@@ -1703,38 +2098,56 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return [...new Set(ids)];
   }
 
-  private async resolveLineGeometry(
+  /**
+   * Прочитать источник трека: файл GPX/KML/KMZ или ссылку nakarte.
+   * Геометрия — только линии; фото возвращаются отдельно (KMZ).
+   */
+  private async resolveTrackSource(
     nakarteUrl: string | undefined,
     file: Express.Multer.File | undefined,
-  ): Promise<GeoGeometry> {
+  ): Promise<{
+    geometry: GeoGeometry;
+    photos: TrackFilePhoto[];
+    source: 'nakarte' | 'gpx' | 'kml' | 'kmz';
+  }> {
     const hasFile = file !== undefined && file.size > 0;
     const link = (nakarteUrl ?? '').trim();
     const hasLink = link !== '';
 
     if (hasFile && hasLink) {
       throw new BadRequestException(
-        'Выберите один источник трека: GPX-файл или ссылку nakarte',
+        'Выберите один источник трека: GPX/KML-файл или ссылку nakarte',
       );
     }
     if (!hasFile && !hasLink) {
-      throw new BadRequestException('Приложите GPX-файл или ссылку nakarte');
+      throw new BadRequestException(
+        'Приложите GPX/KML-файл или ссылку nakarte',
+      );
     }
 
     let segments: [number, number][][];
+    let photos: TrackFilePhoto[] = [];
+    let source: 'nakarte' | 'gpx' | 'kml' | 'kmz';
 
     if (hasFile) {
       if (file!.size > MAX_UPLOAD_BYTES) {
-        throw new PayloadTooLargeException('GPX-файл слишком большой');
+        throw new PayloadTooLargeException('Файл трека слишком большой');
       }
-      const text = file!.buffer.toString('utf8');
-      if (!/<gpx[\s>]/i.test(text)) {
+      let parsed;
+      try {
+        parsed = parseTrackFile(file!.buffer, file!.originalname ?? '');
+      } catch (error) {
         throw new BadRequestException(
-          'Это не GPX-файл: нужен файл с расширением .gpx',
+          error instanceof Error
+            ? error.message
+            : 'Не удалось прочитать файл трека',
         );
       }
-      segments = parseUploadedGpx(text).map((segment) =>
+      segments = parsed.segments.map((segment) =>
         segment.map((point) => [point.lng, point.lat] as [number, number]),
       );
+      photos = parsed.photos;
+      source = parsed.format;
     } else {
       const url = normalizeTrackUrl(link);
       const keys = extractTrackKeys(url);
@@ -1746,7 +2159,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       const tracks = await this.nakarteTracks.resolveGeometry(keys[0]!);
       if (tracks === null || tracks.length === 0) {
         throw new BadRequestException(
-          'Не удалось получить геометрию трека из nakarte — попробуйте ещё раз или загрузите GPX',
+          'Не удалось получить геометрию трека из nakarte — попробуйте ещё раз или загрузите GPX/KML',
         );
       }
       if (tracks.length > 1) {
@@ -1757,6 +2170,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       segments = tracks[0]!.segments.map((segment) =>
         segment.map((point) => [point.lng, point.lat] as [number, number]),
       );
+      source = 'nakarte';
     }
 
     segments = segments.filter((segment) => segment.length >= 2);
@@ -1766,10 +2180,53 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    return segments.length === 1
-      ? { type: 'LineString', coordinates: segments[0]! }
-      : { type: 'MultiLineString', coordinates: segments };
+    const geometry: GeoGeometry =
+      segments.length === 1
+        ? { type: 'LineString', coordinates: segments[0]! }
+        : { type: 'MultiLineString', coordinates: segments };
+
+    return { geometry, photos, source };
   }
+
+  /** Выбрать одно фото из KMZ по имени/пути или номеру; без выбора — только если оно одно. */
+  private pickKmzPhoto(
+    photos: TrackFilePhoto[],
+    selector: string | undefined,
+  ): TrackFilePhoto | null {
+    const value = (selector ?? '').trim();
+    if (value !== '') {
+      const byName =
+        photos.find((photo) => photo.name === value) ??
+        photos.find((photo) => photo.path === value);
+      if (byName) return byName;
+      if (/^\d+$/.test(value)) {
+        const index = Number(value);
+        if (index >= 0 && index < photos.length) return photos[index]!;
+      }
+      throw new BadRequestException('Выбранное фото не найдено в KMZ');
+    }
+    return photos.length === 1 ? photos[0]! : null;
+  }
+
+  /** Обернуть фото из KMZ в multer-подобный объект для общей обработки. */
+  private kmzPhotoFile(photo: TrackFilePhoto): Express.Multer.File {
+    let mimetype = 'image/png';
+    if (photo.data[0] === 0xff && photo.data[1] === 0xd8) {
+      mimetype = 'image/jpeg';
+    } else if (
+      photo.data.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      photo.data.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      mimetype = 'image/webp';
+    }
+    return {
+      buffer: photo.data,
+      size: photo.data.length,
+      mimetype,
+      originalname: photo.name,
+    } as Express.Multer.File;
+  }
+
 
   private async processPhoto(file: Express.Multer.File): Promise<Buffer> {
     if (!file || !file.buffer) {

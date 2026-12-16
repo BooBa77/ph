@@ -350,6 +350,39 @@ export class StorageService {
     };
   }
 
+  /**
+   * Прочитать фото гео-объекта с диска (16.12.2026) — для встраивания в
+   * KML-экспорт. Путь собирается из проверенных частей URL, а не из
+   * строки целиком; чужой URL или удалённый файл — `null`.
+   */
+  async readGeoPhoto(url: string): Promise<Buffer | null> {
+    const parsed = this.parseGeoPhotoUrl(url);
+    if (parsed) {
+      try {
+        return await readFile(
+          join(GEO_PHOTOS_ROOT, parsed.objectId, parsed.fileName),
+        );
+      } catch {
+        return null;
+      }
+    }
+
+    // Демо-заглушки лежат плоско (`photos/geo/<file>.webp`), без каталога
+    // объекта. Их тоже читаем для KML-экспорта с фото, но только по
+    // проверенному имени файла — без выхода из каталога.
+    const prefix = `${PHOTO_URL_PREFIX}/${GEO_PHOTOS_DIR}/`;
+    if (!url.startsWith(prefix)) return null;
+    const flat = url.slice(prefix.length);
+    // Имена демо-заглушек: `geo-demo-…-1.webp` (латиница, цифры, дефис).
+    const demoName = /^[a-z0-9][a-z0-9-]*\.webp$/i;
+    if (flat.includes('/') || !demoName.test(flat)) return null;
+    try {
+      return await readFile(join(GEO_PHOTOS_ROOT, flat));
+    } catch {
+      return null;
+    }
+  }
+
   /** Разобрать URL фото гео-объекта: `<prefix>/geo/<objectId>/<uuid>.webp`. */
   parseGeoPhotoUrl(url: string): {
     objectId: string;

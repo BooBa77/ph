@@ -9,11 +9,17 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  UploadedFile,
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileFieldsInterceptor } from '@nestjs/platform-express';
+import {
+  FileFieldsInterceptor,
+  FileInterceptor,
+} from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
+import type { Response } from 'express';
 import {
   ApiConsumes,
   ApiNoContentResponse,
@@ -91,6 +97,81 @@ export class GeoController {
   @ApiOkResponse({ description: 'Файл GPX' })
   async exportGpx(@Query() query: GeoQueryDto): Promise<string> {
     return this.geo.exportGpx(query);
+  }
+
+  /** Один KML по окну и фильтрам; при `photos=1` фото точек встроены. */
+  @Get('export.kml')
+  @ApiOperation({ summary: 'KML объектов окна и фильтров' })
+  @ApiOkResponse({ description: 'Файл KML' })
+  async exportKml(
+    @Query() query: GeoQueryDto,
+    @Query('photos') photos: string | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const withPhotos = photos === '1' || photos === 'true';
+    const body = await this.geo.exportKml(query, withPhotos);
+    res.setHeader('Content-Type', 'application/vnd.google-earth.kml+xml; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="peakhunter-geo-objects.kml"',
+    );
+    res.send(body);
+  }
+
+  /**
+   * Послойный экспорт одним ZIP (16.12.2026): файл на каждый непустой тип.
+   * `format=gpx|kml`, `photos=1` — в KML встраиваются фото точек.
+   */
+  @Get('export/layered')
+  @ApiOperation({ summary: 'Послойный экспорт GPX/KML одним ZIP' })
+  @ApiOkResponse({ description: 'ZIP с файлами по типам' })
+  async exportLayered(
+    @Query() query: GeoQueryDto,
+    @Query('format') format: string | undefined,
+    @Query('photos') photos: string | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const kind = format === 'kml' ? 'kml' : 'gpx';
+    const withPhotos = photos === '1' || photos === 'true';
+    const result = await this.geo.exportLayered(query, kind, withPhotos);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${result.filename}"`,
+    );
+    res.send(result.data);
+  }
+
+  /** Осмотр KMZ до загрузки: имена и превью фото, есть ли линия. */
+  @Post('kmz-inspect')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_UPLOAD_BYTES },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Посмотреть фото и геометрию KMZ' })
+  @ApiOkResponse({ description: 'Фото KMZ и наличие линии' })
+  async inspectKmz(
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ): Promise<{
+    photos: Array<{ name: string; preview: string }>;
+    hasLine: boolean;
+  }> {
+    return this.geo.inspectKmz(file);
+  }
+
+  /** «Просит обратить внимание» из чата трека (любой авторизованный). */
+  @Post('objects/:id/attention')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Уведомить топографов: просят обратить внимание' })
+  @ApiOkResponse({ description: 'Сколько карточек отправлено' })
+  async requestAttention(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+  ): Promise<{ recipients: number }> {
+    return this.geo.requestAttention(authUser.id, id);
   }
 
   @Post('tracks')

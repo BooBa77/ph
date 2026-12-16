@@ -40,6 +40,8 @@ export interface GeoMessageDto {
   body: string;
   createdAt: string;
   author: GeoFeatureAuthorDto;
+  /** `user` — обычное сообщение, `system` — след правки утверждённого трека. */
+  kind: 'user' | 'system';
 }
 
 /** Состояние приёмки трека; `null` — объект вне приёмки (демо/старые линии). */
@@ -59,6 +61,8 @@ export interface GeoFeatureProperties {
   createdAt: string;
   updatedAt: string;
   description: string | null;
+  /** Длина линии в метрах (PostGIS `ST_Length(geom::geography)`); у точки `null`. */
+  lengthMeters: number | null;
   photos: string[];
   photoItems: GeoPhotoDto[];
   review: GeoReviewDto | null;

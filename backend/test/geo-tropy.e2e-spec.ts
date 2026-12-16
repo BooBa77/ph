@@ -1,0 +1,679 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Test, TestingModule } from '@nestjs/testing';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import request from 'supertest';
+import sharp from 'sharp';
+import { DataSource } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { AppModule } from './../src/app.module';
+import { configureApp } from './../src/app.setup';
+import { UPLOADS_DIR } from './../src/config/uploads.config';
+import { EmailCodeService } from './../src/email/services/email-code.service';
+import { SmtpService } from './../src/email/services/smtp.service';
+import { buildZip, readZipEntries } from './../src/trips/track-file';
+
+/**
+ * «Тропы»: доработки 16.12.2026 (e2e на живой БД).
+ *
+ * Проверяем: фильтр ANY и по авторам, длину линии в API, чтение KML/KMZ
+ * (выбор одного фото из KMZ), «обратить внимание» для pending/approved,
+ * правку утверждённого трека топографом только семантики с системным
+ * сообщением и историей, пометку удаления без снятия публикации, KML-экспорт
+ * с фото и без, послойные имена и отсутствие файлов пустых типов.
+ */
+describe('Тропы: KMZ, фильтр, внимание, правка и удаление (e2e)', () => {
+  let app: NestExpressApplication;
+  let dataSource: DataSource;
+  let researcherId: string;
+  let researcherToken: string;
+  let outsiderId: string;
+  let outsiderToken: string;
+  const topographers: Array<{ id: string; token: string }> = [];
+  const allUserIds: string[] = [];
+  const createdTrackIds: string[] = [];
+  let lineCode: string;
+  let pointCode: string;
+  let lineTypeId: string;
+  let pointTypeId: string;
+  let pointId: string;
+  let pointPhotoDir: string;
+  let lastCode: string | null = null;
+
+  const BBOX = '60,10,61,11';
+
+  async function login(mail: string): Promise<{ token: string; id: string }> {
+    await request(app.getHttpServer())
+      .post('/api/auth/request-code')
+      .send({ email: mail })
+      .expect(200);
+    const verified = await request(app.getHttpServer())
+      .post('/api/auth/verify-code')
+      .send({ email: mail, code: lastCode })
+      .expect(200);
+    return {
+      token: verified.body.accessToken as string,
+      id: verified.body.user.id as string,
+    };
+  }
+
+  const LINE_KML = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>Линия</name><LineString><coordinates>60.1,10.1 60.2,10.2</coordinates></LineString></Placemark>
+</Document></kml>`;
+
+  async function makeJpeg(color: string): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 320,
+        height: 240,
+        channels: 3,
+        background: color,
+      },
+    })
+      .jpeg()
+      .toBuffer();
+  }
+
+  function createTrack(
+    token: string,
+    name: string,
+    file: { buffer: Buffer; filename: string },
+    extra: { description?: string; kmzPhoto?: string } = {},
+  ) {
+    const builder = request(app.getHttpServer())
+      .post('/api/geo/tracks')
+      .set('Authorization', `Bearer ${token}`)
+      .field('name', name)
+      .field('typeCode', lineCode)
+      .field('description', extra.description ?? 'Описание e2e')
+      .attach('file', file.buffer, file.filename);
+    if (extra.kmzPhoto !== undefined) {
+      builder.field('kmzPhoto', extra.kmzPhoto);
+    }
+    return builder;
+  }
+
+  /** Создать pending-трек, среди назначенных которого есть наш топограф. */
+  async function createWithOurApprover(name: string): Promise<{
+    created: request.Response;
+    id: string;
+    approver: { id: string; token: string };
+    assignees: Array<{ id: string }>;
+  }> {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const created = await createTrack(researcherToken, name, {
+        buffer: Buffer.from(LINE_KML),
+        filename: 'line.kml',
+      }).expect(201);
+      const id = String(created.body.id);
+      createdTrackIds.push(id);
+      const assignees = created.body.properties.review.assignees as Array<{
+        id: string;
+      }>;
+      const approver = topographers.find((item) =>
+        assignees.some((assignee) => assignee.id === item.id),
+      );
+      if (approver) return { created, id, approver, assignees };
+    }
+    throw new Error('не нашлось нашего топографа среди назначенных');
+  }
+
+  function parseBinary(
+    res: NodeJS.ReadableStream,
+    callback: (error: Error | null, body: Buffer) => void,
+  ): void {
+    const chunks: Buffer[] = [];
+    res.on('data', (chunk: Buffer) => chunks.push(chunk));
+    res.on('end', () => callback(null, Buffer.concat(chunks)));
+  }
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(SmtpService)
+      .useValue({ sendEmail: vi.fn().mockResolvedValue(undefined) })
+      .compile();
+
+    app = moduleFixture.createNestApplication<NestExpressApplication>();
+    configureApp(app);
+    await app.init();
+    dataSource = moduleFixture.get(DataSource);
+
+    const emailCodeService = moduleFixture.get(EmailCodeService);
+    const realCreateCode = emailCodeService.createCode.bind(emailCodeService);
+    vi.spyOn(emailCodeService, 'createCode').mockImplementation((mail) => {
+      lastCode = realCreateCode(mail);
+      return lastCode;
+    });
+
+    const researcher = await login(`geo-tropy-researcher-${Date.now()}@example.com`);
+    researcherId = researcher.id;
+    researcherToken = researcher.token;
+
+    for (let i = 0; i < 4; i += 1) {
+      const topographer = await login(
+        `geo-tropy-topographer-${i}-${Date.now()}@example.com`,
+      );
+      topographers.push(topographer);
+      await dataSource.query(
+        `INSERT INTO user_group_members (group_code, user_id)
+         VALUES ('topographers', $1) ON CONFLICT DO NOTHING`,
+        [topographer.id],
+      );
+    }
+
+    const outsider = await login(`geo-tropy-outsider-${Date.now()}@example.com`);
+    outsiderId = outsider.id;
+    outsiderToken = outsider.token;
+
+    allUserIds.push(
+      researcherId,
+      outsiderId,
+      ...topographers.map((item) => item.id),
+    );
+
+    lineCode = `e2e-tropy-line-${Date.now()}`;
+    const lineType = await dataSource.query(
+      `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+       VALUES ($1, 'Тропа e2e', 'line', 'route', '#b45309', 998)
+       RETURNING id`,
+      [lineCode],
+    );
+    lineTypeId = String(lineType[0].id);
+
+    pointCode = `e2e-tropy-point-${Date.now()}`;
+    const pointType = await dataSource.query(
+      `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+       VALUES ($1, 'Изба e2e', 'point', 'home', '#92400e', 999)
+       RETURNING id`,
+      [pointCode],
+    );
+    pointTypeId = String(pointType[0].id);
+
+    const point = await dataSource.query(
+      `INSERT INTO geo_objects
+         (type_id, name, geom, description, author_user_id)
+       VALUES ($1, 'Изба для экспорта', ST_GeomFromText('POINT(60.5 10.5)', 4326),
+               'Точка с фото', $2)
+       RETURNING id`,
+      [pointTypeId, researcherId],
+    );
+    pointId = String(point[0].id);
+
+    // Реальное фото на диске: KML-экспорт с фото читает файл через StorageService.
+    pointPhotoDir = join(UPLOADS_DIR, 'photos', 'geo', pointId);
+    await mkdir(pointPhotoDir, { recursive: true });
+    const photoName = `${randomUUID()}.webp`;
+    await writeFile(join(pointPhotoDir, photoName), Buffer.from('fake-webp-photo'));
+    await dataSource.query(
+      `INSERT INTO geo_object_photos (object_id, url, sort_order)
+       VALUES ($1, $2, 0)`,
+      [pointId, `/api/uploads/photos/geo/${pointId}/${photoName}`],
+    );
+  });
+
+  afterAll(async () => {
+    if (dataSource?.isInitialized) {
+      const trackIds = [pointId, ...createdTrackIds].filter(Boolean);
+      await dataSource.query(
+        `DELETE FROM notifications
+          WHERE recipient_user_id = ANY($1::uuid[])
+             OR subject_user_id = ANY($1::uuid[])`,
+        [allUserIds],
+      );
+      await dataSource.query(
+        `DELETE FROM project_history
+          WHERE geo_object_id = ANY($1::bigint[])
+             OR actor_user_id = ANY($2::uuid[])`,
+        [trackIds, allUserIds],
+      );
+      await dataSource.query(
+        'DELETE FROM geo_objects WHERE type_id = ANY($1::bigint[])',
+        [[lineTypeId, pointTypeId]],
+      );
+      await dataSource.query(
+        'DELETE FROM geo_types WHERE id = ANY($1::bigint[])',
+        [[lineTypeId, pointTypeId]],
+      );
+      await dataSource.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+        allUserIds,
+      ]);
+      await rm(pointPhotoDir, { recursive: true, force: true });
+    }
+    await app?.close();
+  });
+
+  it('ANY-фильтр: без типов и авторов возвращаются все; авторский фильтр работает', async () => {
+    const created = await createTrack(researcherToken, 'Линия для фильтра', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    createdTrackIds.push(String(created.body.id));
+
+    const all = await request(app.getHttpServer())
+      .get(`/api/geo/objects?bbox=${BBOX}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    const ids = (all.body.features as Array<{ id: string }>).map((f) => f.id);
+    expect(ids).toContain(pointId);
+    expect(ids).toContain(String(created.body.id));
+
+    const emptyFilters = await request(app.getHttpServer())
+      .get(`/api/geo/objects?bbox=${BBOX}&types=&authors=`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect((emptyFilters.body.features as unknown[]).length).toBe(ids.length);
+
+    const mine = await request(app.getHttpServer())
+      .get(`/api/geo/objects?bbox=${BBOX}&authors=${researcherId}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect((mine.body.features as Array<{ id: string }>).map((f) => f.id)).toContain(
+      pointId,
+    );
+
+    const alien = await request(app.getHttpServer())
+      .get(`/api/geo/objects?bbox=${BBOX}&authors=${outsiderId}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(alien.body.features).toEqual([]);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects?bbox=${BBOX}&authors=bad-id`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(400);
+  });
+
+  it('длина линии считается на сервере: у линии метры, у точки null', async () => {
+    const created = await createTrack(researcherToken, 'Линия с длиной', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    createdTrackIds.push(String(created.body.id));
+
+    expect(created.body.properties.lengthMeters).toBeGreaterThan(1000);
+    expect(typeof created.body.properties.lengthMeters).toBe('number');
+
+    const point = await request(app.getHttpServer())
+      .get(`/api/geo/objects/${pointId}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(point.body.properties.lengthMeters).toBeNull();
+  });
+
+  it('KML и KMZ читаются в Тропах; из KMZ выбирается ровно одно фото', async () => {
+    const kmlTrack = await createTrack(researcherToken, 'KML-трек', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    createdTrackIds.push(String(kmlTrack.body.id));
+    expect(kmlTrack.body.geometry.type).toBe('LineString');
+
+    const kmlWithPhotos = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Точка A</name>
+        <description><![CDATA[<img src="files/a.jpg" />]]></description>
+        <ExtendedData xmlns:lc="http://www.locusmap.eu"><lc:attachment>files/a.jpg</lc:attachment></ExtendedData>
+        <Point><coordinates>60.3,10.3</coordinates></Point></Placemark>
+      <Placemark><name>Точка B</name>
+        <description><![CDATA[<img src="files/b.jpg" />]]></description>
+        <ExtendedData xmlns:lc="http://www.locusmap.eu"><lc:attachment>files/b.jpg</lc:attachment></ExtendedData>
+        <Point><coordinates>60.31,10.31</coordinates></Point></Placemark>
+      <Placemark><name>Линия</name><LineString><coordinates>60.3,10.3 60.4,10.4</coordinates></LineString></Placemark>
+    </Document></kml>`;
+    const kmz = buildZip([
+      { name: 'doc.kml', data: Buffer.from(kmlWithPhotos, 'utf8') },
+      { name: 'files/a.jpg', data: await makeJpeg('#aa3300') },
+      { name: 'files/b.jpg', data: await makeJpeg('#0033aa') },
+    ]);
+
+    const inspect = await request(app.getHttpServer())
+      .post('/api/geo/kmz-inspect')
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .attach('file', kmz, 'test3.kmz')
+      .expect(201);
+    expect(inspect.body.hasLine).toBe(true);
+    expect(
+      (inspect.body.photos as Array<{ name: string; preview: string }>).map(
+        (photo) => photo.name,
+      ),
+    ).toEqual(['a.jpg', 'b.jpg']);
+    expect(inspect.body.photos[0].preview).toMatch(/^data:image\/webp;base64,/);
+
+    const selected = await createTrack(
+      researcherToken,
+      'KMZ с выбранным фото',
+      { buffer: kmz, filename: 'test3.kmz' },
+      { kmzPhoto: 'b.jpg' },
+    ).expect(201);
+    createdTrackIds.push(String(selected.body.id));
+    expect(selected.body.properties.photos).toHaveLength(1);
+    expect(selected.body.properties.photos[0]).toMatch(
+      /^\/api\/uploads\/photos\/geo\//,
+    );
+    expect(selected.body.geometry.type).toBe('LineString');
+
+    // Без выбора при двух фото ничего не прикрепляется.
+    const noChoice = await createTrack(
+      researcherToken,
+      'KMZ без выбора',
+      { buffer: kmz, filename: 'test3.kmz' },
+    ).expect(201);
+    createdTrackIds.push(String(noChoice.body.id));
+    expect(noChoice.body.properties.photos).toEqual([]);
+
+    // С одним фото оно подставляется, даже если поле не передали.
+    const singleKml = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Фото</name>
+        <description><![CDATA[<img src="files/only.jpg" />]]></description>
+        <ExtendedData xmlns:lc="http://www.locusmap.eu"><lc:attachment>files/only.jpg</lc:attachment></ExtendedData>
+        <Point><coordinates>60.5,10.5</coordinates></Point></Placemark>
+      <Placemark><name>Линия</name><LineString><coordinates>60.5,10.5 60.6,10.6</coordinates></LineString></Placemark>
+    </Document></kml>`;
+    const singleKmz = buildZip([
+      { name: 'doc.kml', data: Buffer.from(singleKml, 'utf8') },
+      { name: 'files/only.jpg', data: await makeJpeg('#336699') },
+    ]);
+    const single = await createTrack(researcherToken, 'KMZ с одним фото', {
+      buffer: singleKmz,
+      filename: 'one.kmz',
+    }).expect(201);
+    createdTrackIds.push(String(single.body.id));
+    expect(single.body.properties.photos).toHaveLength(1);
+  });
+
+  it('«Обратить внимание»: pending — назначенным топографам, без дублей', async () => {
+    const created = await createTrack(researcherToken, 'Трек для внимания', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    const id = String(created.body.id);
+    createdTrackIds.push(id);
+
+    const assignees = created.body.properties.review.assignees as Array<{
+      id: string;
+    }>;
+    expect(assignees).toHaveLength(3);
+
+    const first = await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/attention`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .expect(200);
+    expect(first.body.recipients).toBe(3);
+
+    const second = await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/attention`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .expect(200);
+    expect(second.body.recipients).toBe(3);
+
+    const cards = await dataSource.query(
+      `SELECT recipient_user_id, body FROM notifications
+        WHERE kind = 'geo_track_attention' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(3);
+    for (const card of cards as Array<{ recipient_user_id: string; body: string }>) {
+      expect(card.body).toContain('просит обратить внимание');
+      expect(assignees.some((a) => a.id === card.recipient_user_id)).toBe(true);
+    }
+
+    const history = await dataSource.query(
+      `SELECT event FROM project_history WHERE geo_object_id = $1`,
+      [id],
+    );
+    expect(history.map((row: { event: string }) => row.event)).toContain(
+      'geo_track_attention',
+    );
+
+    const topographer = topographers.find((item) =>
+      assignees.some((a) => a.id === item.id),
+    )!;
+    const list = await request(app.getHttpServer())
+      .get('/api/notifications')
+      .set('Authorization', `Bearer ${topographer.token}`)
+      .expect(200);
+    const card = (list.body.geo as Array<{
+      kind: string;
+      geoObjectId: string | null;
+      subjectUserId: string | null;
+    }>).find(
+      (item) => item.kind === 'geo_track_attention' && item.geoObjectId === id,
+    );
+    expect(card?.subjectUserId).toBe(outsiderId);
+  });
+
+  it('«Обратить внимание»: утверждённый — новый круг, не автор/утвердивший', async () => {
+    const { id, approver } = await createWithOurApprover(
+      'Утверждённый для внимания',
+    );
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(200);
+
+    const response = await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/attention`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .expect(200);
+    expect(response.body.recipients).toBe(3);
+
+    const cards = await dataSource.query(
+      `SELECT recipient_user_id FROM notifications
+        WHERE kind = 'geo_track_attention' AND geo_object_id = $1`,
+      [id],
+    );
+    const recipients = (cards as Array<{ recipient_user_id: string }>).map(
+      (card) => card.recipient_user_id,
+    );
+    expect(recipients).toHaveLength(3);
+    expect(recipients).not.toContain(approver.id);
+    expect(recipients).not.toContain(researcherId);
+    expect(recipients).not.toContain(outsiderId);
+    const group = await dataSource.query(
+      `SELECT user_id FROM user_group_members WHERE group_code = 'topographers'`,
+    );
+    const groupIds = (group as Array<{ user_id: string }>).map(
+      (row) => row.user_id,
+    );
+    for (const recipient of recipients) {
+      expect(groupIds).toContain(recipient);
+    }
+  });
+
+  it('топограф правит утверждённый трек только семантикой: сообщение и история', async () => {
+    const { id, approver } = await createWithOurApprover('Трек для правки');
+    const editor = topographers.find((item) => item.id !== approver.id)!;
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(200);
+
+    const before = await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+
+    // Автор после утверждения не правит.
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('description', 'Автор не может')
+      .expect(409);
+
+    // Геометрия утверждённого не принимается.
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${editor.token}`)
+      .field('description', 'С файлом нельзя')
+      .attach('file', Buffer.from(LINE_KML), 'line.kml')
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${editor.token}`)
+      .field('name', 'Новое имя e2e')
+      .field('description', 'завалена камнями после майского селя')
+      .expect(200);
+
+    const after = await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(after.body.properties.description).toBe(
+      'завалена камнями после майского селя',
+    );
+    expect(after.body.geometry).toEqual(before.body.geometry);
+
+    const messages = await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    const system = (messages.body.messages as Array<{
+      body: string;
+      kind: string;
+      author: { id: string };
+    }>).filter((message) => message.kind === 'system');
+    expect(system.map((message) => message.body)).toEqual(
+      expect.arrayContaining([
+        "изменил описание на 'завалена камнями после майского селя'",
+        "изменил название на 'Новое имя e2e'",
+      ]),
+    );
+    expect(system.every((message) => message.author.id === editor.id)).toBe(true);
+
+    const history = await dataSource.query(
+      `SELECT event, details FROM project_history
+        WHERE geo_object_id = $1 AND event = 'geo_track_updated'`,
+      [id],
+    );
+    expect(history.length).toBeGreaterThan(0);
+    expect(history[0].details).toMatchObject({
+      editedBy: 'topographer',
+      geometryChanged: false,
+    });
+    expect(history[0].details.changedFields).toEqual(
+      expect.arrayContaining(['name', 'description']),
+    );
+  });
+
+  it('пометка удаления оставляет трек опубликованным до подтверждения', async () => {
+    const { id, approver } = await createWithOurApprover('Трек на удаление');
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(200);
+
+    // Даже сам утвердивший создаёт pending-запрос, а не удаляет сразу.
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+
+    const requests = await dataSource.query(
+      `SELECT status FROM geo_delete_requests WHERE geo_object_id = $1`,
+      [id],
+    );
+    expect(requests).toEqual([{ status: 'pending' }]);
+
+    const cards = await dataSource.query(
+      `SELECT kind FROM notifications
+        WHERE recipient_user_id = $1 AND geo_object_id = $2
+          AND kind = 'geo_track_delete_request'`,
+      [approver.id, id],
+    );
+    expect(cards.length).toBeGreaterThan(0);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/delete-request/approve`)
+      .set('Authorization', `Bearer ${approver.token}`)
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(404);
+  });
+
+  it('экспорт KML с фото и без; послойный ZIP: имена и без пустых типов', async () => {
+    const created = await createTrack(researcherToken, 'Линия для экспорта', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    createdTrackIds.push(String(created.body.id));
+
+    const withoutPhotos = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export.kml?bbox=${BBOX}&types=${pointCode},${lineCode}&photos=0`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(withoutPhotos.headers['content-type']).toContain('kml');
+    expect(withoutPhotos.text).not.toContain('data:image/webp');
+    expect(withoutPhotos.text).toContain('<Point>');
+    expect(withoutPhotos.text).toContain('<LineString>');
+
+    const withPhotos = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export.kml?bbox=${BBOX}&types=${pointCode},${lineCode}&photos=1`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .expect(200);
+    expect(withPhotos.text).toContain('data:image/webp;base64,');
+    // Фото только у точки: у линии data-URI нет.
+    const lineBlock = withPhotos.text.split('<Placemark>').find((block) =>
+      block.includes('<LineString>'),
+    );
+    expect(lineBlock).toBeDefined();
+    expect(lineBlock).not.toContain('data:image');
+
+    const layeredGpx = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export/layered?bbox=${BBOX}&types=${pointCode},${lineCode}&format=gpx`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .buffer(true)
+      .parse(parseBinary)
+      .expect(200);
+    expect(layeredGpx.headers['content-type']).toContain('application/zip');
+    const gpxEntries = readZipEntries(layeredGpx.body as Buffer);
+    const gpxNames = gpxEntries.map((entry) => entry.name).sort();
+    expect(gpxNames).toHaveLength(2);
+    const pointGpx = gpxNames.find((name) =>
+      new RegExp(`^ph_\\d{12}_${pointCode}\\.gpx$`).test(name),
+    );
+    const lineGpx = gpxNames.find((name) =>
+      new RegExp(`^ph_\\d{12}_${lineCode}\\.gpx$`).test(name),
+    );
+    expect(pointGpx).toBeDefined();
+    expect(lineGpx).toBeDefined();
+    const stamps = new Set(gpxNames.map((name) => name.slice(3, 15)));
+    expect(stamps.size).toBe(1);
+
+    const layeredKml = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export/layered?bbox=${BBOX}&types=${pointCode},${lineCode}&format=kml&photos=1`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .buffer(true)
+      .parse(parseBinary)
+      .expect(200);
+    const kmlEntries = readZipEntries(layeredKml.body as Buffer);
+    const pointKml = kmlEntries.find((entry) =>
+      new RegExp(`^ph_\\d{12}_${pointCode}\\.kml$`).test(entry.name),
+    );
+    expect(pointKml?.data.toString('utf8')).toContain('data:image/webp;base64,');
+    const lineKml = kmlEntries.find((entry) =>
+      new RegExp(`^ph_\\d{12}_${lineCode}\\.kml$`).test(entry.name),
+    );
+    expect(lineKml?.data.toString('utf8')).not.toContain('data:image');
+  });
+});

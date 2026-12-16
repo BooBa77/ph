@@ -2,8 +2,9 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TripParticipant } from './entities/trip-participant.entity';
-import { renderTrackGpx } from './trip-tracks.gpx';
+import { parseTrackGpx, renderTrackGpx } from './trip-tracks.gpx';
 import { TripTracksService } from './trip-tracks.service';
+import { buildZip } from './track-file';
 import type { DataSource } from 'typeorm';
 import type { StorageService } from '../storage/storage.service';
 import type { NakarteTrackService } from './nakarte-track';
@@ -371,12 +372,57 @@ describe('TripTracksService', () => {
     expect(tracks.tracks).toHaveLength(1);
   });
 
+  it('читает KML и KMZ (только геометрия) и сохраняет наш GPX', async () => {
+    participant('going');
+    const kml = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Линия</name>
+        <LineString><coordinates>103.6,51.5 103.7,51.6</coordinates></LineString>
+      </Placemark></Document></kml>`;
+    const kmz = buildZip([
+      { name: 'doc.kml', data: Buffer.from(kml, 'utf8') },
+      { name: 'files/photo.jpg', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]) },
+    ]);
+
+    let saved = '';
+    storage.saveTrackGpx.mockImplementation(
+      async (_tripId: string, _trackId: string, data: Buffer) => {
+        saved = data.toString('utf8');
+        return { filePath: '/tmp/track.gpx' };
+      },
+    );
+    let inserted = 0;
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO trip_tracks')) {
+        inserted += 1;
+        return [{ id: String(10 + inserted) }];
+      }
+      if (sql.includes('FROM trip_tracks t')) return [row({ id: '9' })];
+      return [];
+    });
+
+    await service.addGpxTrack(
+      MEMBER,
+      Number(TRIP_ID),
+      'Из KML',
+      Buffer.from(kml),
+    );
+    expect(parseTrackGpx(saved)[0]).toHaveLength(2);
+    expect(saved).toContain('<trkpt lat="51.5000000" lon="103.6000000"/>');
+
+    await service.addGpxTrack(MEMBER, Number(TRIP_ID), 'Из KMZ', kmz);
+    const segments = parseTrackGpx(saved);
+    expect(segments[0]).toHaveLength(2);
+    // Фото из KMZ в походы не попадают — только геометрия.
+    expect(saved).not.toContain('JFIF');
+    expect(saved).toContain('Из KMZ');
+  });
+
   it('не-GPX и файл без трека не принимаются', async () => {
     participant('going');
 
     await expect(
       service.addGpxTrack(MEMBER, Number(TRIP_ID), 'Файл', Buffer.from('нет')),
-    ).rejects.toThrow('Это не GPX-файл');
+    ).rejects.toThrow('нужен файл GPX, KML или KMZ');
 
     const onePoint = renderTrackGpx('Точка', [[{ lat: 51.5, lng: 103.6 }]]);
     await expect(
