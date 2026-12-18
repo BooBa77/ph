@@ -64,6 +64,8 @@ const store = useNotificationsStore()
 const draft = ref('')
 const error = ref<string | null>(null)
 const isBusy = ref(false)
+/** Вопрос при отклонении объекта: автор адекватный или конченый (шаг 6). */
+const rejectGeoOpen = ref(false)
 
 const item = computed(() => props.notification)
 const isChat = computed(() => isChatNotification(item.value))
@@ -104,7 +106,9 @@ const isGeoNotice = computed(
     item.value.kind === 'geo_track_attention' ||
     item.value.kind === 'geo_riddle_solved' ||
     item.value.kind === 'geo_track_mismatch' ||
-    item.value.kind === 'geo_topographer_promoted',
+    item.value.kind === 'geo_topographer_promoted' ||
+    item.value.kind === 'geo_photo_proposal' ||
+    item.value.kind === 'geo_author_banned',
 )
 /** «Просит обратить внимание»: имя трека берём из текста карточки. */
 const isGeoAttention = computed(() => item.value.kind === 'geo_track_attention')
@@ -206,6 +210,8 @@ const genericTab = computed(() => {
     kind === 'geo_riddle_solved' ||
     kind === 'geo_track_mismatch' ||
     kind === 'geo_topographer_promoted' ||
+    kind === 'geo_photo_proposal' ||
+    kind === 'geo_author_banned' ||
     /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
@@ -507,14 +513,15 @@ async function approveGeo(): Promise<void> {
   }
 }
 
-async function rejectGeo(): Promise<void> {
+async function rejectGeo(verdict: 'adequate' | 'scoundrel'): Promise<void> {
   const id = item.value.geoObjectId
   if (!isGeoReview.value || !id || isBusy.value) return
 
   isBusy.value = true
   error.value = null
   try {
-    await rejectGeoObjectTrack(id)
+    await rejectGeoObjectTrack(id, verdict)
+    rejectGeoOpen.value = false
     await store.refresh()
   } catch (problem) {
     error.value = describe(problem, 'Не удалось отклонить трек')
@@ -869,11 +876,52 @@ function openDirectChat(): void {
           class="cursor-pointer rounded-lg border border-border px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="isBusy"
           :data-test="`${testPrefix}-geo-reject`"
-          @click="rejectGeo()"
+          @click="rejectGeoOpen = true"
         >
           Отклонить
         </button>
+      </div>
 
+      <div
+        v-if="isGeoReview && rejectGeoOpen"
+        class="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger/5 p-2"
+        :data-test="`${testPrefix}-geo-reject-question`"
+      >
+        <p class="text-xs leading-relaxed text-text">
+          Причина отклонения не грубая, автор адекватный или конченый?
+        </p>
+        <div class="flex flex-wrap gap-1">
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isBusy"
+            :data-test="`${testPrefix}-geo-reject-adequate`"
+            @click="rejectGeo('adequate')"
+          >
+            Адекватный
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg border border-danger px-2 py-1 text-xs text-danger disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="isBusy"
+            :data-test="`${testPrefix}-geo-reject-scoundrel`"
+            @click="rejectGeo('scoundrel')"
+          >
+            Конченый
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-lg px-2 py-1 text-xs text-muted"
+            :disabled="isBusy"
+            :data-test="`${testPrefix}-geo-reject-cancel`"
+            @click="rejectGeoOpen = false"
+          >
+            Отмена
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
         <button
           v-if="isGeoDeleteRequest"
           type="button"

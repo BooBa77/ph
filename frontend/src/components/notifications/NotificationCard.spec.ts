@@ -795,9 +795,17 @@ describe('NotificationCard', () => {
     )
 
     await wrapper.get('[data-test="rail-geo-reject"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="rail-geo-reject-question"]').exists(),
+    ).toBe(true)
+    expect(geoApi.rejectGeoObjectTrack).not.toHaveBeenCalled()
+
+    await wrapper
+      .get('[data-test="rail-geo-reject-scoundrel"]')
+      .trigger('click')
     await flushPromises()
 
-    expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6')
+    expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6', 'scoundrel')
   })
 
   it('карточка «загадка разгадана» ведёт на точку и не дублирует имя', async () => {

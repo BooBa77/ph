@@ -21,6 +21,11 @@ export async function listGeoTypes(): Promise<GeoType[]> {
   return response.types
 }
 
+/** Запреты смотрящего: после 38 дизлайков закрыты чаты и предложение фото. */
+export function getGeoStatus(): Promise<{ banned: boolean; dislikes: number }> {
+  return apiFetch<{ banned: boolean; dislikes: number }>('/geo/status')
+}
+
 /** Строка `bbox=minLon,minLat,maxLon,maxLat` — формат бэкенда. */
 export function bboxQuery(bbox: GeoBbox): string {
   return [bbox.minLon, bbox.minLat, bbox.maxLon, bbox.maxLat].join(',')
@@ -198,10 +203,79 @@ export function approveGeoObjectTrack(id: string): Promise<GeoFeature> {
   )
 }
 
-export function rejectGeoObjectTrack(id: string): Promise<void> {
+/**
+ * Отклонить объект на проверке. Топограф отвечает на вопрос о причине:
+ * `adequate` — автору ничего, `scoundrel` — один дизлайк (18.12.2026).
+ */
+export function rejectGeoObjectTrack(
+  id: string,
+  verdict: 'adequate' | 'scoundrel',
+): Promise<void> {
   return apiFetch<void>(`/geo/tracks/${encodeURIComponent(id)}/reject`, {
     method: 'POST',
+    body: JSON.stringify({ verdict }),
   })
+}
+
+/** Поля правки карточки топографом через шестерёнки (шаг 6). */
+export interface GeoObjectEditPayload {
+  typeCode?: string
+  description?: string
+  photo?: File | null
+  removePhoto?: boolean
+}
+
+/** Топограф сам меняет описание, тип и фото без согласований. */
+export function editGeoObject(
+  id: string,
+  payload: GeoObjectEditPayload,
+): Promise<GeoFeature> {
+  const body = new FormData()
+  if (payload.typeCode !== undefined) body.append('typeCode', payload.typeCode)
+  if (payload.description !== undefined) {
+    body.append('description', payload.description)
+  }
+  if (payload.photo) body.append('photo', payload.photo)
+  if (payload.removePhoto) body.append('removePhoto', '1')
+  return apiFetch<GeoFeature>(`/geo/objects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body,
+  })
+}
+
+/** Предложить новое фото объекта: одно фото, сообщение появляется в чате. */
+export function proposeGeoPhoto(
+  objectId: string,
+  photo: File,
+): Promise<GeoMessage> {
+  const body = new FormData()
+  body.append('photo', photo)
+  return apiFetch<GeoMessage>(
+    `/geo/objects/${encodeURIComponent(objectId)}/photo-proposals`,
+    { method: 'POST', body },
+  )
+}
+
+/** Топограф выбрал предложенное фото: фото объекта заменяется. */
+export function acceptGeoPhotoProposal(
+  objectId: string,
+  proposalId: string,
+): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>(
+    `/geo/objects/${encodeURIComponent(objectId)}/photo-proposals/${encodeURIComponent(proposalId)}/accept`,
+    { method: 'POST' },
+  )
+}
+
+/** Топограф отклонил предложение: сообщение и фото удаляются. */
+export function declineGeoPhotoProposal(
+  objectId: string,
+  proposalId: string,
+): Promise<void> {
+  return apiFetch<void>(
+    `/geo/objects/${encodeURIComponent(objectId)}/photo-proposals/${encodeURIComponent(proposalId)}/decline`,
+    { method: 'POST' },
+  )
 }
 
 /** Автор удаляет свой ещё не утверждённый объект без согласования. */

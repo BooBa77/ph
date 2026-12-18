@@ -74,9 +74,11 @@ vi.mock('@/api/geo', () => ({
   downloadGeoKmz: vi.fn(),
   downloadGeoLayered: vi.fn(),
   getGeoObject: vi.fn(),
+  getGeoStatus: vi.fn(),
   createGeoObjectTrack: vi.fn(),
   createGeoObjectPoint: vi.fn(),
   updateGeoObjectTrack: vi.fn(),
+  editGeoObject: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
   rejectGeoObjectTrack: vi.fn(),
   deleteGeoObjectOwn: vi.fn(),
@@ -87,6 +89,9 @@ vi.mock('@/api/geo', () => ({
   clearGeoChatPresence: vi.fn(),
   listGeoMessages: vi.fn(),
   addGeoMessage: vi.fn(),
+  proposeGeoPhoto: vi.fn(),
+  acceptGeoPhotoProposal: vi.fn(),
+  declineGeoPhotoProposal: vi.fn(),
 }))
 
 // KMZ разбирает браузер; в тестах подменяем разбор, чтобы не собирать
@@ -115,21 +120,26 @@ vi.mock('@/api/users', () => ({
 }))
 
 import {
+  acceptGeoPhotoProposal,
   addGeoMessage,
   approveGeoObjectTrack,
   clearGeoChatPresence,
   closeGeoRiddle,
   createGeoObjectPoint,
   createGeoObjectTrack,
+  declineGeoPhotoProposal,
   deleteGeoObjectOwn,
   downloadGeoGpx,
   downloadGeoKmz,
   downloadGeoLayered,
+  editGeoObject,
   getGeoObject,
+  getGeoStatus,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
   markGeoChatPresence,
+  proposeGeoPhoto,
   rejectGeoObjectTrack,
   requestGeoAttention,
   requestGeoDeletion,
@@ -271,6 +281,7 @@ describe('TracksView', () => {
     window.sessionStorage.clear()
     vi.mocked(listGeoTypes).mockResolvedValue(TYPES)
     vi.mocked(listGeoMessages).mockResolvedValue([])
+    vi.mocked(getGeoStatus).mockResolvedValue({ banned: false, dislikes: 0 })
     vi.mocked(searchUsers).mockResolvedValue([])
     vi.mocked(listUsersByIds).mockResolvedValue([])
     vi.mocked(getGeoObject).mockRejectedValue(new Error('not found'))
@@ -760,7 +771,7 @@ describe('TracksView', () => {
     )
   })
 
-  it('топограф правит утверждённый трек только семантикой', async () => {
+  it('топограф правит описание, тип и фото шестерёнками карточки', async () => {
     const approved: GeoFeature = {
       ...LINE,
       id: '60',
@@ -769,6 +780,8 @@ describe('TracksView', () => {
         id: '60',
         name: 'Старый трек',
         description: 'Старое описание',
+        photos: ['/api/uploads/photos/geo/old.webp'],
+        photoItems: [{ id: 'p-old', url: '/api/uploads/photos/geo/old.webp' }],
         review: {
           round: 1,
           dueAt: null,
@@ -779,7 +792,7 @@ describe('TracksView', () => {
       },
     }
     vi.mocked(listGeoObjects).mockResolvedValue(collection([approved]))
-    vi.mocked(updateGeoObjectTrack).mockResolvedValue({
+    vi.mocked(editGeoObject).mockResolvedValue({
       ...approved,
       properties: { ...approved.properties, description: 'Новое описание' },
     })
@@ -790,31 +803,61 @@ describe('TracksView', () => {
     author.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
     await flushPromises()
     expect(author.find('[data-test="geo-edit"]').exists()).toBe(false)
+    expect(author.find('[data-test="geo-edit-description"]').exists()).toBe(
+      false,
+    )
 
     const topographer = mountView(['topographers'])
     await flushPromises()
     topographer.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
     await flushPromises()
-    await topographer.find('[data-test="geo-edit"]').trigger('click')
+    // У топографа вместо общей кнопки «Редактировать» — шестерёнки полей.
+    expect(topographer.find('[data-test="geo-edit"]').exists()).toBe(false)
+    expect(topographer.find('[data-test="geo-edit-type"]').exists()).toBe(true)
     expect(
-      topographer.find('[data-test="geo-form-semantic-hint"]').exists(),
+      topographer.find('[data-test="geo-edit-description"]').exists(),
     ).toBe(true)
-    expect(topographer.find('[data-test="geo-form-source"]').exists()).toBe(
-      false,
+    expect(topographer.find('[data-test="geo-edit-photo"]').exists()).toBe(
+      true,
     )
 
     await topographer
-      .find('[data-test="geo-form-description"]')
-      .setValue('Новое описание')
-    await topographer.find('[data-test="geo-form-submit"]').trigger('click')
-    await flushPromises()
-    expect(updateGeoObjectTrack).toHaveBeenCalledWith(
-      '60',
-      expect.objectContaining({ description: 'Новое описание' }),
+      .find('[data-test="geo-edit-description"]')
+      .trigger('click')
+    expect(topographer.find('[data-test="geo-field-editor"]').exists()).toBe(
+      true,
     )
-    const payload = vi.mocked(updateGeoObjectTrack).mock.calls[0]?.[1]
-    expect(payload?.file).toBeUndefined()
-    expect(payload?.nakarteUrl).toBeUndefined()
+    await topographer
+      .find('[data-test="geo-edit-description-input"]')
+      .setValue('Новое описание')
+    await topographer.find('[data-test="geo-edit-save"]').trigger('click')
+    await flushPromises()
+    expect(editGeoObject).toHaveBeenCalledWith('60', {
+      description: 'Новое описание',
+    })
+    expect(topographer.find('[data-test="geo-card-description"]').text()).toContain(
+      'Новое описание',
+    )
+
+    await topographer.find('[data-test="geo-edit-type"]').trigger('click')
+    expect(
+      topographer.find('[data-test="geo-edit-type-select"]').exists(),
+    ).toBe(true)
+    await topographer.find('[data-test="geo-edit-photo"]').trigger('click')
+    expect(topographer.find('[data-test="geo-edit-photo-remove"]').exists()).toBe(
+      true,
+    )
+    vi.mocked(editGeoObject).mockResolvedValue({
+      ...approved,
+      properties: { ...approved.properties, photos: [], photoItems: [] },
+    })
+    await topographer
+      .find('[data-test="geo-edit-photo-remove"]')
+      .trigger('click')
+    await flushPromises()
+    expect(editGeoObject).toHaveBeenLastCalledWith('60', {
+      removePhoto: true,
+    })
   })
 
   it('пометка удаления не убирает трек: он остаётся до подтверждения', async () => {
@@ -1152,9 +1195,147 @@ describe('TracksView', () => {
     wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', pending)
     await wrapper.vm.$nextTick()
     await wrapper.find('[data-test="geo-reject"]').trigger('click')
+    expect(wrapper.find('[data-test="geo-reject-question"]').exists()).toBe(true)
+    expect(rejectGeoObjectTrack).not.toHaveBeenCalled()
+    await wrapper.find('[data-test="geo-reject-scoundrel"]').trigger('click')
     await flushPromises()
-    expect(rejectGeoObjectTrack).toHaveBeenCalledWith('30')
+    expect(rejectGeoObjectTrack).toHaveBeenCalledWith('30', 'scoundrel')
     expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+  })
+
+  it('предложение фото: кнопка в чате, фото видно только топографу, выбор и отказ', async () => {
+    const proposalFeature: GeoFeature = {
+      ...LINE,
+      id: '40',
+      properties: {
+        ...LINE.properties,
+        id: '40',
+        name: 'Трек с предложением',
+        photos: [],
+        photoItems: [],
+        review: {
+          round: 1,
+          dueAt: null,
+          approvedAt: '2026-12-15T10:00:00.000Z',
+          approvedBy: { id: 'top1', displayName: 'Иван', avatarUrl: null },
+          assignees: [],
+        },
+      },
+    }
+    const proposalMessage = {
+      id: '100',
+      body: 'предложил новое фото',
+      createdAt: '2026-12-18T10:00:00.000Z',
+      author: { id: 'u2', displayName: 'Максим Ветров', avatarUrl: null },
+      kind: 'user' as const,
+      photoProposal: {
+        id: '7',
+        photoUrl: '/api/uploads/photos/proposal.webp',
+        canDecide: true,
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(
+      collection([proposalFeature]),
+    )
+    vi.mocked(listGeoMessages).mockResolvedValue([
+      {
+        ...proposalMessage,
+        photoProposal: {
+          id: '7',
+          photoUrl: null,
+          canDecide: false,
+        },
+      },
+    ])
+
+    // Обычный пользователь видит сообщение и кнопку, но не видит фото и не решает.
+    const regular = mountView()
+    await flushPromises()
+    regular.findComponent({ name: 'GeoMap' }).vm.$emit('select', proposalFeature)
+    await flushPromises()
+    expect(regular.find('[data-test="geo-photo-proposal"]').exists()).toBe(true)
+    expect(regular.find('[data-test="geo-chat-proposal"]').exists()).toBe(false)
+    expect(
+      regular.find('[data-test="geo-chat-message"]').text(),
+    ).toContain('предложил новое фото')
+
+    // Загрузка одного фото отправляет предложение и добавляет сообщение.
+    vi.mocked(proposeGeoPhoto).mockResolvedValue({
+      ...proposalMessage,
+      id: '101',
+      photoProposal: { id: '8', photoUrl: null, canDecide: false },
+    })
+    const proposalInput = regular.find(
+      '[data-test="geo-photo-proposal-input"]',
+    )
+    Object.defineProperty(proposalInput.element, 'files', {
+      value: [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    })
+    await proposalInput.trigger('change')
+    await flushPromises()
+    expect(proposeGeoPhoto).toHaveBeenCalledWith('40', expect.any(File))
+    expect(
+      regular.find('[data-test="geo-chat-message"]').text(),
+    ).toContain('предложил новое фото')
+
+    // Топограф видит фото и кнопки «Выбрать эту» / «Нет».
+    vi.mocked(listGeoMessages).mockResolvedValue([proposalMessage])
+    vi.mocked(acceptGeoPhotoProposal).mockResolvedValue({
+      ...proposalFeature,
+      properties: {
+        ...proposalFeature.properties,
+        photos: ['/api/uploads/photos/proposal.webp'],
+        photoItems: [
+          { id: 'p-new', url: '/api/uploads/photos/proposal.webp' },
+        ],
+      },
+    })
+    const topographer = mountView(['topographers'])
+    await flushPromises()
+    topographer
+      .findComponent({ name: 'GeoMap' })
+      .vm.$emit('select', proposalFeature)
+    await flushPromises()
+    expect(topographer.find('[data-test="geo-chat-proposal"]').exists()).toBe(
+      true,
+    )
+    expect(
+      topographer
+        .find('[data-test="geo-chat-proposal-photo"]')
+        .attributes('src'),
+    ).toBe('/api/uploads/photos/proposal.webp')
+    await topographer
+      .find('[data-test="geo-proposal-accept"]')
+      .trigger('click')
+    await flushPromises()
+    expect(acceptGeoPhotoProposal).toHaveBeenCalledWith('40', '7')
+
+    vi.mocked(declineGeoPhotoProposal).mockResolvedValue(undefined)
+    vi.mocked(listGeoMessages).mockResolvedValue([proposalMessage])
+    const second = mountView(['topographers'])
+    await flushPromises()
+    second.findComponent({ name: 'GeoMap' }).vm.$emit('select', proposalFeature)
+    await flushPromises()
+    await second.find('[data-test="geo-proposal-decline"]').trigger('click')
+    await flushPromises()
+    expect(declineGeoPhotoProposal).toHaveBeenCalledWith('40', '7')
+  })
+
+  it('после 38 дизлайков чат, предложение фото и публикация закрыты', async () => {
+    vi.mocked(getGeoStatus).mockResolvedValue({ banned: true, dislikes: 38 })
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-banned-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-add"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="geo-chat-input"]').attributes('disabled')).toBeDefined()
+    expect(
+      wrapper.find('[data-test="geo-photo-proposal"]').attributes('disabled'),
+    ).toBeDefined()
+    expect(wrapper.find('[data-test="geo-chat-closed"]').exists()).toBe(true)
   })
 
   it('восстанавливает состояние из sessionStorage: фильтры, сезон и объект', async () => {

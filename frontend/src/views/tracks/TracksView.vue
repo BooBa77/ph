@@ -3,25 +3,31 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import {
+  acceptGeoPhotoProposal,
   addGeoMessage,
   approveGeoObjectTrack,
   clearGeoChatPresence,
   closeGeoRiddle,
   createGeoObjectPoint,
   createGeoObjectTrack,
+  declineGeoPhotoProposal,
   deleteGeoObjectOwn,
   downloadGeoGpx,
   downloadGeoKmz,
   downloadGeoLayered,
+  editGeoObject,
   getGeoObject,
+  getGeoStatus,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
   markGeoChatPresence,
+  proposeGeoPhoto,
   rejectGeoObjectTrack,
   requestGeoAttention,
   requestGeoDeletion,
   updateGeoObjectTrack,
+  type GeoObjectEditPayload,
   type GeoTrackPayload,
 } from '@/api/geo'
 import { subscribeGeoEvents } from '@/api/events'
@@ -227,6 +233,19 @@ const messageText = ref('')
 const messageBusy = ref(false)
 /** Флаг <!> следующего сообщения: топографам переключатель недоступен. */
 const messageFlag = ref(false)
+/** Запреты смотрящего: после 38 дизлайков чаты и предложение фото закрыты. */
+const geoStatus = ref<{ banned: boolean; dislikes: number } | null>(null)
+const photoProposalBusy = ref(false)
+const proposalInput = ref<HTMLInputElement | null>(null)
+const proposalActionId = ref<string | null>(null)
+/** Редактор поля карточки, открытый шестерёнкой (только топограф). */
+const fieldEditor = ref<'type' | 'description' | 'photo' | null>(null)
+const editTypeCode = ref('')
+const editDescription = ref('')
+const editBusy = ref(false)
+const editError = ref<string | null>(null)
+/** Вопрос при отклонении: автор адекватный или конченый. */
+const rejectQuestionOpen = ref(false)
 
 /** Форма добавления/правки трека или точки. */
 const formOpen = ref(false)
@@ -275,6 +294,7 @@ const initialView = savedState?.view
 
 const groups = computed(() => auth.user?.groups ?? [])
 const isTopographer = computed(() => groups.value.includes('topographers'))
+const isGeoBanned = computed(() => geoStatus.value?.banned === true)
 const currentUser = computed(() =>
   auth.user
     ? {
@@ -291,6 +311,12 @@ const lineTypes = computed(() =>
       type.geometryKind === 'line' &&
       !NON_CREATABLE_LINE_TYPE_CODES.includes(type.code),
   ),
+)
+/** Типы для шестерёнки типа: точка — точечные, линия — линейные. */
+const editTypeOptions = computed(() =>
+  selectedFeature.value?.geometry.type === 'Point'
+    ? pointTypes.value
+    : lineTypes.value,
 )
 /** Типы для формы точки — все точечные, включая «Загадку». */
 const pointTypes = computed(() =>
@@ -327,11 +353,12 @@ const canEditSelected = computed(() => {
   if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   if (review === null) return false
-  // Автор — только до утверждения; топограф — только утверждённый (семантика).
-  if (review.approvedAt === null) {
-    return feature.properties.author.id === auth.user?.id
-  }
-  return isTopographer.value
+  // Автор — только до утверждения. Топограф правит поля и фото
+  // шестерёнками карточки (18.12.2026, шаг 6), а не общей формой.
+  return (
+    review.approvedAt === null &&
+    feature.properties.author.id === auth.user?.id
+  )
 })
 
 const canApproveSelected = computed(() => {
@@ -479,7 +506,7 @@ async function loadMessages(objectId: string): Promise<void> {
 async function sendMessage(): Promise<void> {
   const feature = selectedFeature.value
   const text = messageText.value.trim()
-  if (!feature || text === '' || messageBusy.value) return
+  if (!feature || text === '' || messageBusy.value || isGeoBanned.value) return
 
   messageBusy.value = true
   messagesError.value = null
@@ -497,6 +524,152 @@ async function sendMessage(): Promise<void> {
       error instanceof Error ? error.message : 'Не удалось отправить сообщение'
   } finally {
     messageBusy.value = false
+  }
+}
+
+/** Запреты смотрящего: после 38 дизлайков чаты и предложение фото закрыты. */
+async function loadGeoStatus(): Promise<void> {
+  try {
+    geoStatus.value = await getGeoStatus()
+  } catch {
+    // Без ответа не закрываем интерфейс: сервер всё равно проверит запрет.
+  }
+}
+
+/** Шестерёнка поля: открыть нужный редактор карточки (только топограф). */
+function openFieldEditor(field: 'type' | 'description' | 'photo'): void {
+  const feature = selectedFeature.value
+  if (!feature || !isTopographer.value) return
+  if (fieldEditor.value === field) {
+    closeFieldEditor()
+    return
+  }
+  fieldEditor.value = field
+  editError.value = null
+  if (field === 'type') editTypeCode.value = feature.properties.type.code
+  if (field === 'description') {
+    editDescription.value = feature.properties.description ?? ''
+  }
+}
+
+function closeFieldEditor(): void {
+  fieldEditor.value = null
+  editError.value = null
+}
+
+/** Применить правку топографа и обновить карточку, карту и чат. */
+async function applyObjectEdit(
+  payload: GeoObjectEditPayload,
+  close = true,
+): Promise<void> {
+  const feature = selectedFeature.value
+  if (!feature || editBusy.value) return
+
+  editBusy.value = true
+  editError.value = null
+  try {
+    const updated = await editGeoObject(feature.id, payload)
+    if (selectedFeature.value?.id === feature.id) {
+      selectedFeature.value = updated
+    }
+    if (close) closeFieldEditor()
+    await loadObjects()
+    if (selectedFeature.value?.id === feature.id) {
+      void loadMessages(feature.id)
+    }
+  } catch (error) {
+    editError.value =
+      error instanceof Error ? error.message : 'Не удалось сохранить правку'
+  } finally {
+    editBusy.value = false
+  }
+}
+
+async function saveFieldEdit(): Promise<void> {
+  const feature = selectedFeature.value
+  if (!feature) return
+  if (fieldEditor.value === 'type') {
+    if (editTypeCode.value === '') return
+    await applyObjectEdit({ typeCode: editTypeCode.value })
+    return
+  }
+  if (fieldEditor.value === 'description') {
+    await applyObjectEdit({ description: editDescription.value })
+  }
+}
+
+async function onEditPhotoFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  await applyObjectEdit({ photo: file })
+}
+
+async function removePhotoByEdit(): Promise<void> {
+  if (!selectedFeature.value?.properties.photos.length) return
+  await applyObjectEdit({ removePhoto: true })
+}
+
+/** Пользователь предложил новое фото: одно фото и сообщение в чат. */
+async function onProposalFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const feature = selectedFeature.value
+  if (!file || !feature || photoProposalBusy.value || isGeoBanned.value) return
+
+  photoProposalBusy.value = true
+  messagesError.value = null
+  try {
+    const created = await proposeGeoPhoto(feature.id, file)
+    if (selectedFeature.value?.id === feature.id) addChatMessage(created)
+  } catch (error) {
+    messagesError.value =
+      error instanceof Error ? error.message : 'Не удалось предложить фото'
+  } finally {
+    photoProposalBusy.value = false
+  }
+}
+
+function triggerPhotoProposal(): void {
+  if (isGeoBanned.value || photoProposalBusy.value) return
+  proposalInput.value?.click()
+}
+
+/** Топограф выбрал «Выбрать эту» или «Нет» у предложения в чате. */
+async function decideProposal(
+  message: GeoMessage,
+  accept: boolean,
+): Promise<void> {
+  const feature = selectedFeature.value
+  const proposal = message.photoProposal
+  if (!feature || !proposal || !proposal.canDecide || proposalActionId.value) {
+    return
+  }
+
+  proposalActionId.value = proposal.id
+  messagesError.value = null
+  try {
+    if (accept) {
+      const updated = await acceptGeoPhotoProposal(feature.id, proposal.id)
+      if (selectedFeature.value?.id === feature.id) {
+        selectedFeature.value = updated
+      }
+      await loadObjects()
+    } else {
+      await declineGeoPhotoProposal(feature.id, proposal.id)
+    }
+    if (selectedFeature.value?.id === feature.id) {
+      await loadMessages(feature.id)
+    }
+  } catch (error) {
+    messagesError.value =
+      error instanceof Error
+        ? error.message
+        : 'Не удалось обработать предложение'
+  } finally {
+    proposalActionId.value = null
   }
 }
 
@@ -568,6 +741,8 @@ function onSelect(feature: GeoFeature): void {
   focusFeature.value = null
   actionError.value = null
   actionNotice.value = null
+  fieldEditor.value = null
+  rejectQuestionOpen.value = false
   void loadMessages(feature.id)
 }
 
@@ -618,11 +793,31 @@ function stopGeoEvents(): void {
   }
 }
 
+/** Перечитать выбранный объект: фото или поля изменил другой человек. */
+async function refreshSelectedObject(id: string): Promise<void> {
+  try {
+    const feature = await getGeoObject(id)
+    if (selectedFeature.value?.id === id) selectedFeature.value = feature
+  } catch {
+    // Объект уже удалён — карточку закроет другой путь; не шумим.
+  }
+}
+
 function startGeoEvents(id: string): void {
   stopGeoEvents()
   geoEventsStop = subscribeGeoEvents(id, (event) => {
     if (event.geoObjectId !== selectedFeature.value?.id) return
-    addChatMessage(event.message)
+    if (event.kind === 'message' && event.message) {
+      addChatMessage(event.message as GeoMessage)
+      return
+    }
+    if (event.kind === 'chat') {
+      void loadMessages(id)
+      return
+    }
+    if (event.kind === 'object') {
+      void refreshSelectedObject(id)
+    }
   })
 }
 
@@ -632,6 +827,9 @@ watch(
     stopChatPresence()
     stopGeoEvents()
     messageFlag.value = false
+    fieldEditor.value = null
+    editError.value = null
+    rejectQuestionOpen.value = false
     if (feature) {
       // Открытие карточки — это и есть «человек видит объект»: поток
       // сообщает серверу присутствие и приносит чужие сообщения чата.
@@ -713,6 +911,7 @@ async function restoreFeatureById(id: string): Promise<void> {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  void loadGeoStatus()
   await loadTypes()
   const queryObject = route.query.object
   if (typeof queryObject === 'string') await openFeatureById(queryObject)
@@ -986,6 +1185,7 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
 }
 
 function openCreateForm(): void {
+  if (isGeoBanned.value) return
   formMode.value = 'create'
   editingId.value = null
   resetForm('track')
@@ -994,6 +1194,7 @@ function openCreateForm(): void {
 
 /** «Добавить точку»: только импорт KMZ/KML или ссылка nakarte. */
 function openCreatePointForm(): void {
+  if (isGeoBanned.value) return
   formMode.value = 'create'
   editingId.value = null
   resetForm('point')
@@ -1400,14 +1601,17 @@ async function approveSelected(): Promise<void> {
   }
 }
 
-async function rejectSelected(): Promise<void> {
+async function rejectSelected(
+  verdict: 'adequate' | 'scoundrel',
+): Promise<void> {
   const feature = selectedFeature.value
   if (!feature || !canRejectSelected.value || actionBusy.value) return
 
   actionBusy.value = true
   actionError.value = null
   try {
-    await rejectGeoObjectTrack(feature.id)
+    await rejectGeoObjectTrack(feature.id, verdict)
+    rejectQuestionOpen.value = false
     selectedFeature.value = null
     messagesSeq += 1
     messages.value = []
@@ -1512,22 +1716,34 @@ async function closeRiddleSelected(): Promise<void> {
         </span>
         <button
           type="button"
-          class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+          class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
           data-test="geo-add-point"
+          :disabled="isGeoBanned"
           @click="openCreatePointForm"
         >
           Добавить точку
         </button>
         <button
           type="button"
-          class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+          class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
           data-test="geo-add"
+          :disabled="isGeoBanned"
           @click="openCreateForm"
         >
           Добавить трек
         </button>
       </div>
     </div>
+
+    <p
+      v-if="isGeoBanned"
+      class="rounded-xl border border-danger/40 bg-danger/5 p-3 text-sm text-danger"
+      data-test="geo-banned-notice"
+    >
+      Публикация геообъектов, запись в чаты и предложение фото закрыты:
+      {{ geoStatus?.dislikes ?? 38 }} дизлайков. Вопрос членства решает админ
+      сайта.
+    </p>
 
     <section
       v-if="formOpen"
@@ -2076,10 +2292,21 @@ async function closeRiddleSelected(): Promise<void> {
         </div>
 
         <dl class="mt-3 space-y-1 text-sm">
-          <div class="flex gap-2">
+          <div class="flex items-center gap-2">
             <dt class="text-muted">Тип:</dt>
-            <dd class="text-text" data-test="geo-card-type">
-              {{ selectedFeature.properties.type.name }}
+            <dd class="flex items-center gap-1 text-text" data-test="geo-card-type">
+              <span>{{ selectedFeature.properties.type.name }}</span>
+              <button
+                v-if="isTopographer"
+                type="button"
+                class="rounded-md px-1 text-base leading-none text-muted hover:text-text"
+                aria-label="Изменить тип объекта"
+                title="Изменить тип"
+                data-test="geo-edit-type"
+                @click="openFieldEditor('type')"
+              >
+                ⚙
+              </button>
             </dd>
           </div>
           <div class="flex gap-2">
@@ -2140,20 +2367,33 @@ async function closeRiddleSelected(): Promise<void> {
           </div>
         </dl>
 
-        <p
-          v-if="selectedFeature.properties.description"
-          class="mt-3 whitespace-pre-line text-sm text-text"
-          data-test="geo-card-description"
-        >
-          {{ selectedFeature.properties.description }}
-        </p>
-        <p
-          v-else
-          class="mt-3 text-sm text-muted"
-          data-test="geo-card-no-description"
-        >
-          Описания нет.
-        </p>
+        <div class="mt-3 flex items-start justify-between gap-2">
+          <p
+            v-if="selectedFeature.properties.description"
+            class="whitespace-pre-line text-sm text-text"
+            data-test="geo-card-description"
+          >
+            {{ selectedFeature.properties.description }}
+          </p>
+          <p
+            v-else
+            class="text-sm text-muted"
+            data-test="geo-card-no-description"
+          >
+            Описания нет.
+          </p>
+          <button
+            v-if="isTopographer"
+            type="button"
+            class="shrink-0 rounded-md px-1 text-base leading-none text-muted hover:text-text"
+            aria-label="Изменить описание"
+            title="Изменить описание"
+            data-test="geo-edit-description"
+            @click="openFieldEditor('description')"
+          >
+            ⚙
+          </button>
+        </div>
 
         <div
           v-if="
@@ -2192,7 +2432,7 @@ async function closeRiddleSelected(): Promise<void> {
             class="rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
             data-test="geo-reject"
             :disabled="actionBusy"
-            @click="rejectSelected"
+            @click="rejectQuestionOpen = true"
           >
             Отклонить
           </button>
@@ -2233,30 +2473,205 @@ async function closeRiddleSelected(): Promise<void> {
         </div>
 
         <div
+          v-if="canRejectSelected && rejectQuestionOpen"
+          class="mt-3 flex flex-col gap-2 rounded-xl border border-danger/40 bg-danger/5 p-2"
+          data-test="geo-reject-question"
+        >
+          <p class="text-sm text-text">
+            Причина отклонения не грубая, автор адекватный или конченый?
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-xl border border-border bg-surface px-3 py-1.5 text-sm text-text disabled:opacity-50"
+              data-test="geo-reject-adequate"
+              :disabled="actionBusy"
+              @click="rejectSelected('adequate')"
+            >
+              Адекватный
+            </button>
+            <button
+              type="button"
+              class="rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+              data-test="geo-reject-scoundrel"
+              :disabled="actionBusy"
+              @click="rejectSelected('scoundrel')"
+            >
+              Конченый
+            </button>
+            <button
+              type="button"
+              class="rounded-xl px-3 py-1.5 text-sm text-muted"
+              data-test="geo-reject-cancel"
+              :disabled="actionBusy"
+              @click="rejectQuestionOpen = false"
+            >
+              Отмена
+            </button>
+          </div>
+        </div>
+
+        <div
           v-if="selectedFeature.properties.photos.length > 0"
           class="mt-3 flex flex-col gap-2"
           data-test="geo-card-photos"
         >
-          <button
+          <div
             v-for="(photo, index) in selectedFeature.properties.photos"
             :key="photo"
-            type="button"
-            class="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-border"
-            :aria-label="`Открыть фото ${index + 1}`"
-            :data-test="`geo-card-photo-${index}`"
-            @click="
-              openLightbox(
-                photo,
-                `Фото: ${selectedFeature.properties.name} — ${index + 1}`,
-              )
-            "
+            class="relative"
           >
-            <img
-              :src="photo"
-              :alt="`Фото: ${selectedFeature.properties.name} — ${index + 1}`"
-              class="w-full object-cover"
-            />
+            <button
+              type="button"
+              class="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-border"
+              :aria-label="`Открыть фото ${index + 1}`"
+              :data-test="`geo-card-photo-${index}`"
+              @click="
+                openLightbox(
+                  photo,
+                  `Фото: ${selectedFeature.properties.name} — ${index + 1}`,
+                )
+              "
+            >
+              <img
+                :src="photo"
+                :alt="`Фото: ${selectedFeature.properties.name} — ${index + 1}`"
+                class="w-full object-cover"
+              />
+            </button>
+            <button
+              v-if="isTopographer"
+              type="button"
+              class="absolute bottom-1 right-1 rounded-lg border border-border bg-surface/90 px-1.5 py-0.5 text-base leading-none text-text shadow"
+              aria-label="Изменить фото"
+              title="Изменить фото"
+              data-test="geo-edit-photo"
+              @click.stop="openFieldEditor('photo')"
+            >
+              ⚙
+            </button>
+          </div>
+        </div>
+        <div
+          v-else-if="isTopographer"
+          class="mt-3"
+          data-test="geo-card-no-photo"
+        >
+          <button
+            type="button"
+            class="rounded-xl border border-border px-3 py-1.5 text-sm text-text"
+            data-test="geo-edit-photo"
+            @click="openFieldEditor('photo')"
+          >
+            ⚙ Фото
           </button>
+        </div>
+
+        <div
+          v-if="fieldEditor"
+          class="mt-3 flex flex-col gap-2 rounded-xl border border-border bg-field/40 p-2"
+          data-test="geo-field-editor"
+        >
+          <template v-if="fieldEditor === 'type'">
+            <label class="flex flex-col gap-1 text-sm text-muted">
+              Тип объекта
+              <select
+                v-model="editTypeCode"
+                class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
+                data-test="geo-edit-type-select"
+              >
+                <option
+                  v-for="type in editTypeOptions"
+                  :key="type.code"
+                  :value="type.code"
+                >
+                  {{ type.name }}
+                </option>
+              </select>
+            </label>
+          </template>
+          <template v-else-if="fieldEditor === 'description'">
+            <label class="flex flex-col gap-1 text-sm text-muted">
+              Описание
+              <textarea
+                v-model="editDescription"
+                rows="3"
+                maxlength="5000"
+                class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
+                data-test="geo-edit-description-input"
+              />
+            </label>
+          </template>
+          <template v-else-if="fieldEditor === 'photo'">
+            <span class="text-sm text-muted">
+              Фото объекта — одно, квадрат 400×400
+            </span>
+            <label
+              class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+              data-test="geo-edit-photo-button"
+            >
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                class="sr-only"
+                data-test="geo-edit-photo-input"
+                :disabled="editBusy"
+                @change="onEditPhotoFile"
+              />
+              {{ selectedFeature.properties.photos.length > 0 ? 'Заменить фото' : 'Установить фото' }}
+            </label>
+            <button
+              v-if="selectedFeature.properties.photos.length > 0"
+              type="button"
+              class="w-fit rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+              data-test="geo-edit-photo-remove"
+              :disabled="editBusy"
+              @click="removePhotoByEdit"
+            >
+              Удалить фото
+            </button>
+          </template>
+          <p
+            v-if="editError"
+            class="text-xs text-danger"
+            data-test="geo-edit-error"
+          >
+            {{ editError }}
+          </p>
+          <div
+            v-if="fieldEditor !== 'photo'"
+            class="flex flex-wrap gap-2"
+          >
+            <button
+              type="button"
+              class="rounded-xl bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+              data-test="geo-edit-save"
+              :disabled="editBusy"
+              @click="saveFieldEdit"
+            >
+              {{ editBusy ? 'Сохраняю…' : 'Сохранить' }}
+            </button>
+            <button
+              type="button"
+              class="rounded-xl border border-border px-3 py-1.5 text-sm text-text"
+              data-test="geo-edit-cancel"
+              :disabled="editBusy"
+              @click="closeFieldEditor"
+            >
+              Отмена
+            </button>
+          </div>
+          <div v-else class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-xl border border-border px-3 py-1.5 text-sm text-text"
+              data-test="geo-edit-cancel"
+              :disabled="editBusy"
+              @click="closeFieldEditor"
+            >
+              Отмена
+            </button>
+          </div>
         </div>
 
         <div class="mt-4 border-t border-border pt-3" data-test="geo-card-chat">
@@ -2266,13 +2681,21 @@ async function closeRiddleSelected(): Promise<void> {
           <p class="mt-0.5 text-xs text-muted">
             Что сейчас на тропе: состояние, завалы, вода, переправы.
           </p>
+          <p
+            v-if="isGeoBanned"
+            class="mt-2 rounded-xl border border-danger/40 bg-danger/5 p-2 text-xs text-danger"
+            data-test="geo-chat-closed"
+          >
+            Запись в чат закрыта: автор получил 38 дизлайков.
+          </p>
           <div class="mt-2 flex flex-col gap-1.5">
             <input
               v-model="messageText"
               type="text"
               maxlength="2000"
-              placeholder="Пиши сюда"
-              class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
+              :placeholder="isGeoBanned ? 'Запись в чат закрыта' : 'Пиши сюда'"
+              :disabled="isGeoBanned"
+              class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-60"
               data-test="geo-chat-input"
               @keyup.enter="sendMessage"
             />
@@ -2292,7 +2715,7 @@ async function closeRiddleSelected(): Promise<void> {
                 "
                 title="Несоответствие"
                 data-test="geo-chat-flag"
-                :disabled="messageBusy"
+                :disabled="messageBusy || isGeoBanned"
                 @click="messageFlag = !messageFlag"
               >
                 <span
@@ -2308,7 +2731,9 @@ async function closeRiddleSelected(): Promise<void> {
                 type="button"
                 class="rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                 data-test="geo-chat-send"
-                :disabled="messageBusy || messageText.trim() === ''"
+                :disabled="
+                  messageBusy || isGeoBanned || messageText.trim() === ''
+                "
                 @click="sendMessage"
               >
                 {{ messageBusy ? 'Отправляю…' : 'Отправить' }}
@@ -2343,6 +2768,24 @@ async function closeRiddleSelected(): Promise<void> {
                   <circle cx="12" cy="16.8" r="1.1" fill="#b45309" />
                 </svg>
                 <span>Обратить внимание</span>
+              </button>
+              <input
+                ref="proposalInput"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                class="sr-only"
+                data-test="geo-photo-proposal-input"
+                :disabled="isGeoBanned || photoProposalBusy"
+                @change="onProposalFileChange"
+              />
+              <button
+                type="button"
+                class="rounded-xl border border-border px-3 py-2 text-sm text-text disabled:cursor-not-allowed disabled:opacity-50"
+                data-test="geo-photo-proposal"
+                :disabled="isGeoBanned || photoProposalBusy"
+                @click="triggerPhotoProposal"
+              >
+                {{ photoProposalBusy ? 'Загружаю…' : 'Предложить новое фото' }}
               </button>
             </div>
           </div>
@@ -2406,6 +2849,57 @@ async function closeRiddleSelected(): Promise<void> {
               <p class="mt-1 whitespace-pre-line text-sm text-text">
                 {{ message.body }}
               </p>
+              <div
+                v-if="
+                  message.photoProposal &&
+                  isTopographer &&
+                  message.photoProposal.photoUrl
+                "
+                class="mt-2 flex flex-col gap-1.5"
+                data-test="geo-chat-proposal"
+              >
+                <button
+                  type="button"
+                  class="block w-full max-w-xs cursor-zoom-in overflow-hidden rounded-lg border border-border"
+                  aria-label="Открыть предложенное фото"
+                  @click="
+                    openLightbox(
+                      message.photoProposal.photoUrl,
+                      'Предложенное фото',
+                    )
+                  "
+                >
+                  <img
+                    :src="message.photoProposal.photoUrl"
+                    alt="Предложенное фото"
+                    class="w-full object-cover"
+                    data-test="geo-chat-proposal-photo"
+                  />
+                </button>
+                <div
+                  v-if="message.photoProposal.canDecide"
+                  class="flex flex-wrap gap-1.5"
+                >
+                  <button
+                    type="button"
+                    class="rounded-xl bg-primary px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+                    data-test="geo-proposal-accept"
+                    :disabled="proposalActionId === message.photoProposal.id"
+                    @click="decideProposal(message, true)"
+                  >
+                    Выбрать эту
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-border px-3 py-1.5 text-sm text-text disabled:opacity-50"
+                    data-test="geo-proposal-decline"
+                    :disabled="proposalActionId === message.photoProposal.id"
+                    @click="decideProposal(message, false)"
+                  >
+                    Нет
+                  </button>
+                </div>
+              </div>
             </li>
           </ul>
           <p

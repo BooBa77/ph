@@ -70,6 +70,10 @@ export type NotificationKind =
   | 'geo_track_mismatch'
   // Автор набрал 38 км одобренных треков и стал топографом (18.12.2026).
   | 'geo_topographer_promoted'
+  // Предложение нового фото объекта топографам (18.12.2026, шаг 6).
+  | 'geo_photo_proposal'
+  // Автор получил 38 дизлайков: вопрос членства админу (шаг 6).
+  | 'geo_author_banned'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {

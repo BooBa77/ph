@@ -43,6 +43,15 @@ export interface GeoReviewAssignee {
   avatarUrl: string | null
 }
 
+/** Предложение фото в чате объекта (18.12.2026, шаг 6). */
+export interface GeoPhotoProposal {
+  id: string
+  /** Адрес предложенного фото; обычному пользователю не отдаётся. */
+  photoUrl: string | null
+  /** Принять или отклонить может только Топограф. */
+  canDecide: boolean
+}
+
 /** Сообщение чата трека (15.12.2026). */
 export interface GeoMessage {
   id: string
@@ -51,6 +60,8 @@ export interface GeoMessage {
   author: GeoFeatureAuthor
   /** `user` — обычное сообщение, `system` — след правки утверждённого трека. */
   kind: 'user' | 'system'
+  /** Предложение фото, если сообщение его завело; иначе `null`. */
+  photoProposal?: GeoPhotoProposal | null
 }
 
 /** Состояние приёмки трека; `null` — объект вне приёмки (демо). */

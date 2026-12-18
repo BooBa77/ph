@@ -85,10 +85,16 @@ export interface AnnouncesEvent {
  * уже поставил из ответа ручки, но и кадр с тем же id просто не дублируется.
  */
 export interface GeoEvent {
-  kind: 'message'
+  /**
+   * `message` — новое обычное сообщение; `chat` — чат изменился и его надо
+   * перечитать (предложение фото, выбор, отказ, системная строка); `object`
+   * — изменились поля или фото объекта. У `message` есть готовое сообщение,
+   * у остальных — только факт изменения.
+   */
+  kind: 'message' | 'chat' | 'object'
   geoObjectId: string
   actorId: string
-  message: {
+  message?: {
     id: string
     body: string
     kind: 'user' | 'system'
@@ -362,13 +368,20 @@ function isGeoEvent(value: unknown): value is GeoEvent {
   if (typeof value !== 'object' || value === null) return false
 
   const event = value as Partial<GeoEvent>
+  const base =
+    (event.kind === 'message' ||
+      event.kind === 'chat' ||
+      event.kind === 'object') &&
+    typeof event.geoObjectId === 'string' &&
+    typeof event.actorId === 'string' &&
+    typeof event.at === 'string'
+
+  if (!base) return false
+  if (event.kind !== 'message') return true
+
   const message = event.message
 
   return (
-    event.kind === 'message' &&
-    typeof event.geoObjectId === 'string' &&
-    typeof event.actorId === 'string' &&
-    typeof event.at === 'string' &&
     typeof message === 'object' &&
     message !== null &&
     typeof message.id === 'string' &&
