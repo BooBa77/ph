@@ -547,6 +547,59 @@ describe('TracksView', () => {
     )
   })
 
+  it('линейные и точечные — сворачиваемые секции: «все» в заголовке, Лыжня последней', async () => {
+    const withSkiAndRoute: GeoType[] = [
+      ...TYPES,
+      {
+        code: 'ski_track',
+        name: 'Лыжня',
+        geometryKind: 'line',
+        icon: 'snowflake',
+        color: '#0284c7',
+        sortOrder: 60,
+      },
+      {
+        code: 'route',
+        name: 'Маршрут',
+        geometryKind: 'line',
+        icon: 'map-2',
+        color: '#7c3aed',
+        sortOrder: 70,
+      },
+    ]
+    vi.mocked(listGeoTypes).mockResolvedValue(withSkiAndRoute)
+    const wrapper = mountView()
+    await flushPromises()
+
+    const line = wrapper.find('[data-test="geo-filter-line"]')
+    const point = wrapper.find('[data-test="geo-filter-point"]')
+    expect(line.element.tagName).toBe('DETAILS')
+    expect(point.element.tagName).toBe('DETAILS')
+    expect((line.element as HTMLDetailsElement).open).toBe(true)
+    expect((point.element as HTMLDetailsElement).open).toBe(true)
+    // Групповые «все» — в заголовке секции, а не отдельной строкой в теле.
+    expect(
+      line.find('summary [data-test="geo-filter-line-all"]').exists(),
+    ).toBe(true)
+    expect(
+      point.find('summary [data-test="geo-filter-point-all"]').exists(),
+    ).toBe(true)
+    expect(line.find('summary').text()).toContain('все')
+    expect(point.find('summary').text()).toContain('все')
+
+    // Лыжня — последняя в линейных, сезон в одном элементе с её чекбоксом.
+    const lineCodes = line
+      .findAll('[data-test="geo-type"]')
+      .map((item) => item.attributes('value'))
+    expect(lineCodes).toEqual(['trail', 'route', 'ski_track'])
+    const skiRow = line.find('[data-test="geo-filter-line-item-ski_track"]')
+    expect(skiRow.exists()).toBe(true)
+    expect(skiRow.find('[data-test="geo-type"]').exists()).toBe(true)
+    expect(
+      skiRow.find('[data-test="geo-filter-ski-season"]').exists(),
+    ).toBe(true)
+  })
+
   it('фильтр «автор»: «мои» и выбор пользователя с именем и аватаркой', async () => {
     vi.mocked(searchUsers).mockResolvedValue([
       {

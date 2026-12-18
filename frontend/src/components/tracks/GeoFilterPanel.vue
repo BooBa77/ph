@@ -8,11 +8,12 @@ import { SKI_TYPE_CODE } from '@/utils/geo-tracks'
 import type { GeoSeason, GeoType } from '@/types/geo'
 
 /**
- * Фильтр «Троп» (16.12.2026; семантика выбора и сезонность — 17.12.2026).
+ * Фильтр «Троп» (16.12.2026; семантика выбора и сезонность — 17.12.2026;
+ * сворачиваемые секции и «все» в заголовках — 18.12.2026).
  *
  * Три блока:
- * 1) линейные типы с групповым чекбоксом «Линейные»;
- * 2) точечные типы с групповым чекбоксом «Точечные» и SVG-иконками;
+ * 1) сворачиваемые линейные типы; «все» — в заголовке справа;
+ * 2) сворачиваемые точечные типы с SVG-иконками; «все» — там же;
  * 3) сворачиваемый «автор» — кнопка «мои» и выбранные люди с именами
  *    и аватарками.
  *
@@ -20,7 +21,9 @@ import type { GeoSeason, GeoType } from '@/types/geo'
  * выбранных типов значит «не показывать ничего». Пустой набор авторов
  * по-прежнему значит «все авторы». У «Лыжни» рядом сезон: эта зима,
  * прошлая или все; список доступен только при отмеченной «Лыжне».
- * Компонент один на обычный и полноэкранный режим страницы.
+ * «Лыжня» в линейных последняя, а выпадающий сезон объединён с её
+ * чекбоксом в одну строку. Компонент один на обычный и полноэкранный
+ * режим страницы.
  */
 const props = withDefaults(
   defineProps<{
@@ -59,10 +62,28 @@ const pointTypes = computed(() =>
 const lineCodes = computed(() => lineTypes.value.map((type) => type.code))
 const pointCodes = computed(() => pointTypes.value.map((type) => type.code))
 
+/**
+ * Линейные типы в порядке справочника, но «Лыжня» — последней: у неё
+ * в общей строке ещё и выпадающий сезон, и в середине она рвёт ряд.
+ */
+const orderedLineTypes = computed(() => {
+  const sorted = [...lineTypes.value].sort(
+    (left, right) => left.sortOrder - right.sortOrder,
+  )
+  return [
+    ...sorted.filter((type) => type.code !== SKI_TYPE_CODE),
+    ...sorted.filter((type) => type.code === SKI_TYPE_CODE),
+  ]
+})
+
 /** Секция фильтра целиком скрывается/раскрывается; по умолчанию открыта. */
 const open = ref(true)
+/** Секции типов сворачиваются независимо друг от друга. */
+const lineOpen = ref(true)
+const pointOpen = ref(true)
 /** Блок «автор» скрывается отдельно. */
 const publishedOpen = ref(false)
+
 
 const search = ref('')
 const searching = ref(false)
@@ -266,38 +287,119 @@ const mineSelected = computed(
     </div>
 
     <div v-if="open" class="mt-3 flex flex-col gap-3" data-test="geo-types">
-      <!-- 1. Линейные типы с групповым чекбоксом. -->
-      <fieldset
+      <!-- 1. Линейные типы: сворачиваемая секция, «все» — в заголовке справа. -->
+      <details
         v-if="lineTypes.length > 0"
-        class="flex flex-wrap items-center gap-2"
+        :open="lineOpen"
+        class="rounded-xl border border-border bg-bg/40 p-2"
         data-test="geo-filter-line"
+        @toggle="lineOpen = ($event.target as HTMLDetailsElement).open"
       >
-        <legend class="sr-only">Линейные типы</legend>
-        <label
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-bg/40 px-2.5 py-1 text-sm font-medium text-text"
-          data-test="geo-filter-line-group"
+        <summary
+          class="flex cursor-pointer select-none items-center justify-between gap-2 text-sm text-muted"
+          data-test="geo-filter-line-toggle"
         >
-          <input
-            type="checkbox"
-            :checked="lineGroup.checked"
-            :indeterminate.prop="lineGroup.partial"
-            class="accent-primary"
-            data-test="geo-filter-line-all"
-            @change="
-              toggleGroup(
-                lineCodes,
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
           <span>Линейные</span>
-        </label>
-        <div
-          v-for="type in lineTypes"
-          :key="type.code"
-          class="inline-flex items-center gap-1"
-        >
           <label
+            class="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+            data-test="geo-filter-line-group"
+            @click.stop
+          >
+            <input
+              type="checkbox"
+              :checked="lineGroup.checked"
+              :indeterminate.prop="lineGroup.partial"
+              class="accent-primary"
+              data-test="geo-filter-line-all"
+              @click.stop
+              @change="
+                toggleGroup(
+                  lineCodes,
+                  ($event.target as HTMLInputElement).checked,
+                )
+              "
+            />
+            <span>все</span>
+          </label>
+        </summary>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <div
+            v-for="type in orderedLineTypes"
+            :key="type.code"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-sm text-text"
+            :class="isSkiType(type) ? 'pr-1' : ''"
+            :data-test="`geo-filter-line-item-${type.code}`"
+          >
+            <label class="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                :checked="modelValue.includes(type.code)"
+                class="accent-primary"
+                :value="type.code"
+                data-test="geo-type"
+                @change="toggleType(type.code)"
+              />
+              <span
+                class="inline-block h-2.5 w-2.5 rounded-full"
+                :style="{ backgroundColor: type.color }"
+              />
+              <span>{{ type.name }}</span>
+            </label>
+            <select
+              v-if="isSkiType(type)"
+              v-model="seasonProxy"
+              class="rounded-lg border border-border bg-field px-2 py-1 text-xs text-text outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="!modelValue.includes(type.code)"
+              aria-label="Сезон лыжни"
+              data-test="geo-filter-ski-season"
+            >
+              <option value="current">эта зима</option>
+              <option value="previous">прошлая</option>
+              <option value="all">все</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <!-- 2. Точечные типы: сворачиваемая секция и SVG-иконки типов. -->
+      <details
+        v-if="pointTypes.length > 0"
+        :open="pointOpen"
+        class="rounded-xl border border-border bg-bg/40 p-2"
+        data-test="geo-filter-point"
+        @toggle="pointOpen = ($event.target as HTMLDetailsElement).open"
+      >
+        <summary
+          class="flex cursor-pointer select-none items-center justify-between gap-2 text-sm text-muted"
+          data-test="geo-filter-point-toggle"
+        >
+          <span>Точечные</span>
+          <label
+            class="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+            data-test="geo-filter-point-group"
+            @click.stop
+          >
+            <input
+              type="checkbox"
+              :checked="pointGroup.checked"
+              :indeterminate.prop="pointGroup.partial"
+              class="accent-primary"
+              data-test="geo-filter-point-all"
+              @click.stop
+              @change="
+                toggleGroup(
+                  pointCodes,
+                  ($event.target as HTMLInputElement).checked,
+                )
+              "
+            />
+            <span>все</span>
+          </label>
+        </summary>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <label
+            v-for="type in pointTypes"
+            :key="type.code"
             class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-sm text-text"
           >
             <input
@@ -309,79 +411,20 @@ const mineSelected = computed(
               @change="toggleType(type.code)"
             />
             <span
+              v-if="typeIcon(type) !== null"
+              class="inline-flex h-[18px] w-[18px] items-center justify-center"
+              data-test="geo-type-icon"
+              v-html="typeIcon(type)"
+            />
+            <span
+              v-else
               class="inline-block h-2.5 w-2.5 rounded-full"
               :style="{ backgroundColor: type.color }"
             />
             <span>{{ type.name }}</span>
           </label>
-          <select
-            v-if="isSkiType(type)"
-            v-model="seasonProxy"
-            class="rounded-lg border border-border bg-field px-2 py-1 text-xs text-text outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="!modelValue.includes(type.code)"
-            aria-label="Сезон лыжни"
-            data-test="geo-filter-ski-season"
-          >
-            <option value="current">эта зима</option>
-            <option value="previous">прошлая</option>
-            <option value="all">все</option>
-          </select>
         </div>
-      </fieldset>
-
-      <!-- 2. Точечные типы: групповой чекбокс и SVG-иконки типов. -->
-      <fieldset
-        v-if="pointTypes.length > 0"
-        class="flex flex-wrap items-center gap-2"
-        data-test="geo-filter-point"
-      >
-        <legend class="sr-only">Точечные типы</legend>
-        <label
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-bg/40 px-2.5 py-1 text-sm font-medium text-text"
-          data-test="geo-filter-point-group"
-        >
-          <input
-            type="checkbox"
-            :checked="pointGroup.checked"
-            :indeterminate.prop="pointGroup.partial"
-            class="accent-primary"
-            data-test="geo-filter-point-all"
-            @change="
-              toggleGroup(
-                pointCodes,
-                ($event.target as HTMLInputElement).checked,
-              )
-            "
-          />
-          <span>Точечные</span>
-        </label>
-        <label
-          v-for="type in pointTypes"
-          :key="type.code"
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-sm text-text"
-        >
-          <input
-            type="checkbox"
-            :checked="modelValue.includes(type.code)"
-            class="accent-primary"
-            :value="type.code"
-            data-test="geo-type"
-            @change="toggleType(type.code)"
-          />
-          <span
-            v-if="typeIcon(type) !== null"
-            class="inline-flex h-[18px] w-[18px] items-center justify-center"
-            data-test="geo-type-icon"
-            v-html="typeIcon(type)"
-          />
-          <span
-            v-else
-            class="inline-block h-2.5 w-2.5 rounded-full"
-            :style="{ backgroundColor: type.color }"
-          />
-          <span>{{ type.name }}</span>
-        </label>
-      </fieldset>
+      </details>
 
       <!-- 3. «автор»: кнопка «мои» и выбор пользователей. -->
       <details
