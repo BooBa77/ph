@@ -317,12 +317,20 @@ try {
       await writeFile(join(GEO_PHOTOS_DIR, photo.file), data);
       const photoUrl = `${PHOTO_URL_PREFIX}/${photo.file}`;
 
+      const photoRow = await client.query(
+        `INSERT INTO photos (id, url, uploaded_by_user_id)
+         VALUES (gen_random_uuid(), $1, $2)
+         ON CONFLICT (url) DO UPDATE SET
+           uploaded_by_user_id = EXCLUDED.uploaded_by_user_id
+         RETURNING id`,
+        [photoUrl, object.author],
+      );
       await client.query(
-        `INSERT INTO geo_object_photos (object_id, url, sort_order)
+        `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
          VALUES ($1, $2, $3)
-         ON CONFLICT (object_id, url) DO UPDATE SET
+         ON CONFLICT (object_id, photo_id) DO UPDATE SET
            sort_order = EXCLUDED.sort_order`,
-        [objectId, photoUrl, index],
+        [objectId, photoRow.rows[0].id, index],
       );
     }
   }
