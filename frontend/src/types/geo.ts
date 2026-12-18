@@ -73,6 +73,31 @@ export interface GeoReview {
   assignees: GeoReviewAssignee[]
 }
 
+/** Участник похода в карточке «Похода» в «Тропах» (18.12.2026, шаг 7). */
+export interface GeoTripParticipant {
+  id: string
+  displayName: string
+  avatarUrl: string | null
+  isOrganizer: boolean
+  isVirtual: boolean
+}
+
+/**
+ * Свойства похода для типа «Поход» (18.12.2026, шаг 7).
+ *
+ * Read-only представление итогового трека завершённого похода: имя,
+ * обложка, даты, состав. Ссылка на альманах строится из `id` похода
+ * (`/trips/:id?tab=guest`), отдельного URL сервер не отдаёт.
+ */
+export interface GeoTripInfo {
+  id: string
+  name: string
+  coverUrl: string | null
+  startsAt: string | null
+  endsAt: string | null
+  participants: GeoTripParticipant[]
+}
+
 export interface GeoFeatureProperties {
   id: string
   name: string
@@ -86,6 +111,8 @@ export interface GeoFeatureProperties {
   photos: string[]
   photoItems: GeoPhotoItem[]
   review: GeoReview | null
+  /** Свойства похода у типа «Поход»; у обычного гео-объекта `null`. */
+  trip?: GeoTripInfo | null
 }
 
 export type GeoGeometry =

@@ -145,6 +145,7 @@ import {
   requestGeoDeletion,
   updateGeoObjectTrack,
 } from '@/api/geo'
+import { subscribeGeoEvents } from '@/api/events'
 import { listUsersByIds, searchUsers } from '@/api/users'
 import {
   buildPointKml,
@@ -217,6 +218,64 @@ const LINE: GeoFeature = {
     photos: [],
     photoItems: [],
     review: null,
+  },
+}
+
+const TRIP_TYPE: GeoType = {
+  code: 'trip',
+  name: 'Поход',
+  geometryKind: 'line',
+  icon: 'backpack',
+  color: '#0d9488',
+  sortOrder: 80,
+}
+
+/** Read-only «Поход» в «Тропах» (18.12.2026, шаг 7). */
+const TRIP: GeoFeature = {
+  type: 'Feature',
+  id: 'trip-track:501',
+  geometry: {
+    type: 'LineString',
+    coordinates: [
+      [105.0, 51.5],
+      [105.2, 51.7],
+    ],
+  },
+  properties: {
+    id: 'trip-track:501',
+    name: 'Хамар-Дабан',
+    type: TRIP_TYPE,
+    author: { id: 'u1', displayName: 'Ирина Соколова', avatarUrl: null },
+    createdAt: '2026-08-01T00:00:00.000Z',
+    updatedAt: '2026-08-05T00:00:00.000Z',
+    description: 'Итоги похода',
+    lengthMeters: 21000,
+    photos: [],
+    photoItems: [],
+    review: null,
+    trip: {
+      id: '501',
+      name: 'Хамар-Дабан',
+      coverUrl: '/api/uploads/photos/cover-501.webp',
+      startsAt: '2026-08-01T00:00:00.000Z',
+      endsAt: '2026-08-05T00:00:00.000Z',
+      participants: [
+        {
+          id: 'u1',
+          displayName: 'Ирина Соколова',
+          avatarUrl: null,
+          isOrganizer: true,
+          isVirtual: false,
+        },
+        {
+          id: 'u9',
+          displayName: 'Гость без аккаунта',
+          avatarUrl: null,
+          isOrganizer: false,
+          isVirtual: true,
+        },
+      ],
+    },
   },
 }
 
@@ -365,6 +424,39 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="photo-lightbox-image"]').attributes('src'),
     ).toBe('/api/uploads/photos/geo/hut-1.webp')
+  })
+
+  it('«Поход» — read-only карточка: обложка, даты, состав, альманах, без чата и правок', async () => {
+    vi.mocked(listGeoTypes).mockResolvedValue([...TYPES, TRIP_TYPE])
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([TRIP]))
+    const wrapper = mountView(['topographers'])
+    await flushPromises()
+
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', TRIP)
+    await flushPromises()
+
+    const card = wrapper.find('[data-test="geo-card"]')
+    expect(card.find('[data-test="geo-card-name"]').text()).toBe('Хамар-Дабан')
+    expect(
+      card.find('[data-test="geo-card-trip-cover"] img').attributes('src'),
+    ).toBe('/api/uploads/photos/cover-501.webp')
+    expect(card.find('[data-test="geo-card-trip-dates"]').text()).toContain(
+      '2026',
+    )
+    const participants = card.find('[data-test="geo-card-trip-participants"]')
+    expect(participants.text()).toContain('Ирина Соколова')
+    expect(participants.text()).toContain('организатор')
+    expect(participants.text()).toContain('Гость без аккаунта')
+    expect(card.find('[data-test="geo-card-trip-almanac"]').exists()).toBe(true)
+
+    // Своей проверки, чата, шестерёнок и удаления у «Похода» нет.
+    expect(card.find('[data-test="geo-card-chat"]').exists()).toBe(false)
+    expect(card.find('[data-test="geo-card-actions"]').exists()).toBe(false)
+    expect(card.find('[data-test="geo-edit-type"]').exists()).toBe(false)
+    expect(card.find('[data-test="geo-edit-description"]').exists()).toBe(false)
+    expect(card.find('[data-test="geo-edit-photo"]').exists()).toBe(false)
+    expect(listGeoMessages).not.toHaveBeenCalled()
+    expect(subscribeGeoEvents).not.toHaveBeenCalled()
   })
 
   it('у линии длина над датой: 1,2 км; для 840 м — в метрах', async () => {

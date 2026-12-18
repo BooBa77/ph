@@ -345,11 +345,30 @@ const selectedChatTitle = computed(() => {
   if (feature.properties.type.code === 'riddle') return 'Чат загадки'
   return feature.geometry.type === 'Point' ? 'Чат точки' : 'Чат трека'
 })
+/**
+ * «Поход» в «Тропах» (18.12.2026, шаг 7) — read-only представление
+ * итогового трека завершённого похода. Своей проверки, чата, правки и
+ * фото-предложений у него нет: карточка показывает имя похода, обложку,
+ * даты, состав и ссылку на альманах.
+ */
+const selectedTrip = computed(
+  () => selectedFeature.value?.properties.trip ?? null,
+)
+const isTripSelected = computed(() => selectedTrip.value !== null)
+const selectedTripDates = computed(() => {
+  const trip = selectedTrip.value
+  if (!trip) return ''
+  const start = trip.startsAt ? formatDate(trip.startsAt) : null
+  const end = trip.endsAt ? formatDate(trip.endsAt) : null
+  if (start && end) return start === end ? start : `${start} — ${end}`
+  return start ?? end ?? 'даты не указаны'
+})
 const tooMany = computed(() => features.value.length > EXPORT_LIMIT)
 
 const canEditSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature) return false
+  if (feature.properties.trip) return false
   if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   if (review === null) return false
@@ -364,6 +383,7 @@ const canEditSelected = computed(() => {
 const canApproveSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
+  if (feature.properties.trip) return false
   const review = feature.properties.review
   return review !== null && review.approvedAt === null
 })
@@ -372,6 +392,7 @@ const canApproveSelected = computed(() => {
 const canRejectSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
+  if (feature.properties.trip) return false
   const review = feature.properties.review
   return review !== null && review.approvedAt === null
 })
@@ -380,6 +401,7 @@ const canRejectSelected = computed(() => {
 const canDeleteSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
+  if (feature.properties.trip) return false
   const review = feature.properties.review
   return review !== null && review.approvedAt !== null
 })
@@ -388,6 +410,7 @@ const canDeleteSelected = computed(() => {
 const canDeleteOwnSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature) return false
+  if (feature.properties.trip) return false
   if (feature.properties.author.id !== auth.user?.id) return false
   const review = feature.properties.review
   return review === null || review.approvedAt === null
@@ -506,7 +529,15 @@ async function loadMessages(objectId: string): Promise<void> {
 async function sendMessage(): Promise<void> {
   const feature = selectedFeature.value
   const text = messageText.value.trim()
-  if (!feature || text === '' || messageBusy.value || isGeoBanned.value) return
+  if (
+    !feature ||
+    feature.properties.trip ||
+    text === '' ||
+    messageBusy.value ||
+    isGeoBanned.value
+  ) {
+    return
+  }
 
   messageBusy.value = true
   messagesError.value = null
@@ -539,7 +570,7 @@ async function loadGeoStatus(): Promise<void> {
 /** Шестерёнка поля: открыть нужный редактор карточки (только топограф). */
 function openFieldEditor(field: 'type' | 'description' | 'photo'): void {
   const feature = selectedFeature.value
-  if (!feature || !isTopographer.value) return
+  if (!feature || !isTopographer.value || feature.properties.trip) return
   if (fieldEditor.value === field) {
     closeFieldEditor()
     return
@@ -743,7 +774,8 @@ function onSelect(feature: GeoFeature): void {
   actionNotice.value = null
   fieldEditor.value = null
   rejectQuestionOpen.value = false
-  void loadMessages(feature.id)
+  // У «Похода» своего чата нет (18.12.2026, шаг 7).
+  if (!feature.properties.trip) void loadMessages(feature.id)
 }
 
 function closeCard(): void {
@@ -830,7 +862,7 @@ watch(
     fieldEditor.value = null
     editError.value = null
     rejectQuestionOpen.value = false
-    if (feature) {
+    if (feature && !feature.properties.trip) {
       // Открытие карточки — это и есть «человек видит объект»: поток
       // сообщает серверу присутствие и приносит чужие сообщения чата.
       startGeoEvents(feature.id)
@@ -2297,7 +2329,7 @@ async function closeRiddleSelected(): Promise<void> {
             <dd class="flex items-center gap-1 text-text" data-test="geo-card-type">
               <span>{{ selectedFeature.properties.type.name }}</span>
               <button
-                v-if="isTopographer"
+                v-if="isTopographer && !isTripSelected"
                 type="button"
                 class="rounded-md px-1 text-base leading-none text-muted hover:text-text"
                 aria-label="Изменить тип объекта"
@@ -2309,7 +2341,7 @@ async function closeRiddleSelected(): Promise<void> {
               </button>
             </dd>
           </div>
-          <div class="flex gap-2">
+          <div v-if="!isTripSelected" class="flex gap-2">
             <dt class="text-muted">Автор:</dt>
             <dd class="text-text" data-test="geo-card-author">
               <RouterLink
@@ -2359,7 +2391,7 @@ async function closeRiddleSelected(): Promise<void> {
               {{ selectedLength }}
             </dd>
           </div>
-          <div class="flex gap-2">
+          <div v-if="!isTripSelected" class="flex gap-2">
             <dt class="text-muted">Дата:</dt>
             <dd class="text-text" data-test="geo-card-date">
               {{ formatDate(selectedFeature.properties.createdAt) }}
@@ -2367,7 +2399,10 @@ async function closeRiddleSelected(): Promise<void> {
           </div>
         </dl>
 
-        <div class="mt-3 flex items-start justify-between gap-2">
+        <div
+          v-if="!isTripSelected"
+          class="mt-3 flex items-start justify-between gap-2"
+        >
           <p
             v-if="selectedFeature.properties.description"
             class="whitespace-pre-line text-sm text-text"
@@ -2395,14 +2430,102 @@ async function closeRiddleSelected(): Promise<void> {
           </button>
         </div>
 
+        <!--
+          «Поход» (18.12.2026, шаг 7): read-only представление итогового
+          трека завершённого похода. Имя похода уже в шапке карточки,
+          здесь — обложка, даты прохождения, состав и ссылка на альманах.
+        -->
+        <div
+          v-if="selectedTrip"
+          class="mt-3 flex flex-col gap-2"
+          data-test="geo-card-trip"
+        >
+          <button
+            v-if="selectedTrip.coverUrl"
+            type="button"
+            class="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-border"
+            :aria-label="`Открыть обложку похода: ${selectedTrip.name}`"
+            data-test="geo-card-trip-cover"
+            @click="
+              openLightbox(
+                selectedTrip.coverUrl,
+                `Обложка похода: ${selectedTrip.name}`,
+              )
+            "
+          >
+            <img
+              :src="selectedTrip.coverUrl"
+              :alt="`Обложка похода: ${selectedTrip.name}`"
+              class="w-full object-cover"
+            />
+          </button>
+          <p class="text-sm text-text" data-test="geo-card-trip-dates">
+            <span class="text-muted">Даты:</span> {{ selectedTripDates }}
+          </p>
+          <div
+            v-if="selectedTrip.participants.length > 0"
+            data-test="geo-card-trip-participants"
+          >
+            <p class="text-sm text-muted">Состав:</p>
+            <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm text-text">
+              <li
+                v-for="person in selectedTrip.participants"
+                :key="person.id"
+              >
+                <RouterLink
+                  v-if="!person.isVirtual"
+                  :to="{ name: 'person', params: { id: person.id } }"
+                  class="inline-flex items-center gap-1 hover:text-primary hover:underline"
+                >
+                  <UserAvatar
+                    :src="person.avatarUrl"
+                    :alt="person.displayName"
+                    :size="20"
+                  />
+                  <span>{{ person.displayName }}</span>
+                  <span v-if="person.isOrganizer" class="text-muted">
+                    · организатор
+                  </span>
+                </RouterLink>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1"
+                >
+                  <UserAvatar
+                    :src="person.avatarUrl"
+                    :alt="person.displayName"
+                    :size="20"
+                  />
+                  <span>{{ person.displayName }}</span>
+                  <span v-if="person.isOrganizer" class="text-muted">
+                    · организатор
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
+          <RouterLink
+            :to="{
+              name: 'trip',
+              params: { id: selectedTrip.id },
+              query: { tab: 'guest' },
+            }"
+            class="w-fit text-sm text-primary underline decoration-primary/40 underline-offset-2"
+            data-test="geo-card-trip-almanac"
+          >
+            Альманах похода
+          </RouterLink>
+        </div>
+
         <div
           v-if="
-            canEditSelected ||
-            canApproveSelected ||
-            canRejectSelected ||
-            canDeleteSelected ||
-            canDeleteOwnSelected ||
-            canCloseRiddle
+            !isTripSelected &&
+            (canEditSelected ||
+              canApproveSelected ||
+              canRejectSelected ||
+              canDeleteSelected ||
+              canDeleteOwnSelected ||
+              canCloseRiddle)
           "
           class="mt-3 flex flex-wrap gap-2"
           data-test="geo-card-actions"
@@ -2540,7 +2663,7 @@ async function closeRiddleSelected(): Promise<void> {
               />
             </button>
             <button
-              v-if="isTopographer"
+              v-if="isTopographer && !isTripSelected"
               type="button"
               class="absolute bottom-1 right-1 rounded-lg border border-border bg-surface/90 px-1.5 py-0.5 text-base leading-none text-text shadow"
               aria-label="Изменить фото"
@@ -2553,7 +2676,7 @@ async function closeRiddleSelected(): Promise<void> {
           </div>
         </div>
         <div
-          v-else-if="isTopographer"
+          v-else-if="isTopographer && !isTripSelected"
           class="mt-3"
           data-test="geo-card-no-photo"
         >
@@ -2674,7 +2797,11 @@ async function closeRiddleSelected(): Promise<void> {
           </div>
         </div>
 
-        <div class="mt-4 border-t border-border pt-3" data-test="geo-card-chat">
+        <div
+          v-if="!isTripSelected"
+          class="mt-4 border-t border-border pt-3"
+          data-test="geo-card-chat"
+        >
           <h3 class="text-sm font-semibold text-text">
             {{ selectedChatTitle }}
           </h3>
