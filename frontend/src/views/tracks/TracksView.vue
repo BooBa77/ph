@@ -5,6 +5,9 @@ import { RouterLink, useRoute } from 'vue-router'
 import {
   addGeoMessage,
   approveGeoObjectTrack,
+  clearGeoChatPresence,
+  closeGeoRiddle,
+  createGeoObjectPoint,
   createGeoObjectTrack,
   downloadGeoGpx,
   downloadGeoKmz,
@@ -13,6 +16,7 @@ import {
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
+  markGeoChatPresence,
   rejectGeoObjectTrack,
   requestGeoAttention,
   requestGeoDeletion,
@@ -31,11 +35,14 @@ import {
 } from '@/utils/geo-tracks'
 import { toSquarePhoto } from '@/utils/photo'
 import {
+  buildPointKml,
   buildTrackKml,
   isZipFile,
   parseKmlFile,
   parseKmzFile,
+  readKmzAttachment,
   type KmzPoint,
+  type KmzPointEntry,
   type ParsedLocalTrack,
 } from '@/utils/kmz'
 import type {
@@ -66,6 +73,14 @@ interface ParsedFileGeometry {
   format: 'kmz' | 'kml'
   segments: KmzPoint[][]
   points: KmzPoint[]
+}
+
+/** Воспроизводимое аудио/видео выбранной точки (временный object URL). */
+interface PointMediaItem {
+  key: string
+  kind: 'audio' | 'video'
+  name: string
+  src: string
 }
 
 /**
@@ -209,17 +224,27 @@ const messagesError = ref<string | null>(null)
 const messageText = ref('')
 const messageBusy = ref(false)
 
-/** Форма добавления/правки трека. */
+/** Форма добавления/правки трека или точки. */
 const formOpen = ref(false)
+const formKind = ref<'track' | 'point'>('track')
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
 const formSemanticOnly = ref(false)
 const formTypeCode = ref('')
 const formDescription = ref('')
+const formDescriptionFromPoint = ref(false)
 const formSource = ref<'file' | 'link'>('file')
 const formLink = ref('')
 const formFile = ref<File | null>(null)
 const parsedFileGeometry = ref<ParsedFileGeometry | null>(null)
+const parsedPointEntries = ref<KmzPointEntry[]>([])
+/** Временные превью фото всех точек файла: индекс точки -> index фото -> URL. */
+const pointEntryPreviews = ref<string[][]>([])
+const selectedPointIndex = ref<number | null>(null)
+const pointFocus = ref<KmzPoint | null>(null)
+const pointMedia = ref<PointMediaItem[]>([])
+const pointMediaLoading = ref(false)
+const pointMediaError = ref<string | null>(null)
 const photoCandidates = ref<PhotoCandidate[]>([])
 const selectedPhotoKey = ref<string | null>(null)
 const formFileParsing = ref(false)
@@ -229,6 +254,8 @@ const formError = ref<string | null>(null)
 const formBusy = ref(false)
 let photoKeySeq = 0
 let localParseSeq = 0
+let pointMediaSeq = 0
+let pointMediaKeySeq = 0
 
 const mapView = ref<TracksMapView | null>(savedState?.view ?? null)
 let currentBbox: GeoBbox | null = savedState?.view?.bbox ?? null
@@ -253,7 +280,7 @@ const currentUser = computed(() =>
       }
     : null,
 )
-/** Типы для формы создания: без «Маршрута» и «Похода» — они из других разделов. */
+/** Типы для формы создания линии: без «Маршрута» и «Похода». */
 const lineTypes = computed(() =>
   types.value.filter(
     (type) =>
@@ -261,6 +288,33 @@ const lineTypes = computed(() =>
       !NON_CREATABLE_LINE_TYPE_CODES.includes(type.code),
   ),
 )
+/** Типы для формы точки — все точечные, включая «Загадку». */
+const pointTypes = computed(() =>
+  types.value.filter((type) => type.geometryKind === 'point'),
+)
+const selectedPointEntry = computed(() =>
+  selectedPointIndex.value === null
+    ? null
+    : parsedPointEntries.value[selectedPointIndex.value] ?? null,
+)
+const pointHasAudioVideo = computed(
+  () =>
+    formKind.value === 'point' &&
+    selectedPointEntry.value !== null &&
+    selectedPointEntry.value.audio.length + selectedPointEntry.value.video.length >
+      0,
+)
+const canCloseRiddle = computed(
+  () =>
+    selectedFeature.value?.properties.type.code === 'riddle' &&
+    selectedFeature.value.properties.author.id === auth.user?.id,
+)
+const selectedChatTitle = computed(() => {
+  const feature = selectedFeature.value
+  if (!feature) return 'Чат трека'
+  if (feature.properties.type.code === 'riddle') return 'Чат загадки'
+  return feature.geometry.type === 'Point' ? 'Чат точки' : 'Чат трека'
+})
 const tooMany = computed(() => features.value.length > EXPORT_LIMIT)
 
 const canEditSelected = computed(() => {
@@ -284,11 +338,10 @@ const canApproveSelected = computed(() => {
   return review.assignees.some((assignee) => assignee.id === auth.user?.id)
 })
 
-/** Отклонить можно только трек на проверке. */
+/** Отклонить можно объект на проверке — и трек, и точку. */
 const canRejectSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
-  if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   return review !== null && review.approvedAt === null
 })
@@ -489,6 +542,51 @@ function closeCard(): void {
   messagesError.value = null
 }
 
+/**
+ * Автор открыл чат своей загадки: пока карточка на экране, уведомление
+ * «разгадка» не создаётся, а уже созданное снимается. Отметка продлевается
+ * раз в десять секунд и живёт на сервере полминуты.
+ */
+let presenceTimer: ReturnType<typeof setInterval> | null = null
+let presenceObjectId: string | null = null
+
+function stopChatPresence(): void {
+  if (presenceTimer !== null) {
+    clearInterval(presenceTimer)
+    presenceTimer = null
+  }
+  if (presenceObjectId !== null) {
+    const id = presenceObjectId
+    presenceObjectId = null
+    void clearGeoChatPresence(id).catch(() => undefined)
+  }
+}
+
+function startChatPresence(id: string): void {
+  stopChatPresence()
+  presenceObjectId = id
+  void markGeoChatPresence(id).catch(() => undefined)
+  presenceTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void markGeoChatPresence(id).catch(() => undefined)
+    }
+  }, 10_000)
+}
+
+watch(
+  () => selectedFeature.value,
+  (feature) => {
+    stopChatPresence()
+    if (
+      feature &&
+      feature.properties.type.code === 'riddle' &&
+      feature.properties.author.id === auth.user?.id
+    ) {
+      startChatPresence(feature.id)
+    }
+  },
+)
+
 function toggleFullscreen(): void {
   fullscreen.value = !fullscreen.value
 }
@@ -567,6 +665,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   document.body.style.overflow = previousBodyOverflow
   clearAllPhotoCandidates()
+  stopChatPresence()
+  clearPointMedia()
 })
 
 watch(fullscreen, (value) => {
@@ -741,10 +841,43 @@ function clearFilePhotoCandidates(): void {
   }
 }
 
-/** Сменить/очистить файл: фото из него уходят, ручные остаются. */
+/** Освободить временные аудио/видео выбранной точки. */
+function clearPointMedia(): void {
+  pointMediaSeq += 1
+  for (const item of pointMedia.value) {
+    URL.revokeObjectURL(item.src)
+  }
+  pointMedia.value = []
+  pointMediaLoading.value = false
+  pointMediaError.value = null
+}
+
+/** Освободить превью фото всех точек файла. */
+function clearPointEntryPreviews(): void {
+  for (const urls of pointEntryPreviews.value) {
+    for (const url of urls) URL.revokeObjectURL(url)
+  }
+  pointEntryPreviews.value = []
+}
+
+/** Сбросить разобранные точки и их описание (фото из файла чистит вызывающий). */
+function clearPointFileState(): void {
+  clearPointMedia()
+  clearPointEntryPreviews()
+  parsedPointEntries.value = []
+  selectedPointIndex.value = null
+  pointFocus.value = null
+  if (formDescriptionFromPoint.value) {
+    formDescription.value = ''
+    formDescriptionFromPoint.value = false
+  }
+}
+
+/** Сменить/очистить файл: фото и точки из него уходят, ручные фото остаются. */
 function clearFileSource(): void {
   localParseSeq += 1
   clearFilePhotoCandidates()
+  clearPointFileState()
   formFile.value = null
   parsedFileGeometry.value = null
   formFileParsing.value = false
@@ -757,16 +890,33 @@ function lineSegmentsOf(geometry: ParsedFileGeometry): KmzPoint[][] {
   return geometry.points.length >= 2 ? [geometry.points] : []
 }
 
-function resetForm(): void {
+/** Описание точки из KML: имя отдельной строкой, затем текст описания. */
+function pointDescription(entry: KmzPointEntry): string {
+  const parts: string[] = []
+  if (entry.name.trim() !== '') parts.push(entry.name.trim())
+  if (entry.description.trim() !== '') parts.push(entry.description.trim())
+  return parts.join('\n\n')
+}
+
+function resetForm(kind: 'track' | 'point' = 'track'): void {
   localParseSeq += 1
+  clearPointMedia()
   clearFilePhotoCandidates()
   clearAllPhotoCandidates()
-  formTypeCode.value = lineTypes.value[0]?.code ?? ''
+  formKind.value = kind
+  formTypeCode.value =
+    (kind === 'point' ? pointTypes.value[0]?.code : lineTypes.value[0]?.code) ??
+    ''
   formDescription.value = ''
+  formDescriptionFromPoint.value = false
   formSource.value = 'file'
   formLink.value = ''
   formFile.value = null
   parsedFileGeometry.value = null
+  clearPointEntryPreviews()
+  parsedPointEntries.value = []
+  selectedPointIndex.value = null
+  pointFocus.value = null
   formFileParsing.value = false
   formFileError.value = null
   formFileHasLine.value = true
@@ -777,14 +927,22 @@ function resetForm(): void {
 function openCreateForm(): void {
   formMode.value = 'create'
   editingId.value = null
-  resetForm()
+  resetForm('track')
+  formOpen.value = true
+}
+
+/** «Добавить точку»: только импорт KMZ/KML или ссылка nakarte. */
+function openCreatePointForm(): void {
+  formMode.value = 'create'
+  editingId.value = null
+  resetForm('point')
   formOpen.value = true
 }
 
 function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
-  resetForm()
+  resetForm('track')
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
   const photo = feature.properties.photoItems[0]
@@ -818,6 +976,91 @@ function onCandidateChange(candidate: PhotoCandidate, event: Event): void {
   else if (selectedPhotoKey.value === candidate.key) selectedPhotoKey.value = null
 }
 
+type ParsedPhoto = ParsedLocalTrack['photos'][number]
+
+/** Добавить картинки из файла кандидатами; вернуть ключ последнего. */
+function addFilePhotoCandidates(photos: readonly ParsedPhoto[]): string | null {
+  let lastKey: string | null = null
+  for (const photo of photos) {
+    const imageBytes = new Uint8Array(photo.data)
+    const imageFile = new File([imageBytes], photo.name, { type: photo.mime })
+    const preview = URL.createObjectURL(imageFile)
+    lastKey = addPhotoCandidate({
+      kind: 'file',
+      name: photo.name,
+      src: preview,
+      file: imageFile,
+      prepared: false,
+      revokeUrl: true,
+    })
+  }
+  return lastKey
+}
+
+/**
+ * Дочитать аудио/видео выбранной точки и дать их проиграть в форме.
+ * Байты не уходят на сервер: только временные object URL для плееров.
+ */
+async function loadPointMedia(entry: KmzPointEntry): Promise<void> {
+  clearPointMedia()
+  const file = formFile.value
+  if (!file || entry.audio.length + entry.video.length === 0) return
+  const seq = pointMediaSeq
+  pointMediaLoading.value = true
+  try {
+    for (const ref of [...entry.audio, ...entry.video]) {
+      if (seq !== pointMediaSeq) return
+      const data = await readKmzAttachment(file, ref.path).catch(() => null)
+      if (!data) continue
+      const bytes = new Uint8Array(data)
+      const blob = new Blob([bytes], { type: ref.mime })
+      const src = URL.createObjectURL(blob)
+      if (seq !== pointMediaSeq) {
+        URL.revokeObjectURL(src)
+        return
+      }
+      pointMedia.value.push({
+        key: `media-${++pointMediaKeySeq}`,
+        kind: ref.kind,
+        name: ref.name,
+        src,
+      })
+    }
+  } catch (error) {
+    if (seq === pointMediaSeq) {
+      pointMediaError.value =
+        error instanceof Error ? error.message : 'Не удалось прочитать медиа'
+    }
+  } finally {
+    if (seq === pointMediaSeq) pointMediaLoading.value = false
+  }
+}
+
+/**
+ * Выбрать одну точку из файла: описание из KML, фото-кандидаты, медиа и
+ * центрирование карты. Для точки с аудио/видео фото не добавляется.
+ */
+function selectPoint(index: number): void {
+  const entry = parsedPointEntries.value[index]
+  if (!entry) return
+  selectedPointIndex.value = index
+  pointFocus.value = { lat: entry.lat, lng: entry.lng }
+  formDescription.value = pointDescription(entry)
+  formDescriptionFromPoint.value = true
+  clearFilePhotoCandidates()
+  if (entry.audio.length + entry.video.length > 0) {
+    // Ручные фото не трогаем: они не относятся к выбранной точке и просто
+    // не отправляются, пока у точки есть аудио/видео.
+    void loadPointMedia(entry)
+    return
+  }
+  clearPointMedia()
+  const lastKey = addFilePhotoCandidates(entry.photos)
+  if (entry.photos.length === 1 && lastKey) {
+    selectedPhotoKey.value = lastKey
+  }
+}
+
 async function onFormFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0] ?? null
@@ -836,7 +1079,12 @@ async function onFormFile(event: Event): Promise<void> {
       parsed = await parseKmlFile(file)
     }
     if (seq !== localParseSeq) return
-    if (!parsed) return // GPX: геометрию разберёт сервер
+    if (!parsed) {
+      if (formKind.value === 'point') {
+        formFileError.value = 'Для точки нужен KMZ/KML-файл'
+      }
+      return // GPX: геометрию разберёт сервер
+    }
 
     const geometry: ParsedFileGeometry = {
       format: parsed.format,
@@ -846,20 +1094,39 @@ async function onFormFile(event: Event): Promise<void> {
     parsedFileGeometry.value = geometry
     formFileHasLine.value = lineSegmentsOf(geometry).length > 0
 
-    let lastKey: string | null = null
-    for (const photo of parsed.photos) {
-      const imageBytes = new Uint8Array(photo.data)
-      const imageFile = new File([imageBytes], photo.name, { type: photo.mime })
-      const preview = URL.createObjectURL(imageFile)
-      lastKey = addPhotoCandidate({
-        kind: 'file',
-        name: photo.name,
-        src: preview,
-        file: imageFile,
-        prepared: false,
-        revokeUrl: true,
-      })
+    if (formKind.value === 'point') {
+      parsedPointEntries.value =
+        parsed.pointEntries ??
+        parsed.points.map((point) => ({
+          ...point,
+          name: '',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        }))
+      if (parsedPointEntries.value.length === 0) {
+        formFileError.value =
+          parsed.segments.length > 0
+            ? 'В файле нет точки — это линия, а не точка'
+            : 'В файле нет точки'
+        return
+      }
+      clearPointEntryPreviews()
+      pointEntryPreviews.value = parsedPointEntries.value.map((entry) =>
+        entry.photos.map((photo) =>
+          URL.createObjectURL(
+            new Blob([new Uint8Array(photo.data)], { type: photo.mime }),
+          ),
+        ),
+      )
+      if (parsedPointEntries.value.length === 1) {
+        selectPoint(0)
+      }
+      return
     }
+
+    const lastKey = addFilePhotoCandidates(parsed.photos)
     // Одно фото в KMZ — как раньше, подставляем сразу; при нескольких
     // ждём, пока человек отметит нужное.
     if (parsed.photos.length === 1 && lastKey) {
@@ -915,14 +1182,17 @@ async function onFormPhotos(event: Event): Promise<void> {
 async function submitForm(): Promise<void> {
   if (formBusy.value) return
   formError.value = null
+  const isPointForm = formKind.value === 'point'
 
   if (formTypeCode.value === '') {
-    formError.value = 'Выберите тип трека'
+    formError.value = isPointForm ? 'Выберите тип точки' : 'Выберите тип трека'
     return
   }
   if (formMode.value === 'create' && !formSemanticOnly.value) {
     if (formSource.value === 'file' && !formFile.value) {
-      formError.value = 'Выберите GPX/KMZ-файл'
+      formError.value = isPointForm
+        ? 'Выберите KMZ/KML-файл'
+        : 'Выберите GPX/KMZ-файл'
       return
     }
     if (formSource.value === 'link' && formLink.value.trim() === '') {
@@ -935,7 +1205,20 @@ async function submitForm(): Promise<void> {
       formError.value = 'Файл ещё читается — подожди немного'
       return
     }
-    if (
+    if (isPointForm) {
+      if (parsedPointEntries.value.length === 0) {
+        formError.value =
+          parsedFileGeometry.value !== null &&
+          lineSegmentsOf(parsedFileGeometry.value).length > 0
+            ? 'В файле нет точки — это линия, а не точка'
+            : 'В файле нет точки'
+        return
+      }
+      if (selectedPointEntry.value === null) {
+        formError.value = 'Выберите одну точку из файла'
+        return
+      }
+    } else if (
       parsedFileGeometry.value !== null &&
       lineSegmentsOf(parsedFileGeometry.value).length === 0
     ) {
@@ -950,7 +1233,17 @@ async function submitForm(): Promise<void> {
   }
   if (!formSemanticOnly.value) {
     if (formSource.value === 'file') {
-      if (parsedFileGeometry.value !== null) {
+      if (isPointForm) {
+        const entry = selectedPointEntry.value
+        if (entry) {
+          // На сервер едет только выбранная точка; медиа остаются в браузере.
+          payload.file = new File([buildPointKml(entry)], 'point.kml', {
+            type: 'application/vnd.google-earth.kml+xml',
+          })
+          payload.sourceFormat =
+            parsedFileGeometry.value?.format ?? 'kml'
+        }
+      } else if (parsedFileGeometry.value !== null) {
         // Геометрию уже разобрал браузер: на сервер едет только она.
         const segments = lineSegmentsOf(parsedFileGeometry.value)
         payload.file = new File(
@@ -968,33 +1261,36 @@ async function submitForm(): Promise<void> {
     }
   }
 
-  const selected =
-    photoCandidates.value.find(
-      (candidate) => candidate.key === selectedPhotoKey.value,
-    ) ?? null
-  if (selected && selected.kind !== 'existing') {
-    try {
-      let uploadFile: File | null = null
-      if (selected.prepared && selected.file) {
-        uploadFile = selected.file
-      } else if (selected.file) {
-        const square = await toSquarePhoto(selected.file)
-        uploadFile = new File([square], selected.name, {
-          type: 'image/jpeg',
-        })
+  // У точки с аудио/видео фото не добавляется даже из ручных кандидатов.
+  if (!pointHasAudioVideo.value) {
+    const selected =
+      photoCandidates.value.find(
+        (candidate) => candidate.key === selectedPhotoKey.value,
+      ) ?? null
+    if (selected && selected.kind !== 'existing') {
+      try {
+        let uploadFile: File | null = null
+        if (selected.prepared && selected.file) {
+          uploadFile = selected.file
+        } else if (selected.file) {
+          const square = await toSquarePhoto(selected.file)
+          uploadFile = new File([square], selected.name, {
+            type: 'image/jpeg',
+          })
+        }
+        if (uploadFile) payload.photos = [uploadFile]
+      } catch (error) {
+        formError.value =
+          error instanceof Error ? error.message : 'Не удалось подготовить фото'
+        return
       }
-      if (uploadFile) payload.photos = [uploadFile]
-    } catch (error) {
-      formError.value =
-        error instanceof Error ? error.message : 'Не удалось подготовить фото'
-      return
-    }
-  } else if (!selected) {
-    const existing = photoCandidates.value.find(
-      (candidate) => candidate.kind === 'existing',
-    )
-    if (existing?.existingId) {
-      payload.removePhotoIds = [existing.existingId]
+    } else if (!selected) {
+      const existing = photoCandidates.value.find(
+        (candidate) => candidate.kind === 'existing',
+      )
+      if (existing?.existingId) {
+        payload.removePhotoIds = [existing.existingId]
+      }
     }
   }
 
@@ -1002,7 +1298,9 @@ async function submitForm(): Promise<void> {
   try {
     const saved =
       formMode.value === 'create'
-        ? await createGeoObjectTrack(payload)
+        ? formKind.value === 'point'
+          ? await createGeoObjectPoint(payload)
+          : await createGeoObjectTrack(payload)
         : await updateGeoObjectTrack(editingId.value!, payload)
     formOpen.value = false
     resetForm()
@@ -1013,7 +1311,11 @@ async function submitForm(): Promise<void> {
     await loadObjects()
   } catch (error) {
     formError.value =
-      error instanceof Error ? error.message : 'Не удалось сохранить трек'
+      error instanceof Error
+        ? error.message
+        : formKind.value === 'point'
+          ? 'Не удалось сохранить точку'
+          : 'Не удалось сохранить трек'
   } finally {
     formBusy.value = false
   }
@@ -1081,6 +1383,31 @@ async function deleteSelected(): Promise<void> {
     actionBusy.value = false
   }
 }
+
+/** Автор закрывает загадку: удаляется всё, согласование не требуется. */
+async function closeRiddleSelected(): Promise<void> {
+  const feature = selectedFeature.value
+  if (!feature || !canCloseRiddle.value || actionBusy.value) return
+
+  actionBusy.value = true
+  actionError.value = null
+  actionNotice.value = null
+  try {
+    await closeGeoRiddle(feature.id)
+    selectedFeature.value = null
+    messagesSeq += 1
+    messages.value = []
+    messagesError.value = null
+    if (focusFeature.value?.id === feature.id) focusFeature.value = null
+    actionNotice.value = 'Загадка закрыта.'
+    await loadObjects()
+  } catch (error) {
+    actionError.value =
+      error instanceof Error ? error.message : 'Не удалось закрыть загадку'
+  } finally {
+    actionBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -1100,6 +1427,14 @@ async function deleteSelected(): Promise<void> {
         <button
           type="button"
           class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+          data-test="geo-add-point"
+          @click="openCreatePointForm"
+        >
+          Добавить точку
+        </button>
+        <button
+          type="button"
+          class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
           data-test="geo-add"
           @click="openCreateForm"
         >
@@ -1114,7 +1449,13 @@ async function deleteSelected(): Promise<void> {
       data-test="geo-track-form"
     >
       <h2 class="text-lg font-semibold text-text">
-        {{ formMode === 'create' ? 'Новый трек' : 'Правка трека' }}
+        {{
+          formKind === 'point'
+            ? 'Новая точка'
+            : formMode === 'create'
+              ? 'Новый трек'
+              : 'Правка трека'
+        }}
       </h2>
 
       <p
@@ -1128,14 +1469,14 @@ async function deleteSelected(): Promise<void> {
 
       <div class="grid gap-3 md:grid-cols-2">
         <label class="flex flex-col gap-1 text-sm text-muted">
-          Тип трека
+          {{ formKind === 'point' ? 'Тип точки' : 'Тип трека' }}
           <select
             v-model="formTypeCode"
             class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
             data-test="geo-form-type"
           >
             <option
-              v-for="type in lineTypes"
+              v-for="type in formKind === 'point' ? pointTypes : lineTypes"
               :key="type.code"
               :value="type.code"
             >
@@ -1153,6 +1494,7 @@ async function deleteSelected(): Promise<void> {
           maxlength="5000"
           class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
           data-test="geo-form-description"
+          @input="formDescriptionFromPoint = false"
         />
       </label>
 
@@ -1163,9 +1505,11 @@ async function deleteSelected(): Promise<void> {
       >
         <legend class="text-muted">
           {{
-            formMode === 'create'
-              ? 'Источник трека'
-              : 'Заменить геометрию (необязательно)'
+            formKind === 'point'
+              ? 'Источник точки'
+              : formMode === 'create'
+                ? 'Источник трека'
+                : 'Заменить геометрию (необязательно)'
           }}
         </legend>
         <div class="flex flex-wrap gap-4">
@@ -1176,7 +1520,7 @@ async function deleteSelected(): Promise<void> {
               value="file"
               data-test="geo-form-source-file"
             />
-            GPX/KMZ-файл
+            {{ formKind === 'point' ? 'KMZ/KML-файл' : 'GPX/KMZ-файл' }}
           </label>
           <label class="inline-flex items-center gap-1.5">
             <input
@@ -1196,18 +1540,30 @@ async function deleteSelected(): Promise<void> {
         >
           <input
             type="file"
-            accept=".gpx,.kml,.kmz,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,text/xml"
+            :accept="
+              formKind === 'point'
+                ? '.kml,.kmz,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,text/xml'
+                : '.gpx,.kml,.kmz,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,text/xml'
+            "
             class="sr-only"
             data-test="geo-form-file"
             @change="onFormFile"
           />
-          Выбрать GPX/KMZ-файл
+          {{
+            formKind === 'point'
+              ? 'Выбрать KMZ/KML-файл'
+              : 'Выбрать GPX/KMZ-файл'
+          }}
         </label>
         <div v-else class="flex flex-wrap items-center gap-2">
           <input
             v-model="formLink"
             type="url"
-            placeholder="https://nakarte.me/#m=…&nktl=…"
+            :placeholder="
+              formKind === 'point'
+                ? 'https://nakarte.me/#m=…&nktp=…'
+                : 'https://nakarte.me/#m=…&nktl=…'
+            "
             class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
             data-test="geo-form-link"
           />
@@ -1240,15 +1596,147 @@ async function deleteSelected(): Promise<void> {
           {{ formFileError }}
         </p>
         <p
-          v-if="parsedFileGeometry && !formFileHasLine && formFile"
+          v-if="parsedFileGeometry && !formFileHasLine && formFile && formKind === 'track'"
           class="text-xs text-danger"
           data-test="geo-form-file-no-line"
         >
           В KMZ нет линии трека — нужны хотя бы две точки.
         </p>
+
+        <div
+          v-if="formKind === 'point' && parsedPointEntries.length > 0"
+          class="flex flex-col gap-2"
+          data-test="geo-form-points"
+        >
+          <span class="text-xs text-muted">
+            Точки в файле — выберите одну:
+          </span>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <label
+              v-for="(entry, index) in parsedPointEntries"
+              :key="`point-${index}`"
+              class="flex cursor-pointer flex-col gap-1 rounded-xl border p-2"
+              :class="
+                selectedPointIndex === index
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-field/40'
+              "
+              :data-test="`geo-form-point-${index}`"
+            >
+              <input
+                type="radio"
+                name="geo-form-point-choice"
+                class="sr-only"
+                :checked="selectedPointIndex === index"
+                :data-test="`geo-form-point-radio-${index}`"
+                @change="selectPoint(index)"
+              />
+              <span class="text-sm font-medium text-text">
+                {{ entry.name || `Точка ${index + 1}` }}
+              </span>
+              <span class="text-xs text-muted">
+                {{ entry.lat.toFixed(6) }}, {{ entry.lng.toFixed(6) }}
+              </span>
+              <span
+                v-if="entry.description"
+                class="max-h-24 overflow-hidden whitespace-pre-line break-words text-xs text-text"
+              >
+                {{ entry.description }}
+              </span>
+              <span
+                v-if="entry.photos.length > 0"
+                class="flex flex-wrap gap-1"
+              >
+                <img
+                  v-for="(photo, photoIndex) in entry.photos.slice(0, 6)"
+                  :key="`${index}-photo-${photoIndex}`"
+                  :src="pointEntryPreviews[index]?.[photoIndex] ?? ''"
+                  :alt="photo.name"
+                  class="h-12 w-12 rounded object-cover"
+                />
+              </span>
+              <span
+                v-if="entry.audio.length > 0"
+                class="break-words text-xs text-muted"
+              >
+                Аудио: {{ entry.audio.map((item) => item.name).join(', ') }}
+              </span>
+              <span
+                v-if="entry.video.length > 0"
+                class="break-words text-xs text-muted"
+              >
+                Видео: {{ entry.video.map((item) => item.name).join(', ') }}
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div
+          v-if="
+            formKind === 'point' &&
+            (pointMediaLoading ||
+              pointMedia.length > 0 ||
+              pointMediaError ||
+              pointHasAudioVideo)
+          "
+          class="flex flex-col gap-2 rounded-xl border border-border bg-field/40 p-2"
+          data-test="geo-form-point-media"
+        >
+          <span class="text-xs text-muted">Медиа выбранной точки</span>
+          <span
+            v-if="pointMediaLoading"
+            class="text-xs text-muted"
+            data-test="geo-form-point-media-loading"
+          >
+            Загружаю медиа…
+          </span>
+          <p
+            v-if="pointMediaError"
+            class="text-xs text-danger"
+            data-test="geo-form-point-media-error"
+          >
+            {{ pointMediaError }}
+          </p>
+          <div
+            v-for="item in pointMedia"
+            :key="item.key"
+            class="flex flex-col gap-1"
+          >
+            <span class="break-words text-xs text-muted">
+              {{ item.kind === 'audio' ? 'Аудио' : 'Видео' }}: {{ item.name }}
+            </span>
+            <audio
+              v-if="item.kind === 'audio'"
+              :src="item.src"
+              controls
+              preload="metadata"
+              class="w-full"
+              :data-test="`geo-form-point-audio-${item.key}`"
+            />
+            <video
+              v-else
+              :src="item.src"
+              controls
+              preload="metadata"
+              class="max-h-64 w-full rounded-lg"
+              :data-test="`geo-form-point-video-${item.key}`"
+            />
+          </div>
+          <p
+            v-if="pointHasAudioVideo"
+            class="text-xs text-muted"
+            data-test="geo-form-point-media-no-photo"
+          >
+            У точки есть аудио/видео — фото к ней не добавляется.
+          </p>
+        </div>
       </fieldset>
 
-      <div class="flex flex-col gap-2 text-sm" data-test="geo-form-photos-block">
+      <div
+        v-if="formKind !== 'point' || !pointHasAudioVideo"
+        class="flex flex-col gap-2 text-sm"
+        data-test="geo-form-photos-block"
+      >
         <span class="text-muted">Фото</span>
         <span class="text-xs text-muted">
           Можно добавить несколько и выбрать одно — сохранится отмеченное
@@ -1411,6 +1899,7 @@ async function deleteSelected(): Promise<void> {
         <GeoMap
           :features="features"
           :focus="focusFeature"
+          :focus-point="pointFocus"
           :fullscreen="fullscreen"
           :initial-view="initialView"
           @bbox-change="onBboxChange"
@@ -1585,7 +2074,8 @@ async function deleteSelected(): Promise<void> {
             canEditSelected ||
             canApproveSelected ||
             canRejectSelected ||
-            canDeleteSelected
+            canDeleteSelected ||
+            canCloseRiddle
           "
           class="mt-3 flex flex-wrap gap-2"
           data-test="geo-card-actions"
@@ -1629,6 +2119,16 @@ async function deleteSelected(): Promise<void> {
           >
             Удалить трек
           </button>
+          <button
+            v-if="canCloseRiddle"
+            type="button"
+            class="rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+            data-test="geo-riddle-solved"
+            :disabled="actionBusy"
+            @click="closeRiddleSelected"
+          >
+            Загадка разгадана
+          </button>
         </div>
 
         <div
@@ -1659,7 +2159,9 @@ async function deleteSelected(): Promise<void> {
         </div>
 
         <div class="mt-4 border-t border-border pt-3" data-test="geo-card-chat">
-          <h3 class="text-sm font-semibold text-text">Чат трека</h3>
+          <h3 class="text-sm font-semibold text-text">
+            {{ selectedChatTitle }}
+          </h3>
           <p class="mt-0.5 text-xs text-muted">
             Что сейчас на тропе: состояние, завалы, вода, переправы.
           </p>

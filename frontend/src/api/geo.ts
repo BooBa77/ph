@@ -148,6 +148,39 @@ export function createGeoObjectTrack(
   })
 }
 
+/** Создать точку (18.12.2026): только KMZ/KML или ссылка nakarte. */
+export function createGeoObjectPoint(
+  payload: GeoTrackPayload,
+): Promise<GeoFeature> {
+  return apiFetch<GeoFeature>('/geo/points', {
+    method: 'POST',
+    body: geoTrackForm(payload),
+  })
+}
+
+/** Автор закрыл загадку: удаляются точка, чат, фото и уведомления. */
+export function closeGeoRiddle(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/geo/objects/${encodeURIComponent(id)}/riddle-solved`,
+    { method: 'POST' },
+  )
+}
+
+/** Автор открыл чат загадки — карточка «разгадал» ему не нужна. */
+export function markGeoChatPresence(id: string): Promise<{ active: boolean }> {
+  return apiFetch<{ active: boolean }>(
+    `/geo/objects/${encodeURIComponent(id)}/presence`,
+    { method: 'POST' },
+  )
+}
+
+export function clearGeoChatPresence(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/geo/objects/${encodeURIComponent(id)}/presence`,
+    { method: 'DELETE' },
+  )
+}
+
 export function updateGeoObjectTrack(
   id: string,
   payload: GeoTrackPayload,

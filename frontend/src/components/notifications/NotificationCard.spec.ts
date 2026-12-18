@@ -800,6 +800,35 @@ describe('NotificationCard', () => {
     expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6')
   })
 
+  it('карточка «загадка разгадана» ведёт на точку и не дублирует имя', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'geo4',
+        kind: 'geo_riddle_solved',
+        title: 'Загадка разгадана',
+        announce: 'Борис разгадал твою загадку',
+        body: 'Борис разгадал твою загадку',
+        conversationId: null,
+        tripId: null,
+        geoObjectId: '8',
+        subjectUserId: 'solver1',
+        subjectName: 'Борис',
+        compensationId: null,
+      }),
+    )
+
+    expect(wrapper.find('[data-test="rail-geo-subject"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="rail-geo-open"]').text()).toBe(
+      'Открыть загадку',
+    )
+    expect(wrapper.text()).toContain('Борис разгадал твою загадку')
+    await wrapper.get('[data-test="rail-geo-open"]').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({
+      path: '/tracks',
+      query: { object: '8' },
+    })
+  })
+
   it('утвердивший топограф подтверждает или отклоняет запрос на удаление', async () => {
     const wrapper = mount(NotificationCard, {
       props: {

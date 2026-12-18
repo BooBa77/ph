@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildPointKml,
   buildTrackKml,
   isZipFile,
   parseKmlFile,
   parseKmzFile,
+  readKmzAttachment,
 } from '@/utils/kmz'
 
 /**
@@ -167,6 +169,76 @@ describe('разбор KMZ в браузере', () => {
     expect(parsed.photos).toHaveLength(1)
     expect(parsed.photos[0]?.mime).toBe('image/jpeg')
     expect(parsed.photos[0]?.data).toEqual(JPEG)
+  })
+
+  it('точки KMZ: имя, описание, фото, аудио и видео по своей точке', async () => {
+    const audio = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3])
+    const video = new Uint8Array(64).fill(5)
+    const kml = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Первая</name>
+        <description><![CDATA[<p>Текст первой</p><img src="files/one.jpg" />]]></description>
+        <ExtendedData><lc:attachment>files/voice.mp3</lc:attachment><lc:attachment>files/clip.mp4</lc:attachment></ExtendedData>
+        <Point><coordinates>60.3,10.3</coordinates></Point></Placemark>
+      <Placemark><name>Вторая</name>
+        <description>Просто текст</description>
+        <Point><coordinates>60.4,10.4</coordinates></Point></Placemark>
+    </Document></kml>`
+    const encoder = new TextEncoder()
+    const zip = await makeZip(
+      [
+        { name: 'doc.kml', data: encoder.encode(kml) },
+        { name: 'files/one.jpg', data: JPEG },
+        { name: 'files/voice.mp3', data: audio },
+        { name: 'files/clip.mp4', data: video },
+      ],
+      8,
+    )
+    const file = new File([zip], 'points.kmz', {
+      type: 'application/vnd.google-earth.kmz',
+    })
+
+    const parsed = await parseKmzFile(file)
+    expect(parsed.pointEntries).toHaveLength(2)
+    const first = parsed.pointEntries![0]!
+    expect(first).toMatchObject({
+      lat: 10.3,
+      lng: 60.3,
+      name: 'Первая',
+      description: 'Текст первой',
+    })
+    expect(first.photos.map((photo) => photo.name)).toEqual(['one.jpg'])
+    expect(first.photos[0]!.data).toEqual(JPEG)
+    expect(first.audio).toEqual([
+      {
+        name: 'voice.mp3',
+        path: 'files/voice.mp3',
+        mime: 'audio/mpeg',
+        kind: 'audio',
+      },
+    ])
+    expect(first.video).toEqual([
+      {
+        name: 'clip.mp4',
+        path: 'files/clip.mp4',
+        mime: 'video/mp4',
+        kind: 'video',
+      },
+    ])
+    const second = parsed.pointEntries![1]!
+    expect(second).toMatchObject({
+      lat: 10.4,
+      lng: 60.4,
+      name: 'Вторая',
+      description: 'Просто текст',
+    })
+    expect(second.photos).toEqual([])
+    expect(second.audio).toEqual([])
+    expect(second.video).toEqual([])
+    expect(await readKmzAttachment(file, 'files/voice.mp3')).toEqual(audio)
+
+    // Одна точка -> минимальный KML без округления координат.
+    const pointKml = buildPointKml({ lng: 60.123456789, lat: 10.987654321 })
+    expect(pointKml).toContain('<Point><coordinates>60.123456789,10.987654321</coordinates></Point>')
   })
 
   it('собранный KML не округляет координаты и склеивает сегменты', () => {

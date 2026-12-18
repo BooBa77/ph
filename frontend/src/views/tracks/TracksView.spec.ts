@@ -43,6 +43,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
       props: {
         features: { type: Array, default: () => [] },
         focus: { type: Object, default: null },
+        focusPoint: { type: Object, default: null },
         fullscreen: { type: Boolean, default: false },
         initialView: { type: Object, default: null },
       },
@@ -74,11 +75,15 @@ vi.mock('@/api/geo', () => ({
   downloadGeoLayered: vi.fn(),
   getGeoObject: vi.fn(),
   createGeoObjectTrack: vi.fn(),
+  createGeoObjectPoint: vi.fn(),
   updateGeoObjectTrack: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
   rejectGeoObjectTrack: vi.fn(),
   requestGeoDeletion: vi.fn(),
   requestGeoAttention: vi.fn(),
+  closeGeoRiddle: vi.fn(),
+  markGeoChatPresence: vi.fn(),
+  clearGeoChatPresence: vi.fn(),
   listGeoMessages: vi.fn(),
   addGeoMessage: vi.fn(),
 }))
@@ -90,6 +95,8 @@ vi.mock('@/utils/kmz', () => ({
   parseKmzFile: vi.fn(),
   parseKmlFile: vi.fn(),
   buildTrackKml: vi.fn(() => '<kml/>'),
+  buildPointKml: vi.fn(() => '<kml><Point/></kml>'),
+  readKmzAttachment: vi.fn(),
 }))
 
 vi.mock('@/utils/photo', () => ({
@@ -104,6 +111,9 @@ vi.mock('@/api/users', () => ({
 import {
   addGeoMessage,
   approveGeoObjectTrack,
+  clearGeoChatPresence,
+  closeGeoRiddle,
+  createGeoObjectPoint,
   createGeoObjectTrack,
   downloadGeoGpx,
   downloadGeoKmz,
@@ -112,13 +122,20 @@ import {
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
+  markGeoChatPresence,
   rejectGeoObjectTrack,
   requestGeoAttention,
   requestGeoDeletion,
   updateGeoObjectTrack,
 } from '@/api/geo'
 import { listUsersByIds, searchUsers } from '@/api/users'
-import { buildTrackKml, isZipFile, parseKmzFile } from '@/utils/kmz'
+import {
+  buildPointKml,
+  buildTrackKml,
+  isZipFile,
+  parseKmzFile,
+  readKmzAttachment,
+} from '@/utils/kmz'
 import TracksView from '@/views/tracks/TracksView.vue'
 
 const TYPES: GeoType[] = [
@@ -258,6 +275,9 @@ describe('TracksView', () => {
       photos: [],
     })
     vi.mocked(requestGeoAttention).mockResolvedValue({ recipients: 2 })
+    vi.mocked(markGeoChatPresence).mockResolvedValue({ active: true })
+    vi.mocked(clearGeoChatPresence).mockResolvedValue(undefined)
+    vi.mocked(readKmzAttachment).mockResolvedValue(new Uint8Array([1, 2, 3]))
     const urlApi = URL as unknown as {
       createObjectURL: ReturnType<typeof vi.fn>
       revokeObjectURL: ReturnType<typeof vi.fn>
@@ -1175,6 +1195,263 @@ describe('TracksView', () => {
     await skiCheckbox?.setValue(false)
     await flushPromises()
     expect((season.element as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('точка из KMZ: выбор одной из нескольких, описание, видео/аудио и карта', async () => {
+    const pointEntries = [
+      {
+        lng: 60.3,
+        lat: 10.3,
+        name: 'Точка с фото',
+        description: 'Фотография места',
+        photos: [
+          {
+            name: 'a.jpg',
+            path: 'files/a.jpg',
+            mime: 'image/jpeg',
+            data: new Uint8Array([1]),
+          },
+        ],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.4,
+        lat: 10.4,
+        name: 'Точка с голосом',
+        description: 'Голосовая заметка',
+        photos: [],
+        audio: [
+          {
+            name: 'voice.mp3',
+            path: 'files/voice.mp3',
+            mime: 'audio/mpeg',
+            kind: 'audio' as const,
+          },
+        ],
+        video: [],
+      },
+    ]
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: pointEntries.map(({ lng, lat }) => ({ lng, lat })),
+      pointEntries,
+      photos: [],
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '95',
+      properties: {
+        ...POINT.properties,
+        id: '95',
+        name: 'Новая точка',
+        type: TYPES[0]!,
+      },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    expect(wrapper.find('[data-test="geo-form-name"]').exists()).toBe(false)
+
+    const file = new File(['PK'], 'points.kmz', {
+      type: 'application/vnd.google-earth.kmz',
+    })
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [file],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-form-point-0"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-form-point-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-form-point-0"]').text()).toContain(
+      'Точка с фото',
+    )
+    expect(wrapper.find('[data-test="geo-form-point-1"]').text()).toContain(
+      'Аудио: voice.mp3',
+    )
+
+    await wrapper.find('[data-test="geo-form-point-radio-1"]').setValue(true)
+    await flushPromises()
+
+    expect(
+      (wrapper.find('[data-test="geo-form-description"]').element as HTMLTextAreaElement)
+        .value,
+    ).toBe('Точка с голосом\n\nГолосовая заметка')
+    expect(
+      wrapper.findComponent({ name: 'GeoMap' }).props('focusPoint'),
+    ).toEqual({ lng: 60.4, lat: 10.4 })
+    expect(readKmzAttachment).toHaveBeenCalledWith(file, 'files/voice.mp3')
+    expect(wrapper.find('[data-test="geo-form-point-media"] audio').exists()).toBe(
+      true,
+    )
+    expect(
+      wrapper.find('[data-test="geo-form-point-media-no-photo"]').exists(),
+    ).toBe(true)
+    expect(wrapper.find('[data-test="geo-form-photos-block"]').exists()).toBe(
+      false,
+    )
+
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(buildPointKml).toHaveBeenCalledWith(
+      expect.objectContaining({ lng: 60.4, lat: 10.4 }),
+    )
+    const payload = vi.mocked(createGeoObjectPoint).mock.calls[0]?.[0]
+    expect(payload).toMatchObject({
+      typeCode: 'hut',
+      sourceFormat: 'kmz',
+      description: 'Точка с голосом\n\nГолосовая заметка',
+    })
+    expect(payload?.file?.name).toBe('point.kml')
+    expect(payload).not.toHaveProperty('photos')
+    expect(createGeoObjectTrack).not.toHaveBeenCalled()
+  })
+
+  it('точка с фото: из KMZ выбирается одно и уходит на сервер', async () => {
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: [{ lng: 60.5, lat: 10.5 }],
+      pointEntries: [
+        {
+          lng: 60.5,
+          lat: 10.5,
+          name: 'Изба',
+          description: 'Тёплая печь',
+          photos: [
+            {
+              name: 'one.jpg',
+              path: 'files/one.jpg',
+              mime: 'image/jpeg',
+              data: new Uint8Array([1]),
+            },
+            {
+              name: 'two.jpg',
+              path: 'files/two.jpg',
+              mime: 'image/jpeg',
+              data: new Uint8Array([2]),
+            },
+          ],
+          audio: [],
+          video: [],
+        },
+      ],
+      photos: [],
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '96',
+      properties: { ...POINT.properties, id: '96', name: 'Новая точка' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [new File(['PK'], 'photo.kmz', {
+        type: 'application/vnd.google-earth.kmz',
+      })],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test^="geo-form-photo-candidate-"]')).toHaveLength(
+      2,
+    )
+    await wrapper.find('[data-test="geo-form-photo-check-1"]').setValue(true)
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    const payload = vi.mocked(createGeoObjectPoint).mock.calls[0]?.[0]
+    expect(payload?.photos?.map((photo) => photo.name)).toEqual(['two.jpg'])
+    expect(payload?.description).toBe('Изба\n\nТёплая печь')
+  })
+
+  it('точка ссылкой nakarte создаётся через точку, а не трек', async () => {
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '97',
+      properties: { ...POINT.properties, id: '97', name: 'Новая точка' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    await wrapper.find('[data-test="geo-form-source-link"]').setValue(true)
+    await wrapper
+      .find('[data-test="geo-form-link"]')
+      .setValue('https://nakarte.me/#m=14/51.5/103.6&nktp=51.7/103.7')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectPoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        typeCode: 'hut',
+        nakarteUrl: 'https://nakarte.me/#m=14/51.5/103.6&nktp=51.7/103.7',
+      }),
+    )
+    expect(createGeoObjectTrack).not.toHaveBeenCalled()
+  })
+
+  it('автор закрывает загадку: кнопка, присутствие в чате и удаление', async () => {
+    const riddleType: GeoType = {
+      ...TYPES[0]!,
+      code: 'riddle',
+      name: 'Загадка',
+      icon: 'question',
+    }
+    const riddle: GeoFeature = {
+      ...POINT,
+      id: '77',
+      properties: {
+        ...POINT.properties,
+        id: '77',
+        name: 'Загадка 202612181800',
+        type: riddleType,
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: null,
+          approvedAt: null,
+          approvedBy: null,
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([riddle]))
+    vi.mocked(closeGeoRiddle).mockResolvedValue(undefined)
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', riddle)
+    await flushPromises()
+
+    expect(markGeoChatPresence).toHaveBeenCalledWith('77')
+    expect(wrapper.find('[data-test="geo-card-chat"]').text()).toContain(
+      'Чат загадки',
+    )
+    const button = wrapper.find('[data-test="geo-riddle-solved"]')
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toBe('Загадка разгадана')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(closeGeoRiddle).toHaveBeenCalledWith('77')
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+    expect(clearGeoChatPresence).toHaveBeenCalledWith('77')
+
+    wrapper.unmount()
   })
 
   it('ошибка загрузки типов показывается на странице', async () => {

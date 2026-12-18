@@ -27,10 +27,31 @@ export interface KmzPhoto {
   data: Uint8Array
 }
 
+/** Аудио/видео вложение точки: данные читаются лениво, только для выбранной. */
+export interface KmzMediaRef {
+  /** Имя файла внутри KMZ. */
+  name: string
+  /** Нормализованный путь внутри архива; по нему читаем данные. */
+  path: string
+  mime: string
+  kind: 'audio' | 'video'
+}
+
+/** Точка из файла со своим текстом и медиа (18.12.2026). */
+export interface KmzPointEntry extends KmzPoint {
+  name: string
+  description: string
+  photos: KmzPhoto[]
+  audio: KmzMediaRef[]
+  video: KmzMediaRef[]
+}
+
 export interface ParsedLocalTrack {
   format: 'kmz' | 'kml'
   segments: KmzPoint[][]
   points: KmzPoint[]
+  /** Точки с подписями и медиа; у KML без вложений — тоже. */
+  pointEntries?: KmzPointEntry[]
   photos: KmzPhoto[]
 }
 
@@ -42,6 +63,47 @@ const MAX_ENTRY_BYTES = 80 * 1024 * 1024
 const MAX_ENTRIES = 10_000
 
 const IMAGE_EXTENSION = /\.(jpe?g|png|webp)$/i
+const AUDIO_EXTENSION = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|amr)$/i
+const VIDEO_EXTENSION = /\.(mp4|mov|webm|mkv|avi|3gp|m4v|ogv)$/i
+
+const AUDIO_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  opus: 'audio/opus',
+  amr: 'audio/amr',
+}
+
+const VIDEO_MIME: Record<string, string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  '3gp': 'video/3gpp',
+  m4v: 'video/mp4',
+  ogv: 'video/ogg',
+}
+
+function extensionOf(path: string): string {
+  const clean = path.split(/[?#]/)[0] ?? path
+  const match = /\.([a-z0-9]+)$/i.exec(clean)
+  return (match?.[1] ?? '').toLowerCase()
+}
+
+function audioMime(path: string): string | null {
+  if (!AUDIO_EXTENSION.test(path)) return null
+  return AUDIO_MIME[extensionOf(path)] ?? 'audio/mpeg'
+}
+
+function videoMime(path: string): string | null {
+  if (!VIDEO_EXTENSION.test(path)) return null
+  return VIDEO_MIME[extensionOf(path)] ?? 'video/mp4'
+}
 
 interface ZipEntryMeta {
   name: string
@@ -256,73 +318,120 @@ function parseCoordinates(text: string): KmzPoint[] {
   return points
 }
 
-/**
- * KML -> сегменты, точки и ссылки на картинки.
- *
- * Геометрию берём тегами `LineString`/`LinearRing`/`Point`, как и сервер.
- * Описание может быть в CDATA или экранированным — картинки ищем и в
- * исходном, и в раскодированном тексте.
- */
-function parseKml(xml: string): {
+interface ParsedPointMeta {
+  point: KmzPoint
+  name: string
+  description: string
+  imagePaths: string[]
+  audioPaths: string[]
+  videoPaths: string[]
+  dataUriPhotos: KmzPhoto[]
+}
+
+interface ParsedKml {
   segments: KmzPoint[][]
   points: KmzPoint[]
   imagePaths: string[]
   dataUriPhotos: KmzPhoto[]
-} {
-  const segments: KmzPoint[][] = []
-  const points: KmzPoint[] = []
-  const geometryPattern =
-    /<(LineString|LinearRing|Point)\b[^>]*>[\s\S]*?<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi
-  for (const match of xml.matchAll(geometryPattern)) {
-    const kind = (match[1] ?? '').toLowerCase()
-    const parsed = parseCoordinates(decodeXml(match[2] ?? ''))
-    if (parsed.length === 0) continue
-    if (kind === 'point') {
-      points.push(parsed[0]!)
-      continue
-    }
-    if (parsed.length >= 2) segments.push(parsed)
-  }
+  pointMeta: ParsedPointMeta[]
+}
 
-  const decoded = decodeXml(xml)
-  const imagePaths: string[] = []
-  const addPath = (raw: string): void => {
+/** Ссылки на вложения в одном куске KML (описание, ExtendedData). */
+function collectMediaPaths(block: string): {
+  images: string[]
+  audio: string[]
+  video: string[]
+} {
+  const images: string[] = []
+  const audio: string[] = []
+  const video: string[] = []
+  const add = (raw: string): void => {
     const clean = decodeXml(raw.trim())
       .replace(/\\/g, '/')
       .replace(/^\/+/, '')
       .replace(/^\.\//, '')
-    if (!IMAGE_EXTENSION.test(clean)) return
-    if (!imagePaths.includes(clean)) imagePaths.push(clean)
+    if (clean === '') return
+    if (IMAGE_EXTENSION.test(clean)) {
+      if (!images.includes(clean)) images.push(clean)
+      return
+    }
+    if (AUDIO_EXTENSION.test(clean)) {
+      if (!audio.includes(clean)) audio.push(clean)
+      return
+    }
+    if (VIDEO_EXTENSION.test(clean)) {
+      if (!video.includes(clean)) video.push(clean)
+    }
   }
-  for (const source of [xml, decoded]) {
+  const decoded = decodeXml(block)
+  for (const source of [block, decoded]) {
     for (const match of source.matchAll(
       /<lc:attachment\b[^>]*>\s*([^<]+?)\s*<\/lc:attachment>/gi,
     )) {
-      addPath(match[1] ?? '')
+      add(match[1] ?? '')
     }
     for (const match of source.matchAll(
       /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi,
     )) {
-      addPath(match[1] ?? '')
+      add(match[1] ?? '')
     }
     for (const match of source.matchAll(
       /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi,
     )) {
-      addPath(match[1] ?? '')
+      add(match[1] ?? '')
     }
   }
+  return { images, audio, video }
+}
 
-  const dataUriPhotos: KmzPhoto[] = []
-  const seenData = new Set<string>()
-  for (const source of [xml, decoded]) {
+/** HTML/CDATA описания -> простой текст для поля «Описание». */
+function htmlToText(raw: string): string {
+  let text = raw.trim()
+  const cdata = [...text.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)]
+    .map((match) => match[1] ?? '')
+    .join('\n')
+  if (cdata !== '') text = cdata
+  else text = decodeXml(text)
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+  text = decodeXml(text)
+  return text
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line !== '')
+    .join('\n')
+    .trim()
+}
+
+function extractText(block: string, tag: string): string {
+  const pattern = new RegExp(
+    `<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`,
+    'i',
+  )
+  const match = pattern.exec(block)
+  if (!match) return ''
+  const raw = match[1] ?? ''
+  if (tag.toLowerCase() === 'description') return htmlToText(raw)
+  const cdata = /<!\[CDATA\[([\s\S]*?)\]\]>/.exec(raw)
+  const text = cdata ? cdata[1] ?? '' : decodeXml(raw)
+  return htmlToText(text)
+}
+
+/** Вытащить data-URI картинки из куска KML (имена локальные, с префиксом). */
+function collectDataUriPhotos(source: string, prefix: string): KmzPhoto[] {
+  const photos: KmzPhoto[] = []
+  const seen = new Set<string>()
+  for (const variant of [source, decodeXml(source)]) {
     const pattern =
       /data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)/gi
-    for (const match of source.matchAll(pattern)) {
-      if (dataUriPhotos.length >= MAX_KMZ_PHOTOS) break
+    for (const match of variant.matchAll(pattern)) {
+      if (photos.length >= MAX_KMZ_PHOTOS) break
       const format = (match[1] ?? 'jpeg').toLowerCase()
       const base64 = (match[2] ?? '').replace(/\s+/g, '')
-      if (base64 === '' || seenData.has(base64)) continue
-      seenData.add(base64)
+      if (base64 === '' || seen.has(base64)) continue
+      seen.add(base64)
       try {
         const binary = atob(base64)
         const data = new Uint8Array(binary.length)
@@ -331,8 +440,8 @@ function parseKml(xml: string): {
         }
         const mime = format === 'jpg' ? 'image/jpeg' : `image/${format}`
         const extension = format === 'jpg' ? 'jpg' : format
-        dataUriPhotos.push({
-          name: `photo-${dataUriPhotos.length + 1}.${extension}`,
+        photos.push({
+          name: `${prefix}-${photos.length + 1}.${extension}`,
           path: '',
           mime,
           data,
@@ -342,8 +451,67 @@ function parseKml(xml: string): {
       }
     }
   }
+  return photos
+}
 
-  return { segments, points, imagePaths, dataUriPhotos }
+/**
+ * KML -> сегменты, точки, ссылки и медиа точек.
+ *
+ * Геометрию берём тегами `LineString`/`LinearRing`/`Point`, как и сервер.
+ * Точки разбираем по `<Placemark>`, чтобы у каждой были своё имя, описание,
+ * картинки, аудио и видео. Глобальный список картинок и data-URI сохранён
+ * ради линий и выбора фото в шаге 3: он не зависит от привязки к точке.
+ */
+function parseKml(xml: string): ParsedKml {
+  const segments: KmzPoint[][] = []
+  const points: KmzPoint[] = []
+  const pointMeta: ParsedPointMeta[] = []
+  const geometryPattern =
+    /<(LineString|LinearRing|Point)\b[^>]*>[\s\S]*?<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi
+
+  const placemarkPattern =
+    /<Placemark\b[^>]*>([\s\S]*?)<\/Placemark>/gi
+  const blocks = [...xml.matchAll(placemarkPattern)].map(
+    (match) => match[1] ?? '',
+  )
+  const hasPlacemarks = blocks.length > 0
+  const sourceBlocks = hasPlacemarks ? blocks : [xml]
+
+  for (const block of sourceBlocks) {
+    const name = hasPlacemarks ? extractText(block, 'name') : ''
+    const description = hasPlacemarks
+      ? extractText(block, 'description')
+      : ''
+    const media = collectMediaPaths(block)
+    const dataUriPhotos = collectDataUriPhotos(block, 'point-photo')
+    for (const match of block.matchAll(geometryPattern)) {
+      const kind = (match[1] ?? '').toLowerCase()
+      const parsed = parseCoordinates(decodeXml(match[2] ?? ''))
+      if (parsed.length === 0) continue
+      if (kind === 'point') {
+        const point = parsed[0]!
+        points.push(point)
+        pointMeta.push({
+          point,
+          name,
+          description,
+          imagePaths: media.images,
+          audioPaths: media.audio,
+          videoPaths: media.video,
+          dataUriPhotos,
+        })
+        continue
+      }
+      if (parsed.length >= 2) segments.push(parsed)
+    }
+  }
+
+  // Глобальные ссылки/картинки — как раньше, по всему KML.
+  const globalMedia = collectMediaPaths(xml)
+  const imagePaths = globalMedia.images
+  const dataUriPhotos = collectDataUriPhotos(xml, 'photo')
+
+  return { segments, points, imagePaths, dataUriPhotos, pointMeta }
 }
 
 /** MIME картинки по сигнатуре; не картинка — `null`. */
@@ -382,7 +550,21 @@ export async function isZipFile(file: Blob): Promise<boolean> {
   return isZipSignature(head)
 }
 
-/** Разобрать KMZ: геометрия и фото, видео/аудио не читаем. */
+function findZipEntry(
+  rawPath: string,
+  entries: ReadonlyMap<string, ZipEntryMeta>,
+  kmlDirectory: string,
+): ZipEntryMeta | undefined {
+  const candidates = [
+    rawPath,
+    kmlDirectory !== '' ? `${kmlDirectory}${rawPath}` : rawPath,
+  ]
+  return candidates
+    .map((candidate) => entries.get(candidate.toLowerCase()))
+    .find((candidate): candidate is ZipEntryMeta => candidate !== undefined)
+}
+
+/** Разобрать KMZ: геометрия, фото и описание точек; аудио/видео лениво. */
 export async function parseKmzFile(file: Blob): Promise<ParsedLocalTrack> {
   const zip = await openZip(file)
   const kmlEntry =
@@ -407,13 +589,7 @@ export async function parseKmzFile(file: Blob): Promise<ParsedLocalTrack> {
   const seenPaths = new Set<string>()
   for (const rawPath of parsed.imagePaths) {
     if (photos.length >= MAX_KMZ_PHOTOS) break
-    const candidates = [
-      rawPath,
-      kmlDirectory !== '' ? `${kmlDirectory}${rawPath}` : rawPath,
-    ]
-    const entry = candidates
-      .map((candidate) => entries.get(candidate.toLowerCase()))
-      .find((candidate): candidate is ZipEntryMeta => candidate !== undefined)
+    const entry = findZipEntry(rawPath, entries, kmlDirectory)
     if (!entry || seenPaths.has(entry.name.toLowerCase())) continue
     seenPaths.add(entry.name.toLowerCase())
     let data: Uint8Array
@@ -436,11 +612,93 @@ export async function parseKmzFile(file: Blob): Promise<ParsedLocalTrack> {
     photos.push(photo)
   }
 
+  const pointEntries: KmzPointEntry[] = []
+  for (const meta of parsed.pointMeta) {
+    const pointPhotos: KmzPhoto[] = [...meta.dataUriPhotos]
+    const seenPointPaths = new Set<string>()
+    for (const rawPath of meta.imagePaths) {
+      if (pointPhotos.length >= MAX_KMZ_PHOTOS) break
+      const entry = findZipEntry(rawPath, entries, kmlDirectory)
+      if (!entry || seenPointPaths.has(entry.name.toLowerCase())) continue
+      seenPointPaths.add(entry.name.toLowerCase())
+      let data: Uint8Array
+      try {
+        data = await zip.readEntry(entry)
+      } catch {
+        continue
+      }
+      const mime = imageMime(data)
+      if (mime === null) continue
+      pointPhotos.push({
+        name: entry.name.split('/').pop() ?? entry.name,
+        path: entry.name,
+        mime,
+        data,
+      })
+    }
+
+    const resolveMedia = (
+      rawPaths: readonly string[],
+      kind: 'audio' | 'video',
+    ): KmzMediaRef[] => {
+      const result: KmzMediaRef[] = []
+      const seen = new Set<string>()
+      for (const rawPath of rawPaths) {
+        const entry = findZipEntry(rawPath, entries, kmlDirectory)
+        if (!entry || seen.has(entry.name.toLowerCase())) continue
+        seen.add(entry.name.toLowerCase())
+        const mime =
+          kind === 'audio'
+            ? audioMime(rawPath) ?? audioMime(entry.name) ?? 'audio/mpeg'
+            : videoMime(rawPath) ?? videoMime(entry.name) ?? 'video/mp4'
+        result.push({
+          name: entry.name.split('/').pop() ?? entry.name,
+          path: entry.name,
+          mime,
+          kind,
+        })
+      }
+      return result
+    }
+
+    pointEntries.push({
+      ...meta.point,
+      name: meta.name,
+      description: meta.description,
+      photos: pointPhotos,
+      audio: resolveMedia(meta.audioPaths, 'audio'),
+      video: resolveMedia(meta.videoPaths, 'video'),
+    })
+  }
+
   return {
     format: 'kmz',
     segments: parsed.segments,
     points: parsed.points,
+    pointEntries,
     photos,
+  }
+}
+
+/**
+ * Дочитать одно вложение KMZ для воспроизведения (аудио/видео выбранной
+ * точки). В сеть и на сервер эти байты не уходят: только в `<audio>/<video>`.
+ */
+export async function readKmzAttachment(
+  file: Blob,
+  path: string,
+): Promise<Uint8Array | null> {
+  const zip = await openZip(file)
+  const target = normalizeEntryName(path)
+  if (target === null) return null
+  const entry = zip.entries.find(
+    (item) => item.name.toLowerCase() === target.toLowerCase(),
+  )
+  if (!entry) return null
+  try {
+    return await zip.readEntry(entry)
+  } catch {
+    return null
   }
 }
 
@@ -454,6 +712,14 @@ export async function parseKmlFile(file: Blob): Promise<ParsedLocalTrack> {
     format: 'kml',
     segments: parsed.segments,
     points: parsed.points,
+    pointEntries: parsed.pointMeta.map((meta) => ({
+      ...meta.point,
+      name: meta.name,
+      description: meta.description,
+      photos: meta.dataUriPhotos,
+      audio: [],
+      video: [],
+    })),
     photos: parsed.dataUriPhotos,
   }
 }
@@ -487,6 +753,24 @@ export function buildTrackKml(segments: KmzPoint[][]): string {
   <Document>
     <Placemark>
 ${geometryXml}
+    </Placemark>
+  </Document>
+</kml>
+`
+}
+
+/**
+ * Минимальный KML с одной выбранной точкой для сервера (18.12.2026).
+ *
+ * Название и описание уходят отдельным полем формы (их собирает клиент),
+ * а здесь только геометрия; координаты не округляем — как у `buildTrackKml`.
+ */
+export function buildPointKml(point: KmzPoint): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <Point><coordinates>${point.lng},${point.lat}</coordinates></Point>
     </Placemark>
   </Document>
 </kml>

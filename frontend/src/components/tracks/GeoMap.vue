@@ -28,12 +28,14 @@ const props = withDefaults(
     features: GeoFeature[]
     /** Трек, на который нужно перейти (ссылка из уведомления). */
     focus?: GeoFeature | null
+    /** Точка из выбранной записи KMZ/KML: центрируем карту на ней. */
+    focusPoint?: { lat: number; lng: number } | null
     /** Развёрнута ли карта страницей на весь экран. */
     fullscreen?: boolean
     /** Восстановленный центр и зум из состояния «Троп». */
     initialView?: { center: [number, number]; zoom: number } | null
   }>(),
-  { focus: null, fullscreen: false, initialView: null },
+  { focus: null, focusPoint: null, fullscreen: false, initialView: null },
 )
 
 const emit = defineEmits<{
@@ -111,6 +113,12 @@ function focusOn(feature: GeoFeature | null | undefined): void {
   }
 
   map.fitBounds(L.latLngBounds(points), { padding: [24, 24], maxZoom: 14 })
+}
+
+/** Подвести карту к выбранной точке файла: центр на неё, зум не ниже 14. */
+function focusOnPoint(point: { lat: number; lng: number } | null | undefined): void {
+  if (!map || !point) return
+  map.setView([point.lat, point.lng], Math.max(map.getZoom(), 14))
 }
 
 function drawFeatures(): void {
@@ -214,6 +222,7 @@ onMounted(() => {
   drawFeatures()
   emitBbox()
   focusOn(props.focus)
+  focusOnPoint(props.focusPoint)
 })
 
 onBeforeUnmount(() => {
@@ -237,6 +246,11 @@ watch(
 watch(
   () => props.focus,
   (feature) => focusOn(feature),
+)
+
+watch(
+  () => props.focusPoint,
+  (point) => focusOnPoint(point),
 )
 </script>
 

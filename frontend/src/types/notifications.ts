@@ -64,6 +64,8 @@ export type NotificationKind =
   | 'geo_track_delete_expired'
   // «Просит обратить внимание» из чата трека (16.12.2026).
   | 'geo_track_attention'
+  // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
+  | 'geo_riddle_solved'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {

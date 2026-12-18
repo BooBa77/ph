@@ -101,10 +101,13 @@ const isGeoNotice = computed(
     item.value.kind === 'geo_track_deleted' ||
     item.value.kind === 'geo_track_delete_declined' ||
     item.value.kind === 'geo_track_delete_expired' ||
-    item.value.kind === 'geo_track_attention',
+    item.value.kind === 'geo_track_attention' ||
+    item.value.kind === 'geo_riddle_solved',
 )
 /** «Просит обратить внимание»: имя трека берём из текста карточки. */
 const isGeoAttention = computed(() => item.value.kind === 'geo_track_attention')
+/** Загадка разгадана: имя разгадавшего уже внутри текста карточки. */
+const isGeoRiddle = computed(() => item.value.kind === 'geo_riddle_solved')
 const attentionTrackName = computed(() => {
   const match =
     /«([^»]+)»/.exec(item.value.body) ??
@@ -198,6 +201,7 @@ const genericTab = computed(() => {
     kind === 'geo_track_delete_declined' ||
     kind === 'geo_track_delete_expired' ||
     kind === 'geo_track_attention' ||
+    kind === 'geo_riddle_solved' ||
     /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
@@ -679,7 +683,7 @@ function openDirectChat(): void {
         отдельным полем `subject*`.
       -->
       <div
-        v-if="isGeo && item.subjectUserId"
+        v-if="isGeo && item.subjectUserId && !isGeoRiddle"
         class="flex items-center gap-2 text-xs leading-relaxed text-text"
         :data-test="`${testPrefix}-geo-subject`"
       >
@@ -841,7 +845,7 @@ function openDirectChat(): void {
           :data-test="`${testPrefix}-geo-open`"
           @click="openGeoTrack()"
         >
-          Открыть трек
+          {{ isGeoRiddle ? 'Открыть загадку' : 'Открыть трек' }}
         </button>
 
         <button
