@@ -15,7 +15,7 @@ import SidebarIcon from '@/components/ui/SidebarIcon.vue'
  * а не вторая фигура поверх.
  */
 describe('SidebarIcon: tracks (своя иконка «Тропы»)', () => {
-  it('рисует петляющую между ёлок линию в стиле Tabler толщиной 2', () => {
+  it('рисует слегка изогнутую пунктирную тропинку между ёлок толщиной 2', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'tracks' } })
     const svg = wrapper.find('svg')
 
@@ -27,6 +27,12 @@ describe('SidebarIcon: tracks (своя иконка «Тропы»)', () => {
     expect(group.attributes('stroke-width')).toBe('2')
     expect(wrapper.findAll('path').length).toBeGreaterThanOrEqual(5)
     expect(wrapper.findAll('circle')).toHaveLength(0)
+
+    // Тропинка — один плавный изгиб, а не частая зигзагообразная волна;
+    // зазор пунктира больше толщины штриха, иначе круглые концы его съедают.
+    const trail = wrapper.findAll('path').at(-1)
+    expect(trail?.attributes('d')).toBe('M4 20Q10 16.5 15 11')
+    expect(trail?.attributes('stroke-dasharray')).toBe('1 3')
   })
 })
 
