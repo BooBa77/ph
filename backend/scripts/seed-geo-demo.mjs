@@ -93,7 +93,6 @@ const OBJECTS = [
     geometry: { type: 'Point', coordinates: [106.9, 53.05] },
     photos: [
       { file: 'geo-demo-hut-malo-more-1.webp', palette: ['#dbeafe', '#93c5fd', '#1e3a8a'] },
-      { file: 'geo-demo-hut-malo-more-2.webp', palette: ['#fef3c7', '#fcd34d', '#92400e'] },
     ],
   },
   {
@@ -311,8 +310,8 @@ try {
       objectId = inserted.rows[0].id;
     }
 
-    for (let index = 0; index < object.photos.length; index += 1) {
-      const photo = object.photos[index];
+    // С миграции 142 у гео-объекта одно фото: сид кладёт выбранное.
+    for (const photo of object.photos) {
       const data = await makePlaceholderWebp(photo.palette);
       await writeFile(join(GEO_PHOTOS_DIR, photo.file), data);
       const photoUrl = `${PHOTO_URL_PREFIX}/${photo.file}`;
@@ -326,11 +325,8 @@ try {
         [photoUrl, object.author],
       );
       await client.query(
-        `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (object_id, photo_id) DO UPDATE SET
-           sort_order = EXCLUDED.sort_order`,
-        [objectId, photoRow.rows[0].id, index],
+        `UPDATE geo_objects SET photo_id = $2 WHERE id = $1`,
+        [objectId, photoRow.rows[0].id],
       );
     }
   }
@@ -346,7 +342,7 @@ const summary = await client.query(`
   SELECT
     (SELECT count(*)::int FROM geo_types) AS types,
     (SELECT count(*)::int FROM geo_objects) AS objects,
-    (SELECT count(*)::int FROM geo_object_photos) AS photos
+    (SELECT count(*)::int FROM geo_objects WHERE photo_id IS NOT NULL) AS photos
 `);
 const created = summary.rows[0];
 await client.end();
