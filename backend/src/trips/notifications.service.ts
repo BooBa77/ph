@@ -143,6 +143,10 @@ const GEO_TRACK_KINDS: readonly NotificationKind[] = [
   'geo_track_mismatch',
   // Автор достиг 38 км одобренных треков и стал топографом (18.12.2026).
   'geo_topographer_promoted',
+  // Предложение нового фото объекта (18.12.2026, шаг 6).
+  'geo_photo_proposal',
+  // Автор набрал 38 дизлайков — админу сайта по вопросу членства (шаг 6).
+  'geo_author_banned',
 ];
 
 /**
@@ -159,6 +163,9 @@ const GEO_ACTIVE_KIT_KINDS: readonly NotificationKind[] = [
   'geo_track_attention',
   'geo_track_mismatch',
   'geo_track_delete_request',
+  // Предложение фото (18.12.2026): пока по объекту висит хоть одна такая
+  // карточка, следующий комплект не создаётся — как у приёмки и <!>.
+  'geo_photo_proposal',
 ];
 
 function isGeoTrackKind(kind: NotificationKind): boolean {
@@ -1903,7 +1910,8 @@ export class NotificationsService {
           WHERE "geo_object_id" = $1
             AND "kind" IN (
               'geo_track_review', 'geo_track_attention',
-              'geo_track_mismatch', 'geo_track_delete_request'
+              'geo_track_mismatch', 'geo_track_delete_request',
+              'geo_photo_proposal'
             )
         RETURNING "recipient_user_id"`,
         [geoObjectId],
@@ -1957,6 +1965,100 @@ export class NotificationsService {
         dedupKey: `geo_track_mismatch:${params.geoObjectId}:${recipientId}`,
         geoObjectId: params.geoObjectId,
         subjectUserId: params.actorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /**
+   * Предложено новое фото объекта (18.12.2026, шаг 6).
+   *
+   * Получатели — выбранные сервисом гео-слоя три случайных топографа.
+   * Ключ — объект и получатель: пока карточка активна, второе предложение
+   * по тому же объекту новую не создаёт (сервис проверяет активный
+   * комплект до вызова). После решения карточки снимаются, и следующее
+   * предложение снова зовёт топографов.
+   */
+  async notifyGeoPhotoProposal(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      actorUserId: string;
+      actorName: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_photo_proposal',
+        title: 'Предложено новое фото',
+        announce: `${params.actorName} предложил новое фото`,
+        body:
+          `${params.actorName} предложил новое фото для объекта ` +
+          `«${params.trackName}». Выберите его в чате объекта.`,
+        dedupKey: `geo_photo_proposal:${params.geoObjectId}:${recipientId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.actorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /** Снять карточки предложений фото по объекту; вернуть получателей. */
+  async dropGeoPhotoProposalCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" = 'geo_photo_proposal'
+            AND "geo_object_id" = $1
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /**
+   * Автор набрал 38 дизлайков — вопрос членства админу сайта (шаг 6).
+   *
+   * Адресат — захардкоженный админ (`calendar/admin.ts`), не роль в базе.
+   * Карточка без объекта: сам объект к этому моменту удалён, а вопрос —
+   * о человеке. Ключ включает автора и получателя, поэтому повторный
+   * запуск порога не плодит дублей.
+   */
+  async notifyGeoAuthorBanned(
+    manager: EntityManager,
+    params: {
+      authorUserId: string;
+      authorName: string;
+      dislikes: number;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_author_banned',
+        title: 'Вопрос членства',
+        announce: `${params.authorName}: ${params.dislikes} дизлайков`,
+        body:
+          `${params.authorName} получил ${params.dislikes} дизлайков от ` +
+          'топографов. Реши вопрос членства: публикация геообъектов, ' +
+          'запись в чаты и предложение фото закрыты.',
+        dedupKey: `geo_author_banned:${params.authorUserId}:${recipientId}`,
+        subjectUserId: params.authorUserId,
       });
     }
 

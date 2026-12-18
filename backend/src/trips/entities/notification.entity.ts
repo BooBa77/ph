@@ -77,6 +77,10 @@ export const NOTIFICATION_KINDS = [
   'geo_track_mismatch',
   // Порог 38 км: автор стал топографом, сообщение ему (18.12.2026).
   'geo_topographer_promoted',
+  // Предложение нового фото объекта — трём случайным топографам (18.12.2026).
+  'geo_photo_proposal',
+  // Автор получил 38 дизлайков — админу сайта по вопросу членства (18.12.2026).
+  'geo_author_banned',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -144,7 +148,8 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
     'geo_track_delete_requested', 'geo_track_deleted',
     'geo_track_delete_declined', 'geo_track_delete_expired',
     'geo_track_attention', 'geo_riddle_solved', 'geo_track_mismatch',
-    'geo_topographer_promoted')`,
+    'geo_topographer_promoted', 'geo_photo_proposal',
+    'geo_author_banned')`,
 )
 @Check(
   'chk_notifications_archive',

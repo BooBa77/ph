@@ -82,6 +82,10 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   geo_track_mismatch: 9,
   // Порог 38 км (18.12.2026): сообщение автору о переходе в «Топографы».
   geo_topographer_promoted: 5,
+  // Предложение фото (18.12.2026, шаг 6): к топографам, ждёт решения.
+  geo_photo_proposal: 9,
+  // Вопрос членства админу сайта (шаг 6): важная карточка.
+  geo_author_banned: 10,
 };
 
 /** Приоритет вида; незнакомый вид — 5 («средний»). */

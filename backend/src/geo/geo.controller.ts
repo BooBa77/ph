@@ -34,6 +34,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { MAX_UPLOAD_BYTES } from '../config/uploads.config';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
+import { GeoObjectEditDto } from './dto/geo-object-edit.dto';
+import { GeoRejectDto } from './dto/geo-reject.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoEventsService } from './geo-events.service';
@@ -70,6 +72,19 @@ export class GeoController {
     private readonly geo: GeoService,
     private readonly geoEvents: GeoEventsService,
   ) {}
+
+  /**
+   * Запреты смотрящего: 38 дизлайков закрывают публикацию, чаты и
+   * предложение фото (18.12.2026, шаг 6).
+   */
+  @Get('status')
+  @ApiOperation({ summary: 'Ограничения смотрящего в гео-слое' })
+  @ApiOkResponse({ description: 'Забанен ли автор и сколько дизлайков' })
+  async getMyStatus(
+    @CurrentUser() authUser: AuthUser,
+  ): Promise<{ banned: boolean; dislikes: number }> {
+    return this.geo.getMyStatus(authUser.id);
+  }
 
   @Get('types')
   @ApiOperation({ summary: 'Типы гео-объектов' })
@@ -267,8 +282,9 @@ export class GeoController {
   async rejectTrack(
     @CurrentUser() authUser: AuthUser,
     @Param('id') id: string,
+    @Body() dto: GeoRejectDto,
   ): Promise<void> {
-    return this.geo.rejectTrack(authUser.id, id);
+    return this.geo.rejectTrack(authUser.id, id, dto.verdict);
   }
 
   @Post('tracks/:id/delete-request')
@@ -391,9 +407,81 @@ export class GeoController {
   @ApiOperation({ summary: 'Чат трека: сообщения от новых к старым' })
   @ApiOkResponse({ description: 'Список сообщений' })
   async listMessages(
+    @CurrentUser() authUser: AuthUser,
     @Param('id') id: string,
   ): Promise<{ messages: GeoMessageDto[] }> {
-    return { messages: await this.geo.listMessages(id) };
+    return { messages: await this.geo.listMessages(id, authUser.id) };
+  }
+
+  /**
+   * Топограф правит описание, тип и фото карточки без согласований
+   * (18.12.2026, шаг 6). Геометрия не меняется.
+   */
+  @Patch('objects/:id')
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_UPLOAD_BYTES },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Править описание, тип и фото (топограф)' })
+  @ApiOkResponse({ description: 'Обновлённый объект' })
+  async editObject(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: GeoObjectEditDto,
+    @UploadedFile() photo: Express.Multer.File | undefined,
+  ): Promise<GeoFeatureDto> {
+    return this.geo.editObject(authUser.id, id, dto, photo);
+  }
+
+  /**
+   * Предложить новое фото объекта (18.12.2026, шаг 6).
+   *
+   * Фото видит только топограф; в чат ложится сообщение «предложил новое
+   * фото», уведомления топографам — по правилам активного комплекта.
+   */
+  @Post('objects/:id/photo-proposals')
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_UPLOAD_BYTES },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Предложить новое фото объекта' })
+  @ApiOkResponse({ description: 'Сообщение чата с предложением' })
+  async proposePhoto(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @UploadedFile() photo: Express.Multer.File | undefined,
+  ): Promise<GeoMessageDto> {
+    return this.geo.proposePhoto(authUser.id, id, photo);
+  }
+
+  @Post('objects/:id/photo-proposals/:proposalId/accept')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Выбрать предложенное фото (топограф)' })
+  @ApiOkResponse({ description: 'Фото объекта заменено' })
+  async acceptPhotoProposal(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @Param('proposalId') proposalId: string,
+  ): Promise<GeoFeatureDto> {
+    return this.geo.acceptPhotoProposal(authUser.id, id, proposalId);
+  }
+
+  @Post('objects/:id/photo-proposals/:proposalId/decline')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Отклонить предложенное фото (топограф)' })
+  @ApiNoContentResponse({ description: 'Предложение, сообщение и фото удалены' })
+  async declinePhotoProposal(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @Param('proposalId') proposalId: string,
+  ): Promise<void> {
+    return this.geo.declinePhotoProposal(authUser.id, id, proposalId);
   }
 
   @Post('objects/:id/messages')

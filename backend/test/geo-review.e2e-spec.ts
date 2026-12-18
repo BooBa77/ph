@@ -351,11 +351,13 @@ describe('Приёмка гео-треков (e2e)', () => {
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/reject`)
       .set('Authorization', `Bearer ${researcherToken}`)
+      .send({ verdict: 'adequate' })
       .expect(403);
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/reject`)
       .set('Authorization', `Bearer ${topographers[0]!.token}`)
+      .send({ verdict: 'adequate' })
       .expect(204);
 
     await request(app.getHttpServer())

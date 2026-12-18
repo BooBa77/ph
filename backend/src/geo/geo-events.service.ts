@@ -11,10 +11,17 @@ import type { GeoMessageDto } from './geo.types';
  * зависит от смотрящего, как сигнал уведомлений.
  */
 export interface GeoEvent {
-  kind: 'message';
+  /**
+   * `message` — новое обычное сообщение чата; `chat` — чат изменился
+   * (предложение фото, его выбор или отказ, системная строка), клиент
+   * перечитывает список; `object` — изменились поля или фото объекта,
+   * клиент перечитывает объект. Для `message` в кадре есть готовое
+   * сообщение, для остальных — только факт изменения.
+   */
+  kind: 'message' | 'chat' | 'object';
   geoObjectId: string;
   actorId: string;
-  message: GeoMessageDto;
+  message?: GeoMessageDto;
   at: string;
 }
 
@@ -94,6 +101,34 @@ export class GeoEventsService {
       at,
     };
 
+    for (const viewer of viewers.values()) viewer.subject.next(payload);
+  }
+
+  /** Чат объекта изменился вне обычного сообщения: перечитать список. */
+  emitChatChanged(objectId: string, actorId: string): void {
+    this.emitSignal(objectId, 'chat', actorId);
+  }
+
+  /** Поля или фото объекта изменились: перечитать карточку. */
+  emitObjectChanged(objectId: string, actorId: string): void {
+    this.emitSignal(objectId, 'object', actorId);
+  }
+
+  private emitSignal(
+    objectId: string,
+    kind: 'chat' | 'object',
+    actorId: string,
+  ): void {
+    const viewers = this.channels.get(objectId);
+    if (!viewers) return;
+
+    const at = new Date().toISOString();
+    const payload: GeoEvent = {
+      kind,
+      geoObjectId: objectId,
+      actorId,
+      at,
+    };
     for (const viewer of viewers.values()) viewer.subject.next(payload);
   }
 

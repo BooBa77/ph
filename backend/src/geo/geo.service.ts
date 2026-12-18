@@ -31,9 +31,11 @@ import {
   buildKmz,
   type TrackFilePhoto,
 } from '../trips/track-file';
+import { adminUserIds } from '../calendar/admin';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoEventsService } from './geo-events.service';
 import { GeoQueryDto } from './dto/geo-query.dto';
+import { GeoObjectEditDto } from './dto/geo-object-edit.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import {
   findDuplicateOwnLine,
@@ -69,6 +71,12 @@ const DELETE_REQUEST_DAYS = 7;
 
 /** Порог длины одобренных треков автора, после которого он становится топографом. */
 const TOPOGRAPHER_MILESTONE_METERS = 38_000;
+
+/**
+ * Порог дизлайков, после которого автору закрываются публикация геообъектов,
+ * запись в их чаты и предложение фото (18.12.2026, шаг 6).
+ */
+const AUTHOR_DISLIKE_LIMIT = 38;
 
 /** Как часто проверять просроченные круги и запросы удаления. */
 const REVIEW_SWEEP_MS = 5 * 60 * 1000;
@@ -157,6 +165,9 @@ interface MessageRow {
   author_id: string;
   author_name: string;
   author_avatar_url: string | null;
+  /** Предложение фото, если сообщение его завело (шаг 6). */
+  proposal_id?: string | null;
+  proposal_photo_url?: string | null;
 }
 
 /**
@@ -376,6 +387,28 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy(): void {
     if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
+  }
+
+  /**
+   * Ограничения смотрящего в гео-слое (18.12.2026, шаг 6).
+   *
+   * Нужны интерфейсу, чтобы закрыть публикацию, запись в чаты и предложение
+   * фото после 38 дизлайков. Счётчик накопительный; порог проверяет сервер.
+   */
+  async getMyStatus(userId: string): Promise<{
+    banned: boolean;
+    dislikes: number;
+  }> {
+    const rows = await this.dataSource.query(
+      `SELECT count(*)::int AS count
+         FROM geo_author_dislikes
+        WHERE author_user_id = $1`,
+      [userId],
+    );
+    const dislikes = Number(
+      (rows[0] as { count: number | string } | undefined)?.count ?? 0,
+    );
+    return { banned: dislikes >= AUTHOR_DISLIKE_LIMIT, dislikes };
   }
 
   /** Справочник типов в порядке показа. */
@@ -598,6 +631,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photos?: Express.Multer.File[];
     },
   ): Promise<GeoFeatureDto> {
+    await this.assertGeoPublishAllowed(userId);
     const type = await this.assertLineType(dto.typeCode);
     const description = this.normalizeDescriptionForCreate(dto.description);
     const resolved = await this.resolveTrackSource(
@@ -737,6 +771,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photos?: Express.Multer.File[];
     },
   ): Promise<GeoFeatureDto> {
+    await this.assertGeoPublishAllowed(userId);
     const type = await this.assertPointType(dto.typeCode);
     const description = this.normalizeDescriptionForCreate(dto.description);
     const resolved = await this.resolvePointSource(
@@ -1210,7 +1245,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * по запросу трём случайным топографам (`requestDeletion`). Автор получает
    * уведомление; история проекта остаётся с названием трека.
    */
-  async rejectTrack(userId: string, id: string): Promise<void> {
+  async rejectTrack(
+    userId: string,
+    id: string,
+    verdict: 'adequate' | 'scoundrel',
+  ): Promise<void> {
     await this.assertGroup(
       userId,
       USER_GROUP.topographers,
@@ -1260,6 +1299,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         [id],
       );
       photoUrls.push(...(photos as Array<{ url: string }>).map((p) => p.url));
+      // Предложенные фото этого объекта тоже уйдут вместе с ним.
+      photoUrls.push(...(await this.proposalPhotoUrls(manager, [id])));
 
       const dropped = await this.notifications.dropGeoTopographerCards(
         manager,
@@ -1288,11 +1329,62 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           approved: row.approved_at !== null,
           topographerId: userId,
           topographerName: actorName,
+          verdict,
         },
       });
 
-      await manager.query('DELETE FROM geo_objects WHERE id = $1', [id]);
       notified = [...new Set([...dropped, ...authorRecipients])];
+
+      if (verdict === 'scoundrel') {
+        const inserted = await manager.query(
+          `INSERT INTO geo_author_dislikes
+             (author_user_id, geo_object_id, topographer_user_id)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (geo_object_id) DO NOTHING
+           RETURNING id`,
+          [row.author_user_id, id, userId],
+        );
+        if (inserted.length > 0) {
+          const totals = await manager.query(
+            `SELECT count(*)::int AS count
+               FROM geo_author_dislikes
+              WHERE author_user_id = $1`,
+            [row.author_user_id],
+          );
+          const dislikes = Number(
+            (totals[0] as { count: number | string } | undefined)?.count ?? 0,
+          );
+          await this.writeHistory(manager, {
+            event: 'geo_author_disliked',
+            actorUserId: userId,
+            actorName,
+            geoObjectId: id,
+            geoObjectName: row.name,
+            details: {
+              authorUserId: row.author_user_id,
+              dislikes,
+              verdict,
+            },
+          });
+          if (dislikes === AUTHOR_DISLIKE_LIMIT) {
+            notified = [
+              ...new Set([
+                ...notified,
+                ...(await this.applyGeoAuthorBan(
+                  manager,
+                  row.author_user_id,
+                  id,
+                  userId,
+                  actorName,
+                  photoUrls,
+                )),
+              ]),
+            ];
+          }
+        }
+      }
+
+      await manager.query('DELETE FROM geo_objects WHERE id = $1', [id]);
     });
 
     for (const url of photoUrls) {
@@ -1757,6 +1849,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     params.photoUrls.push(
       ...(photos as Array<{ url: string }>).map((photo) => photo.url),
     );
+    params.photoUrls.push(...(await this.proposalPhotoUrls(manager, [params.id])));
 
     const droppedReview = await this.notifications.dropGeoTopographerCards(
       manager,
@@ -1915,7 +2008,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
 
     const actorName = await this.userName(this.dataSource.manager, userId);
-    let photoUrl: string | null = null;
+    const photoUrls: string[] = [];
     let notified: string[] = [];
 
     await this.dataSource.transaction(async (manager) => {
@@ -1948,7 +2041,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         throw new ForbiddenException('Закрыть загадку может только её автор');
       }
 
-      photoUrl = row.photo_url;
+      if (row.photo_url !== null) photoUrls.push(row.photo_url);
+      photoUrls.push(...(await this.proposalPhotoUrls(manager, [id])));
       notified = await this.notifications.dropGeoObjectCards(manager, id);
       await this.writeHistory(manager, {
         event: 'geo_riddle_solved',
@@ -1966,8 +2060,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       this.chatViewers.delete(id);
     });
 
-    if (photoUrl !== null) {
-      await this.deletePhotoWithRetries(photoUrl);
+    for (const url of photoUrls) {
+      await this.deletePhotoWithRetries(url);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
   }
@@ -2101,8 +2195,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * Человек открыл объект (подключился к SSE-потоку карточки).
    *
    * Вход любого топографа на утверждённый объект снимает все <!>-карточки
-   * по этому объекту глобально: он уже видит объект. Уведомления приёмки
-   * это не трогает. Факт посещения никуда не пишется.
+   * по этому объекту глобально, а на любой объект — карточки предложений
+   * фото: он уже видит объект. Уведомления приёмки это не трогает. Факт
+   * посещения никуда не пишется.
    */
   async enterObject(userId: string, id: string): Promise<void> {
     if (!/^\d{1,18}$/.test(id)) {
@@ -2112,14 +2207,24 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       Array<{ approved_at: Date | null }>
     >(`SELECT approved_at FROM geo_objects WHERE id = $1`, [id]);
     if (!rows[0]) throw new NotFoundException('Объект не найден');
-    if (rows[0].approved_at === null) return;
     if (!(await this.groups.isMember(userId, USER_GROUP.topographers))) {
       return;
     }
 
     let notified: string[] = [];
     await this.dataSource.transaction(async (manager) => {
-      notified = await this.notifications.dropGeoMismatchCards(manager, id);
+      // <!> живёт только на утверждённых объектах; предложения фото —
+      // на любых. Топограф открыл карточку и видит всё сам, поэтому его
+      // присутствие снимает и то, и другое (18.12.2026, шаг 6).
+      const mismatch =
+        rows[0].approved_at === null
+          ? []
+          : await this.notifications.dropGeoMismatchCards(manager, id);
+      const proposals = await this.notifications.dropGeoPhotoProposalCards(
+        manager,
+        id,
+      );
+      notified = [...new Set([...mismatch, ...proposals])];
     });
     if (notified.length > 0) this.events.emitNotifications(notified);
   }
@@ -2137,7 +2242,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
 
     const actorName = await this.userName(this.dataSource.manager, userId);
-    let photoUrl: string | null = null;
+    const photoUrls: string[] = [];
     let notified: string[] = [];
 
     await this.dataSource.transaction(async (manager) => {
@@ -2169,7 +2274,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      photoUrl = row.photo_url;
+      if (row.photo_url !== null) photoUrls.push(row.photo_url);
+      photoUrls.push(...(await this.proposalPhotoUrls(manager, [id])));
       notified = await this.notifications.dropGeoObjectCards(manager, id);
       await this.writeHistory(manager, {
         event: 'geo_track_deleted',
@@ -2183,8 +2289,521 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       this.chatViewers.delete(id);
     });
 
+    for (const url of photoUrls) await this.deletePhotoWithRetries(url);
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /**
+   * Топограф правит карточку через шестерёнки (18.12.2026, шаг 6).
+   *
+   * Меняются описание, тип того же вида геометрии и фото — как у точки,
+   * так и у линии, без дополнительных согласований. Геометрия не трогается.
+   * Каждая правка пишется в историю и системной строкой в чат; открытые
+   * карточки перечитывают объект и чат по SSE.
+   */
+  async editObject(
+    userId: string,
+    id: string,
+    dto: GeoObjectEditDto,
+    file: Express.Multer.File | undefined,
+  ): Promise<GeoFeatureDto> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Править объект может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id объекта');
+    }
+
+    const currentRows = await this.dataSource.query<
+      Array<{
+        id: string;
+        name: string;
+        description: string | null;
+        type_id: string;
+        type_name: string;
+        geometry_kind: GeoGeometryKind;
+        created_at: Date | string;
+        name_is_auto: boolean;
+        photo_id: string | null;
+        photo_url: string | null;
+      }>
+    >(
+      `SELECT g.id, g.name, g.description, g.type_id, t.name AS type_name,
+              t.geometry_kind, g.created_at, g.name_is_auto,
+              g.photo_id::text AS photo_id, p.url AS photo_url
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+         LEFT JOIN photos p ON p.id = g.photo_id
+        WHERE g.id = $1`,
+      [id],
+    );
+    const current = currentRows[0];
+    if (!current) throw new NotFoundException('Трек не найден');
+
+    const type =
+      dto.typeCode !== undefined
+        ? current.geometry_kind === 'point'
+          ? await this.assertPointType(dto.typeCode)
+          : await this.assertLineType(dto.typeCode)
+        : await this.typeById(String(current.type_id));
+    const typeChanged = type.id !== String(current.type_id);
+    const name =
+      typeChanged && current.name_is_auto
+        ? buildAutoName(type.name, current.created_at)
+        : current.name;
+    const description =
+      dto.description !== undefined
+        ? this.normalizeDescriptionForCreate(dto.description)
+        : current.description;
+    const removePhoto =
+      dto.removePhoto === '1' || dto.removePhoto === 'true';
+    const newPhotoBuffer = file
+      ? await this.photoService.processFile(file)
+      : null;
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    const removedPhotoUrls: string[] = [];
+    const savedPhotoUrls: string[] = [];
+    let chatChanged = false;
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const locked = await manager.query(
+          `SELECT g.id, g.photo_id::text AS photo_id, p.url AS photo_url
+             FROM geo_objects g
+             LEFT JOIN photos p ON p.id = g.photo_id
+            WHERE g.id = $1
+            FOR UPDATE OF g`,
+          [id],
+        );
+        if (locked.length === 0) throw new NotFoundException('Трек не найден');
+        const oldPhotoUrl = (locked[0] as { photo_url: string | null })
+          .photo_url;
+
+        let nextPhotoId: string | null | undefined = undefined;
+        if (newPhotoBuffer !== null) {
+          const saved = await this.photoService.saveProcessed(newPhotoBuffer, {
+            uploadedBy: userId,
+            manager,
+          });
+          savedPhotoUrls.push(saved.url);
+          nextPhotoId = saved.id;
+          if (oldPhotoUrl) removedPhotoUrls.push(oldPhotoUrl);
+        } else if (removePhoto) {
+          nextPhotoId = null;
+          if (oldPhotoUrl) removedPhotoUrls.push(oldPhotoUrl);
+        }
+
+        const fields: string[] = [
+          `"type_id" = $2`,
+          `"description" = $3`,
+          `"name" = $4`,
+          `"updated_at" = now()`,
+        ];
+        const params: unknown[] = [id, type.id, description, name];
+        if (nextPhotoId !== undefined) {
+          params.push(nextPhotoId);
+          fields.push(`"photo_id" = $${params.length}`);
+        }
+        await manager.query(
+          `UPDATE geo_objects SET ${fields.join(', ')} WHERE id = $1`,
+          params,
+        );
+
+        const changedFields: string[] = [];
+        if (typeChanged) changedFields.push('type');
+        if ((description ?? null) !== (current.description ?? null)) {
+          changedFields.push('description');
+        }
+        if (newPhotoBuffer !== null) changedFields.push('photosAdded');
+        if (removePhoto && newPhotoBuffer === null) {
+          changedFields.push('photosRemoved');
+        }
+
+        const lines: string[] = [];
+        if (typeChanged) lines.push(`изменил тип на '${type.name}'`);
+        if (changedFields.includes('description')) {
+          lines.push('изменил описание');
+        }
+        if (
+          changedFields.includes('photosAdded') ||
+          changedFields.includes('photosRemoved')
+        ) {
+          lines.push('изменил фото');
+        }
+        for (const body of lines) {
+          await manager.query(
+            `INSERT INTO geo_object_messages
+               (geo_object_id, author_user_id, body, kind)
+             VALUES ($1, $2, $3, 'system')`,
+            [id, userId, body],
+          );
+          chatChanged = true;
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_track_updated',
+          actorUserId: userId,
+          actorName,
+          geoObjectId: id,
+          geoObjectName: name,
+          details: {
+            geometryChanged: false,
+            photosAdded: newPhotoBuffer !== null ? 1 : 0,
+            photosRemoved: removedPhotoUrls.length > 0 ? 1 : 0,
+            changedFields,
+            editedBy: 'topographer',
+          },
+        });
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    for (const url of removedPhotoUrls) {
+      await this.deletePhotoWithRetries(url);
+    }
+    this.geoEvents.emitObjectChanged(id, userId);
+    if (chatChanged) this.geoEvents.emitChatChanged(id, userId);
+    return this.getObject(id);
+  }
+
+  /**
+   * Предложить новое фото объекта (18.12.2026, шаг 6).
+   *
+   * Любой не забаненный пользователь, включая автора, загружает одно фото.
+   * В чат ложится сообщение «предложил новое фото», в `geo_photo_proposals`
+   * — связь сообщения и фото. Само фото обычным пользователям не отдаётся:
+   * его видит только топограф. Уведомление трём случайным топографам
+   * создаётся по тем же правилам, что <!>: активный комплект по объекту и
+   * присутствие топографа его подавляют.
+   */
+  async proposePhoto(
+    userId: string,
+    objectId: string,
+    file: Express.Multer.File | undefined,
+  ): Promise<GeoMessageDto> {
+    if (!/^\d{1,18}$/.test(objectId)) {
+      throw new BadRequestException('Некорректный id объекта');
+    }
+    await this.assertGeoProposalAllowed(userId);
+    if (!file || !file.buffer) {
+      throw new BadRequestException('Фото не передано');
+    }
+
+    const objectRows = await this.dataSource.query<
+      Array<{
+        id: string;
+        name: string;
+        author_user_id: string;
+        approved_at: Date | null;
+      }>
+    >(
+      `SELECT g.id, g.name, g.author_user_id, g.approved_at
+         FROM geo_objects g
+        WHERE g.id = $1`,
+      [objectId],
+    );
+    const object = objectRows[0];
+    if (!object) throw new NotFoundException('Трек не найден');
+
+    const processed = await this.photoService.processFile(file);
+    const userRows = await this.dataSource.query<
+      Array<{ display_name: string; avatar_url: string | null }>
+    >(`SELECT display_name, avatar_url FROM users WHERE id = $1`, [userId]);
+    const actorName = userRows[0]?.display_name ?? 'Неизвестный';
+    const actorAvatarUrl = userRows[0]?.avatar_url ?? null;
+    const viewingTopographer = await this.hasTopographerViewer(objectId);
+
+    const savedPhotoUrls: string[] = [];
+    let messageId = '';
+    let createdAt: Date | string = new Date();
+    let proposalId = '';
+    let notified: string[] = [];
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        await manager.query(
+          `SELECT id FROM geo_objects WHERE id = $1 FOR UPDATE`,
+          [objectId],
+        );
+
+        const saved = await this.photoService.saveProcessed(processed, {
+          uploadedBy: userId,
+          manager,
+        });
+        savedPhotoUrls.push(saved.url);
+
+        const inserted = await manager.query(
+          `INSERT INTO geo_object_messages
+             (geo_object_id, author_user_id, body, kind)
+           VALUES ($1, $2, $3, 'user')
+           RETURNING id::text AS id, created_at`,
+          [objectId, userId, 'предложил новое фото'],
+        );
+        messageId = inserted[0].id as string;
+        createdAt = inserted[0].created_at as Date | string;
+
+        const proposal = await manager.query(
+          `INSERT INTO geo_photo_proposals
+             (geo_object_id, message_id, author_user_id, photo_id)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id::text AS id`,
+          [objectId, messageId, userId, saved.id],
+        );
+        proposalId = proposal[0].id as string;
+
+        if (!viewingTopographer) {
+          if (
+            !(await this.notifications.hasActiveGeoNotifications(
+              manager,
+              objectId,
+            ))
+          ) {
+            const recipients = await this.pickTopographers(manager, [userId]);
+            if (recipients.length > 0) {
+              notified = await this.notifications.notifyGeoPhotoProposal(
+                manager,
+                {
+                  geoObjectId: objectId,
+                  trackName: object.name,
+                  actorUserId: userId,
+                  actorName,
+                  recipientIds: recipients.map((recipient) => recipient.id),
+                },
+              );
+            }
+          }
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_photo_proposed',
+          actorUserId: userId,
+          actorName,
+          geoObjectId: objectId,
+          geoObjectName: object.name,
+          details: {
+            geoObjectId: objectId,
+            proposalId,
+            messageId,
+            photoId: saved.id,
+            recipientIds: notified,
+          },
+        });
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitChatChanged(objectId, userId);
+
+    const isTopographer = await this.groups.isMember(
+      userId,
+      USER_GROUP.topographers,
+    );
+    return {
+      id: messageId,
+      body: 'предложил новое фото',
+      kind: 'user',
+      createdAt: toIso(createdAt),
+      author: {
+        id: userId,
+        displayName: actorName,
+        avatarUrl: actorAvatarUrl,
+      },
+      photoProposal: {
+        id: proposalId,
+        photoUrl: isTopographer ? savedPhotoUrls[0] ?? null : null,
+        canDecide: isTopographer,
+      },
+    };
+  }
+
+  /**
+   * Топограф выбрал предложенное фото (18.12.2026, шаг 6).
+   *
+   * Фото объекта заменяется предложенным, сообщение в чате становится
+   * «заменил фото», предложение удаляется. Старое фото объекта уходит из
+   * склада после коммита. Карточки предложений по объекту снимаются.
+   */
+  async acceptPhotoProposal(
+    userId: string,
+    objectId: string,
+    proposalId: string,
+  ): Promise<GeoFeatureDto> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Выбрать фото может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(objectId) || !/^\d{1,18}$/.test(proposalId)) {
+      throw new BadRequestException('Некорректный id предложения');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let removedPhotoUrl: string | null = null;
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT pp.id, pp.message_id, pp.author_user_id, pp.photo_id::text AS photo_id,
+                pp_photo.url AS proposal_photo_url,
+                g.name AS object_name,
+                g.photo_id::text AS object_photo_id, p.url AS object_photo_url
+           FROM geo_photo_proposals pp
+           JOIN photos pp_photo ON pp_photo.id = pp.photo_id
+           JOIN geo_objects g ON g.id = pp.geo_object_id
+           LEFT JOIN photos p ON p.id = g.photo_id
+          WHERE pp.id = $1 AND pp.geo_object_id = $2
+          FOR UPDATE OF pp, g`,
+        [proposalId, objectId],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            message_id: string;
+            author_user_id: string;
+            photo_id: string;
+            proposal_photo_url: string;
+            object_name: string;
+            object_photo_id: string | null;
+            object_photo_url: string | null;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Предложение фото не найдено');
+
+      await manager.query(
+        `UPDATE geo_objects
+            SET photo_id = $2, updated_at = now()
+          WHERE id = $1`,
+        [objectId, row.photo_id],
+      );
+      await manager.query(
+        `UPDATE geo_object_messages SET body = $2 WHERE id = $1`,
+        [row.message_id, 'заменил фото'],
+      );
+      await manager.query(`DELETE FROM geo_photo_proposals WHERE id = $1`, [
+        proposalId,
+      ]);
+
+      if (
+        row.object_photo_url !== null &&
+        row.object_photo_id !== row.photo_id
+      ) {
+        removedPhotoUrl = row.object_photo_url;
+      }
+
+      notified = await this.notifications.dropGeoPhotoProposalCards(
+        manager,
+        objectId,
+      );
+      await this.writeHistory(manager, {
+        event: 'geo_photo_proposal_accepted',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: objectId,
+        geoObjectName: row.object_name,
+        details: {
+          geoObjectId: objectId,
+          proposalId,
+          authorUserId: row.author_user_id,
+          photoId: row.photo_id,
+        },
+      });
+    });
+
+    if (removedPhotoUrl !== null) {
+      await this.deletePhotoWithRetries(removedPhotoUrl);
+    }
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitChatChanged(objectId, userId);
+    this.geoEvents.emitObjectChanged(objectId, userId);
+    return this.getObject(objectId);
+  }
+
+  /**
+   * Топограф отклонил предложение фото (18.12.2026, шаг 6).
+   *
+   * Удаляются предложение, его сообщение в чате и предложенное фото;
+   * карточки уведомлений по объекту снимаются.
+   */
+  async declinePhotoProposal(
+    userId: string,
+    objectId: string,
+    proposalId: string,
+  ): Promise<void> {
+    await this.assertGroup(
+      userId,
+      USER_GROUP.topographers,
+      'Отклонить фото может только топограф',
+    );
+    if (!/^\d{1,18}$/.test(objectId) || !/^\d{1,18}$/.test(proposalId)) {
+      throw new BadRequestException('Некорректный id предложения');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let photoUrl: string | null = null;
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT pp.id, pp.message_id, pp.author_user_id,
+                pp_photo.url AS proposal_photo_url, g.name AS object_name
+           FROM geo_photo_proposals pp
+           JOIN photos pp_photo ON pp_photo.id = pp.photo_id
+           JOIN geo_objects g ON g.id = pp.geo_object_id
+          WHERE pp.id = $1 AND pp.geo_object_id = $2
+          FOR UPDATE OF pp`,
+        [proposalId, objectId],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            message_id: string;
+            author_user_id: string;
+            proposal_photo_url: string;
+            object_name: string;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Предложение фото не найдено');
+
+      photoUrl = row.proposal_photo_url;
+      notified = await this.notifications.dropGeoPhotoProposalCards(
+        manager,
+        objectId,
+      );
+      await this.writeHistory(manager, {
+        event: 'geo_photo_proposal_declined',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: objectId,
+        geoObjectName: row.object_name,
+        details: {
+          geoObjectId: objectId,
+          proposalId,
+          authorUserId: row.author_user_id,
+        },
+      });
+      await manager.query(`DELETE FROM geo_photo_proposals WHERE id = $1`, [
+        proposalId,
+      ]);
+      await manager.query(`DELETE FROM geo_object_messages WHERE id = $1`, [
+        row.message_id,
+      ]);
+    });
+
     if (photoUrl !== null) await this.deletePhotoWithRetries(photoUrl);
     if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitChatChanged(objectId, userId);
   }
 
   /**
@@ -2245,25 +2864,36 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Сообщения чата трека: новые сверху. */
-  async listMessages(objectId: string): Promise<GeoMessageDto[]> {
+  async listMessages(
+    objectId: string,
+    viewerId: string,
+  ): Promise<GeoMessageDto[]> {
     if (!/^\d{1,18}$/.test(objectId)) {
       throw new BadRequestException('Некорректный id трека');
     }
     await this.assertObjectExists(this.dataSource.manager, objectId);
 
+    const isTopographer = await this.groups.isMember(
+      viewerId,
+      USER_GROUP.topographers,
+    );
     const rows = await this.dataSource.query<MessageRow[]>(
       `SELECT m.id::text AS id, m.body, m.kind AS kind, m.created_at,
               u.id::text AS author_id, u.display_name AS author_name,
-              u.avatar_url AS author_avatar_url
+              u.avatar_url AS author_avatar_url,
+              pp.id::text AS proposal_id,
+              p.url AS proposal_photo_url
          FROM geo_object_messages m
          JOIN users u ON u.id = m.author_user_id
+         LEFT JOIN geo_photo_proposals pp ON pp.message_id = m.id
+         LEFT JOIN photos p ON p.id = pp.photo_id
         WHERE m.geo_object_id = $1
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT $2`,
       [objectId, GEO_MESSAGE_LIMIT],
     );
 
-    return rows.map((row) => this.toMessageDto(row));
+    return rows.map((row) => this.toMessageDto(row, isTopographer));
   }
 
   /** Добавить сообщение в чат трека. */
@@ -2275,6 +2905,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (!/^\d{1,18}$/.test(objectId)) {
       throw new BadRequestException('Некорректный id трека');
     }
+    await this.assertGeoChatAllowed(userId);
     const rawBody = (dto.body ?? '').trim();
     if (rawBody === '') {
       throw new BadRequestException('Сообщение не может быть пустым');
@@ -2343,6 +2974,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       author_id: author[0]?.author_id ?? userId,
       author_name: author[0]?.author_name ?? 'Неизвестный',
       author_avatar_url: author[0]?.author_avatar_url ?? null,
+      proposal_id: null,
+      proposal_photo_url: null,
     };
 
     let notified: string[] = [];
@@ -2427,7 +3060,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return message;
   }
 
-  private toMessageDto(row: MessageRow): GeoMessageDto {
+  private toMessageDto(
+    row: MessageRow,
+    isTopographer = false,
+  ): GeoMessageDto {
     return {
       id: row.id,
       body: row.body,
@@ -2438,7 +3074,171 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         displayName: row.author_name,
         avatarUrl: row.author_avatar_url,
       },
+      photoProposal: row.proposal_id
+        ? {
+            id: row.proposal_id,
+            photoUrl:
+              isTopographer && row.proposal_photo_url
+                ? row.proposal_photo_url
+                : null,
+            canDecide: isTopographer,
+          }
+        : null,
     };
+  }
+
+  /** Запрещён ли автору гео-слой: 38 дизлайков от топографов. */
+  private async isGeoBanned(
+    manager: EntityManager,
+    userId: string,
+  ): Promise<boolean> {
+    const rows = await manager.query(
+      `SELECT count(*)::int AS count
+         FROM geo_author_dislikes
+        WHERE author_user_id = $1`,
+      [userId],
+    );
+    return (
+      Number((rows[0] as { count: number | string } | undefined)?.count ?? 0) >=
+      AUTHOR_DISLIKE_LIMIT
+    );
+  }
+
+  private async assertGeoPublishAllowed(userId: string): Promise<void> {
+    if (await this.isGeoBanned(this.dataSource.manager, userId)) {
+      throw new ForbiddenException(
+        'Публикация геообъектов закрыта: автор получил 38 дизлайков',
+      );
+    }
+  }
+
+  private async assertGeoChatAllowed(userId: string): Promise<void> {
+    if (await this.isGeoBanned(this.dataSource.manager, userId)) {
+      throw new ForbiddenException(
+        'Запись в чаты геообъектов закрыта: автор получил 38 дизлайков',
+      );
+    }
+  }
+
+  private async assertGeoProposalAllowed(userId: string): Promise<void> {
+    if (await this.isGeoBanned(this.dataSource.manager, userId)) {
+      throw new ForbiddenException(
+        'Предложение фото закрыто: автор получил 38 дизлайков',
+      );
+    }
+  }
+
+  /** Адреса предложенных фото по объектам — чтобы убрать их при удалении. */
+  private async proposalPhotoUrls(
+    manager: EntityManager,
+    objectIds: readonly string[],
+  ): Promise<string[]> {
+    if (objectIds.length === 0) return [];
+    const rows = await manager.query(
+      `SELECT p.url AS url
+         FROM geo_photo_proposals pp
+         JOIN photos p ON p.id = pp.photo_id
+        WHERE pp.geo_object_id = ANY($1::bigint[])`,
+      [objectIds],
+    );
+    return (rows as Array<{ url: string }>).map((row) => row.url);
+  }
+
+  /**
+   * Порог 38 дизлайков (18.12.2026, шаг 6).
+   *
+   * Удаляет все неподтверждённые объекты автора (и точки, и линии), снимает
+   * их уведомления, убирает фото и предложенные фото, пишет историю и зовёт
+   * админа сайта по вопросу членства. Подтверждённые объекты остаются, но
+   * новые публикации, запись в чаты и предложение фото уже закрыты — это
+   * проверяет `isGeoBanned` по счётчику строк.
+   */
+  private async applyGeoAuthorBan(
+    manager: EntityManager,
+    authorUserId: string,
+    triggerObjectId: string,
+    actorUserId: string,
+    actorName: string,
+    photoUrls: string[],
+  ): Promise<string[]> {
+    const authorRows = await manager.query(
+      `SELECT display_name FROM users WHERE id = $1`,
+      [authorUserId],
+    );
+    const authorDisplayName =
+      (authorRows[0]?.display_name as string | undefined) ?? 'Неизвестный';
+
+    const objects = await manager.query(
+      `SELECT g.id, g.name, p.url AS photo_url
+         FROM geo_objects g
+         LEFT JOIN photos p ON p.id = g.photo_id
+        WHERE g.author_user_id = $1
+          AND g.approved_at IS NULL
+          AND g.id <> $2
+        ORDER BY g.id`,
+      [authorUserId, triggerObjectId],
+    );
+    const objectIds = (objects as Array<{ id: string }>).map((row) =>
+      String(row.id),
+    );
+    photoUrls.push(...(await this.proposalPhotoUrls(manager, objectIds)));
+
+    let notified: string[] = [];
+    for (const object of objects as Array<{
+      id: string;
+      name: string;
+      photo_url: string | null;
+    }>) {
+      if (object.photo_url !== null) photoUrls.push(object.photo_url);
+      notified = [
+        ...new Set([
+          ...notified,
+          ...(await this.notifications.dropGeoObjectCards(
+            manager,
+            String(object.id),
+          )),
+        ]),
+      ];
+      await this.writeHistory(manager, {
+        event: 'geo_track_deleted',
+        actorUserId,
+        actorName,
+        geoObjectId: String(object.id),
+        geoObjectName: object.name,
+        details: {
+          geoObjectId: String(object.id),
+          reason: 'dislike_threshold',
+          approved: false,
+        },
+      });
+      await manager.query('DELETE FROM geo_objects WHERE id = $1', [
+        String(object.id),
+      ]);
+      this.chatViewers.delete(String(object.id));
+    }
+
+    // В dev список админов содержит и боевой UUID: карточку кладём только
+    // тем, кто реально есть в этой базе, иначе FK не даст вставить строку.
+    const adminRows = await manager.query(
+      `SELECT id::text AS id
+         FROM users
+        WHERE id = ANY($1::uuid[])
+          AND deleted_at IS NULL`,
+      [adminUserIds()],
+    );
+    const adminRecipients = await this.notifications.notifyGeoAuthorBanned(
+      manager,
+      {
+        authorUserId,
+        authorName: authorDisplayName,
+        dislikes: AUTHOR_DISLIKE_LIMIT,
+        recipientIds: (adminRows as Array<{ id: string }>).map(
+          (row) => row.id,
+        ),
+      },
+    );
+    notified = [...new Set([...notified, ...adminRecipients])];
+    return notified;
   }
 
   private async assertObjectExists(
