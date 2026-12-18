@@ -105,6 +105,8 @@ const nameInput = ref<HTMLInputElement | null>(null)
  */
 const gpxInput = ref<HTMLInputElement | null>(null)
 const gpxFile = ref<File | null>(null)
+/** Источник нового трека: файл или ссылка — как радиокнопки в «Тропах». */
+const source = ref<'file' | 'link'>('file')
 
 /**
  * Объекты и способ перемещения нового трека (12.12.2026).
@@ -254,8 +256,10 @@ function movementLabel(track: TripTrack): string | null {
  * человек начал заполнение. Источник при этом один из двух: выбран файл
  * или введена ссылка.
  */
-const sourceChosen = computed(
-  () => gpxFile.value !== null || url.value.trim().length > 0,
+const sourceChosen = computed(() =>
+  source.value === 'file'
+    ? gpxFile.value !== null
+    : url.value.trim().length > 0,
 )
 
 /**
@@ -326,12 +330,13 @@ async function addTrack(): Promise<void> {
   const knownIds = new Set(tracks.value.map((track) => track.id))
 
   try {
-    const created = gpxFile.value
-      ? await createTripTrackFromGpx(props.tripId, trackName, gpxFile.value)
-      : await createTripTrack(props.tripId, {
-          name: trackName,
-          nakarteUrl: url.value.trim(),
-        })
+    const created =
+      source.value === 'file' && gpxFile.value
+        ? await createTripTrackFromGpx(props.tripId, trackName, gpxFile.value)
+        : await createTripTrack(props.tripId, {
+            name: trackName,
+            nakarteUrl: url.value.trim(),
+          })
 
     data.value = created
 
@@ -375,6 +380,7 @@ function resetForm(): void {
   name.value = ''
   url.value = ''
   gpxFile.value = null
+  source.value = 'file'
   addObjects.value = []
   addMovement.value = ''
 }
@@ -400,6 +406,7 @@ function onGpxPicked(event: Event): void {
   if (!file) return
 
   actionError.value = null
+  source.value = 'file'
   gpxFile.value = file
   url.value = ''
 }
@@ -409,13 +416,11 @@ function clearGpx(): void {
   gpxFile.value = null
 }
 
-/** Ссылка и файл взаимоисключающие: набранная ссылка снимает файл. */
-watch(
-  () => url.value,
-  (value) => {
-    if (value.trim().length > 0) gpxFile.value = null
-  },
-)
+/** Источник один: переключение радиокнопки очищает поле другого способа. */
+watch(source, (value) => {
+  if (value === 'file') url.value = ''
+  else gpxFile.value = null
+})
 
 /** Объект в новый трек: имя из справочника запоминаем сразу. */
 function addFormObject(object: GeoObject): void {
@@ -810,7 +815,33 @@ watch(
           </p>
 
           <div
-            v-if="url.trim().length === 0"
+            class="flex flex-wrap gap-4 text-sm text-text"
+            data-test="tracks-add-source-options"
+          >
+            <label class="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                v-model="source"
+                type="radio"
+                value="file"
+                class="accent-primary"
+                data-test="tracks-add-source-file"
+              />
+              GPX/KML-файл
+            </label>
+            <label class="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                v-model="source"
+                type="radio"
+                value="link"
+                class="accent-primary"
+                data-test="tracks-add-source-link"
+              />
+              Ссылка nakarte
+            </label>
+          </div>
+
+          <div
+            v-if="source === 'file'"
             class="flex flex-wrap items-center gap-2"
             data-test="tracks-add-file"
           >
@@ -850,17 +881,7 @@ watch(
           </div>
 
           <div
-            v-if="gpxFile === null && url.trim().length === 0"
-            class="flex items-center gap-2 text-[11px] text-muted"
-            data-test="tracks-add-divider"
-          >
-            <span class="h-px flex-1 bg-border"></span>
-            <span>--- или ---</span>
-            <span class="h-px flex-1 bg-border"></span>
-          </div>
-
-          <div
-            v-if="gpxFile === null"
+            v-if="source === 'link'"
             class="flex flex-col gap-2"
             data-test="tracks-add-link"
           >

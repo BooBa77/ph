@@ -25,6 +25,8 @@ const leaflet = vi.hoisted(() => {
       getEast: () => 110,
       getNorth: () => 56,
     })),
+    getCenter: vi.fn(() => ({ lat: 53.5, lng: 106.5 })),
+    getZoom: vi.fn(() => 6),
     invalidateSize: vi.fn(),
     remove: vi.fn(),
   }
@@ -287,6 +289,28 @@ describe('GeoMap', () => {
       maxLon: 110,
       maxLat: 56,
     })
+
+    // Центр и зум тоже уходят наверх — для восстановления состояния.
+    const views = wrapper.emitted('view-change') ?? []
+    expect(views[views.length - 1]?.[0]).toEqual({
+      bbox: { minLon: 103, minLat: 51, maxLon: 110, maxLat: 56 },
+      center: [53.5, 106.5],
+      zoom: 6,
+    })
+  })
+
+  it('восстанавливает сохранённые центр и зум карты', () => {
+    mount(GeoMap, {
+      props: {
+        features: [],
+        initialView: { center: [52.1, 104.2], zoom: 11 },
+      },
+    })
+
+    expect(leaflet.L.map).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ center: [52.1, 104.2], zoom: 11 }),
+    )
   })
 
   it('кнопка сообщает о переключении полноэкранного режима наружу', async () => {
@@ -302,7 +326,9 @@ describe('GeoMap', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="geo-map"]').classes()).toContain('h-full')
     expect(leaflet.map.invalidateSize).toHaveBeenCalled()
-    expect(wrapper.find('[data-test="geo-fullscreen"]').text()).toBe('Свернуть')
+    expect(wrapper.find('[data-test="geo-fullscreen"]').text()).toBe(
+      'Вернуться на сайт',
+    )
   })
 
   it('при смене features перерисовывает слой', async () => {

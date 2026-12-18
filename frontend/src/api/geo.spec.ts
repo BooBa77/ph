@@ -41,14 +41,20 @@ describe('geo api', () => {
     expect(bboxQuery(BBOX)).toBe('103,51,110,56')
   })
 
-  it('коды типов уходят через запятую, пустой фильтр не ставит types', () => {
-    const withTypes = new URLSearchParams(geoQueryString(BBOX, ['trail', 'hut']))
+  it('коды типов уходят через запятую, пустой набор ставит types=', () => {
+    const withTypes = new URLSearchParams(
+      geoQueryString(BBOX, ['trail', 'hut'], [], 'current'),
+    )
     expect(withTypes.get('bbox')).toBe('103,51,110,56')
     expect(withTypes.get('types')).toBe('trail,hut')
+    expect(withTypes.get('skiSeason')).toBe('current')
 
     const withoutTypes = new URLSearchParams(geoQueryString(BBOX, []))
     expect(withoutTypes.get('bbox')).toBe('103,51,110,56')
-    expect(withoutTypes.has('types')).toBe(false)
+    // Пустой types= значит «не показывать ничего», а не «все типы».
+    expect(withoutTypes.has('types')).toBe(true)
+    expect(withoutTypes.get('types')).toBe('')
+    expect(withoutTypes.get('skiSeason')).toBe('all')
   })
 
   it('listGeoTypes возвращает список типов', async () => {
@@ -68,6 +74,7 @@ describe('geo api', () => {
     const params = new URLSearchParams(path.split('?')[1])
     expect(params.get('bbox')).toBe('103,51,110,56')
     expect(params.get('types')).toBe('trail')
+    expect(params.get('skiSeason')).toBe('all')
   })
 
   it('downloadGeoGpx скачивает blob по тому же окну', async () => {

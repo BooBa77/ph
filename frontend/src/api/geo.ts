@@ -5,6 +5,7 @@ import type {
   GeoFeatureCollection,
   GeoKmzInspect,
   GeoMessage,
+  GeoSeason,
   GeoType,
 } from '@/types/geo'
 
@@ -27,18 +28,22 @@ export function bboxQuery(bbox: GeoBbox): string {
 }
 
 /**
- * Параметры выборки: bbox обязателен; `types` и `authors` — через запятую.
- * Пустой набор не отправляем: сервер трактует отсутствие как ANY (все).
+ * Параметры выборки: bbox обязателен; `types` — всегда, даже пустой:
+ * отмеченные типы показываются, снятые скрыты, а `types=` значит «ни
+ * одного типа». Отсутствие `types` сервер трактует как «фильтр не задан».
+ * Пустой `authors` по-прежнему не отправляем: это «все авторы».
  */
 export function geoQueryString(
   bbox: GeoBbox,
   typeCodes: string[],
   authorIds: string[] = [],
+  skiSeason: GeoSeason = 'all',
 ): string {
   const params = new URLSearchParams()
   params.set('bbox', bboxQuery(bbox))
-  if (typeCodes.length > 0) params.set('types', typeCodes.join(','))
+  params.set('types', typeCodes.join(','))
   if (authorIds.length > 0) params.set('authors', authorIds.join(','))
+  params.set('skiSeason', skiSeason)
   return params.toString()
 }
 
@@ -46,9 +51,10 @@ export function listGeoObjects(
   bbox: GeoBbox,
   typeCodes: string[],
   authorIds: string[] = [],
+  skiSeason: GeoSeason = 'all',
 ): Promise<GeoFeatureCollection> {
   return apiFetch<GeoFeatureCollection>(
-    `/geo/objects?${geoQueryString(bbox, typeCodes, authorIds)}`,
+    `/geo/objects?${geoQueryString(bbox, typeCodes, authorIds, skiSeason)}`,
   )
 }
 
@@ -56,9 +62,10 @@ export function downloadGeoGpx(
   bbox: GeoBbox,
   typeCodes: string[],
   authorIds: string[] = [],
+  skiSeason: GeoSeason = 'all',
 ): Promise<Blob> {
   return apiDownload(
-    `/geo/export.gpx?${geoQueryString(bbox, typeCodes, authorIds)}`,
+    `/geo/export.gpx?${geoQueryString(bbox, typeCodes, authorIds, skiSeason)}`,
   )
 }
 
@@ -67,8 +74,9 @@ export function downloadGeoKml(
   typeCodes: string[],
   authorIds: string[] = [],
   withPhotos = false,
+  skiSeason: GeoSeason = 'all',
 ): Promise<Blob> {
-  const query = geoQueryString(bbox, typeCodes, authorIds)
+  const query = geoQueryString(bbox, typeCodes, authorIds, skiSeason)
   return apiDownload(`/geo/export.kml?${query}${withPhotos ? '&photos=1' : ''}`)
 }
 
@@ -79,8 +87,9 @@ export function downloadGeoLayered(
   authorIds: string[],
   format: 'gpx' | 'kml',
   withPhotos: boolean,
+  skiSeason: GeoSeason = 'all',
 ): Promise<Blob> {
-  const query = geoQueryString(bbox, typeCodes, authorIds)
+  const query = geoQueryString(bbox, typeCodes, authorIds, skiSeason)
   const photos = withPhotos ? '&photos=1' : ''
   return apiDownload(
     `/geo/export/layered?${query}&format=${format}${photos}`,
@@ -101,9 +110,11 @@ export function inspectGeoKmz(file: File): Promise<GeoKmzInspect> {
   })
 }
 
-/** Что приходит из формы трека (GPX/KML/KMZ, nakarte, фото). */
+/**
+ * Что приходит из формы трека (GPX/KML/KMZ, nakarte, фото).
+ * Названия нет: сервер собирает его по типу и времени создания.
+ */
 export interface GeoTrackPayload {
-  name?: string
   typeCode?: string
   description?: string
   nakarteUrl?: string
@@ -117,7 +128,6 @@ export interface GeoTrackPayload {
 function geoTrackForm(payload: GeoTrackPayload): FormData {
   const body = new FormData()
 
-  if (payload.name !== undefined) body.append('name', payload.name)
   if (payload.typeCode !== undefined) body.append('typeCode', payload.typeCode)
   if (payload.description !== undefined) {
     body.append('description', payload.description)

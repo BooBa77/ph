@@ -122,8 +122,10 @@ describe('TripTracks', () => {
     // «0 одобрено» больше не рисуется вовсе.
     expect(wrapper.find('[data-test="tracks-count"]').exists()).toBe(false)
 
-    // Кнопка открывает nakarte с раскрытой панелью «Load, edit and save
-    // track»: список треков не свёрнут (`min=2/...`).
+    // Ссылка — отдельный радиоспособ; кнопка открывает nakarte с раскрытой
+    // панелью «Load, edit and save track»: список треков не свёрнут (`min=2/...`).
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
     const nakarte = wrapper.get('[data-test="tracks-nakarte"]')
     expect(nakarte.attributes('href')).toBe('https://nakarte.me/#min=2/1/1/1')
     expect(nakarte.attributes('target')).toBe('_blank')
@@ -408,7 +410,7 @@ describe('TripTracks', () => {
     expect(wrapper.find('[data-test="tracks-map"]').exists()).toBe(true)
   })
 
-  it('форма: имя → GPX → «--- или ---» → ссылка → объекты и ОК', async () => {
+  it('форма: имя, радиокнопки источника, файл или ссылка, объекты и ОК', async () => {
     mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
 
     const wrapper = mountTracks()
@@ -417,24 +419,30 @@ describe('TripTracks', () => {
     const form = wrapper.get('[data-test="tracks-add"]')
     const html = form.html()
     const nameAt = html.indexOf('tracks-add-name')
-    const gpxAt = html.indexOf('tracks-add-gpx')
-    const dividerAt = html.indexOf('tracks-add-divider')
-    const linkAt = html.indexOf('tracks-add-url')
+    const radiosAt = html.indexOf('tracks-add-source-options')
+    const fileAt = html.indexOf('tracks-add-gpx')
 
-    // Порядок из решения заказчика 12.12.2026.
     expect(nameAt).toBeGreaterThan(-1)
-    expect(gpxAt).toBeGreaterThan(nameAt)
-    expect(dividerAt).toBeGreaterThan(gpxAt)
-    expect(linkAt).toBeGreaterThan(dividerAt)
-    expect(form.text()).toContain('--- или ---')
+    expect(radiosAt).toBeGreaterThan(nameAt)
+    expect(fileAt).toBeGreaterThan(radiosAt)
+    // Двух кнопок с разделителем и скрытием секций больше нет.
+    expect(form.text()).not.toContain('--- или ---')
+    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
     // Прежней подписи про имя слоя больше нет.
     expect(form.text()).not.toContain('станет именем слоя')
 
-    // Поля живут в корне формы и видны сразу, до выбора способа (15.12.2026).
+    // Поля живут в корне формы и видны сразу, до выбора способа.
     expect(wrapper.find('[data-test="tracks-add-details"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="tracks-add-submit"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
 
     await wrapper
       .get('[data-test="tracks-add-url"]')
@@ -443,8 +451,6 @@ describe('TripTracks', () => {
 
     expect(wrapper.get('[data-test="tracks-add-submit"]').text()).toBe('ОК')
     // Ссылка выбрана — способ «GPX файл» скрыт, а пустое имя подсвечено.
-    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="tracks-add-name-missing"]').exists()).toBe(true)
     expect(wrapper.get('[data-test="tracks-add-name"]').attributes('aria-invalid')).toBe(
       'true',
@@ -512,16 +518,30 @@ describe('TripTracks', () => {
     expect(wrapper.find('[data-test="track-editor-movement"]').exists()).toBe(true)
   })
 
-  it('файл и ссылка — взаимоисключающие способы', async () => {
+  it('файл и ссылка — радиокнопки, взаимоисключающие способы', async () => {
     mocks.getTripTracks.mockResolvedValue(section({ tracks: [] }))
 
     const wrapper = mountTracks()
     await flushPromises()
 
-    // Изначально видны оба способа и разделитель.
+    // По умолчанию выбран файл, блок ссылки скрыт.
     expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(true)
+
+    // Ввели ссылку и переключились на файл — ссылка очищается.
+    await wrapper
+      .get('[data-test="tracks-add-url"]')
+      .setValue('https://nakarte.me/#nktl=walk_KEY')
+    await wrapper.get('[data-test="tracks-add-source-file"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
 
     const input = wrapper.get('[data-test="tracks-gpx-input"]')
     const file = new File(['<gpx/>'], 'track.gpx', {
@@ -533,30 +553,12 @@ describe('TripTracks', () => {
     })
     await input.trigger('change')
     await flushPromises()
-
-    // Файл выбран — ввод ссылки и разделитель скрыты.
     expect(wrapper.find('[data-test="tracks-gpx-selected"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(false)
 
-    // Убрали файл — снова оба способа.
     await wrapper.get('[data-test="tracks-gpx-clear"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="tracks-add-divider"]').exists()).toBe(true)
-
-    // Начали вводить ссылку — блок файла скрыт.
-    await wrapper
-      .get('[data-test="tracks-add-url"]')
-      .setValue('https://nakarte.me/#nktl=walk_KEY')
-    await flushPromises()
-    expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(true)
-
-    // Очистили ссылку — блок файла вернулся.
-    await wrapper.get('[data-test="tracks-add-url"]').setValue('')
-    await flushPromises()
     expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="tracks-add-link"]').exists()).toBe(false)
   })
 
   it('после начала заполнения подсвечивает пустые имя, источник, объекты и способ', async () => {
@@ -580,6 +582,8 @@ describe('TripTracks', () => {
     expect(wrapper.find('[data-test="tracks-source-missing"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="tracks-add-file"]').exists()).toBe(true)
 
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
     await wrapper
       .get('[data-test="tracks-add-url"]')
       .setValue('https://nakarte.me/#nktl=walk_KEY')
@@ -665,6 +669,8 @@ describe('TripTracks', () => {
     await flushPromises()
 
     await wrapper.get('[data-test="tracks-add-name"]').setValue('Сплав')
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
     await wrapper
       .get('[data-test="tracks-add-url"]')
       .setValue('https://nakarte.me/#nktl=raft_KEY')
@@ -707,6 +713,8 @@ describe('TripTracks', () => {
     const wrapper = mountTracks({ goalObjectId: '77' })
     await flushPromises()
 
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
     expect(
       wrapper.get('[data-test="tracks-nakarte"]').attributes('href'),
     ).toBe('https://nakarte.me/#m=12/51.5/103.6&min=2/1/1/1')
@@ -781,8 +789,10 @@ describe('TripTracks', () => {
     await flushPromises()
 
     const name = wrapper.find('[data-test="tracks-add-name"]')
-    const url = wrapper.find('[data-test="tracks-add-url"]')
     await name.setValue('Пешая часть')
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
+    const url = wrapper.find('[data-test="tracks-add-url"]')
     await url.setValue('https://nakarte.me/#nktl=walk_KEY')
     await wrapper.find('[data-test="tracks-add"]').trigger('submit')
     await flushPromises()
@@ -792,7 +802,8 @@ describe('TripTracks', () => {
       nakarteUrl: 'https://nakarte.me/#nktl=walk_KEY',
     })
     expect((name.element as HTMLInputElement).value).toBe('')
-    expect((url.element as HTMLInputElement).value).toBe('')
+    // После сброса снова выбран файл, поле ссылки скрыто и пустое.
+    expect(wrapper.find('[data-test="tracks-add-url"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-test="track-item"]')).toHaveLength(1)
   })
 
@@ -806,6 +817,8 @@ describe('TripTracks', () => {
     await flushPromises()
 
     await wrapper.find('[data-test="tracks-add-name"]').setValue('Сплав')
+    await wrapper.get('[data-test="tracks-add-source-link"]').setValue(true)
+    await flushPromises()
     await wrapper.find('[data-test="tracks-add-url"]').setValue('https://example.com/#nktl=x')
     await wrapper.find('[data-test="tracks-add"]').trigger('submit')
     await flushPromises()

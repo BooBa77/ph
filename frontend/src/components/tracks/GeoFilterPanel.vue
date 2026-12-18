@@ -1,37 +1,53 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { searchUsers, type UserSearchResult } from '@/api/users'
-import type { GeoType } from '@/types/geo'
+import { listUsersByIds, searchUsers, type UserSearchResult } from '@/api/users'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
+import { geoPointIconSvg } from '@/components/tracks/geo-type-icons'
+import { SKI_TYPE_CODE } from '@/utils/geo-tracks'
+import type { GeoSeason, GeoType } from '@/types/geo'
 
 /**
- * Скрываемый фильтр «Троп» (16.12.2026).
+ * Фильтр «Троп» (16.12.2026; семантика выбора и сезонность — 17.12.2026).
  *
  * Три блока:
- * 1) линейные типы (без подписи);
- * 2) точечные типы (без подписи);
- * 3) отдельно скрываемый «опубликовано» — кнопка «Мною» и выбор
- *    пользователей (мультивыбор через существующий поиск людей).
+ * 1) линейные типы с групповым чекбоксом «Линейные»;
+ * 2) точечные типы с групповым чекбоксом «Точечные» и SVG-иконками;
+ * 3) сворачиваемый «автор» — кнопка «мои» и выбранные люди с именами
+ *    и аватарками.
  *
- * Главное правило: пустой набор в любом блоке — ANY (все типы / все
- * авторы). Поэтому «снять всё» не значит «ничего не показывать».
+ * Семантика: отмеченный тип показывается, снятый скрыт; пустой набор
+ * выбранных типов значит «не показывать ничего». Пустой набор авторов
+ * по-прежнему значит «все авторы». У «Лыжни» рядом сезон: эта зима,
+ * прошлая или все; список доступен только при отмеченной «Лыжне».
  * Компонент один на обычный и полноэкранный режим страницы.
  */
 const props = withDefaults(
   defineProps<{
     types: GeoType[]
-    /** Выбранные коды типов; пусто — все типы. */
+    /** Выбранные коды типов; пусто — не показывать ничего. */
     modelValue: string[]
     /** Выбранные id авторов; пусто — все авторы. */
     authors?: string[]
-    currentUser?: { id: string; displayName: string } | null
+    /** Сезон «Лыжни»: по умолчанию «эта зима». */
+    skiSeason?: GeoSeason
+    currentUser?: {
+      id: string
+      displayName: string
+      avatarUrl?: string | null
+    } | null
   }>(),
-  { authors: () => [], currentUser: null },
+  {
+    authors: () => [],
+    skiSeason: 'current',
+    currentUser: null,
+  },
 )
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: string[]): void
   (event: 'update:authors', value: string[]): void
+  (event: 'update:skiSeason', value: GeoSeason): void
 }>()
 
 const lineTypes = computed(() =>
@@ -40,25 +56,72 @@ const lineTypes = computed(() =>
 const pointTypes = computed(() =>
   props.types.filter((type) => type.geometryKind === 'point'),
 )
+const lineCodes = computed(() => lineTypes.value.map((type) => type.code))
+const pointCodes = computed(() => pointTypes.value.map((type) => type.code))
 
-/** Секция фильтра целиком скрывается/раскрывается. */
+/** Секция фильтра целиком скрывается/раскрывается; по умолчанию открыта. */
 const open = ref(true)
-/** Третий блок «опубликовано» скрывается отдельно. */
+/** Блок «автор» скрывается отдельно. */
 const publishedOpen = ref(false)
 
 const search = ref('')
 const searching = ref(false)
 const searchError = ref<string | null>(null)
 const results = ref<UserSearchResult[]>([])
+let searchRequest = 0
 
-/** Имена выбранных авторов: «Мною» и результаты поиска. */
-const knownUsers = ref<Record<string, string>>({})
-let searchSeq = 0
+interface KnownUser {
+  displayName: string
+  avatarUrl: string | null
+}
+
+/** Выбранные люди: имя и аватарка, а не UUID. */
+const knownUsers = ref<Record<string, KnownUser>>({})
+
+function rememberUser(user: {
+  id: string
+  displayName: string
+  avatarUrl?: string | null
+}): void {
+  knownUsers.value = {
+    ...knownUsers.value,
+    [user.id]: {
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl ?? null,
+    },
+  }
+}
 
 watch(
   () => props.currentUser,
   (user) => {
-    if (user) knownUsers.value = { ...knownUsers.value, [user.id]: user.displayName }
+    if (user) rememberUser(user)
+  },
+  { immediate: true },
+)
+
+/**
+ * Подтянуть имена и аватарки выбранных авторов по id.
+ *
+ * Нужно и после восстановления состояния из sessionStorage, и после
+ * повторного открытия фильтра (второй экземпляр в полноэкранном режиме):
+ * в состоянии храним только id, справочник людей в нём не копируем.
+ */
+async function resolveAuthors(ids: string[]): Promise<void> {
+  const missing = ids.filter((id) => knownUsers.value[id] === undefined)
+  if (missing.length === 0) return
+  try {
+    const users = await listUsersByIds(missing)
+    for (const user of users) rememberUser(user)
+  } catch {
+    // Не удалось — хотя бы не показываем голый UUID как основное имя.
+  }
+}
+
+watch(
+  () => props.authors,
+  (ids) => {
+    void resolveAuthors(ids)
   },
   { immediate: true },
 )
@@ -70,8 +133,52 @@ function toggleType(code: string): void {
   emit('update:modelValue', next)
 }
 
-function addAuthor(id: string, name: string): void {
-  knownUsers.value = { ...knownUsers.value, [id]: name }
+function groupState(codes: string[]): {
+  checked: boolean
+  partial: boolean
+} {
+  const selected = codes.filter((code) => props.modelValue.includes(code)).length
+  return {
+    checked: codes.length > 0 && selected === codes.length,
+    partial: selected > 0 && selected < codes.length,
+  }
+}
+
+const lineGroup = computed(() => groupState(lineCodes.value))
+const pointGroup = computed(() => groupState(pointCodes.value))
+
+function toggleGroup(codes: string[], checked: boolean): void {
+  if (checked) {
+    const merged = new Set([...props.modelValue, ...codes])
+    emit('update:modelValue', [...merged])
+  } else {
+    const hidden = new Set(codes)
+    emit(
+      'update:modelValue',
+      props.modelValue.filter((code) => !hidden.has(code)),
+    )
+  }
+}
+
+const seasonProxy = computed({
+  get: () => props.skiSeason,
+  set: (value: GeoSeason) => emit('update:skiSeason', value),
+})
+
+function isSkiType(type: GeoType): boolean {
+  return type.code === SKI_TYPE_CODE
+}
+
+function typeIcon(type: GeoType): string | null {
+  return geoPointIconSvg(type.icon, type.color, 18)
+}
+
+function addAuthor(
+  id: string,
+  name: string,
+  avatarUrl: string | null = null,
+): void {
+  rememberUser({ id, displayName: name, avatarUrl })
   if (props.authors.includes(id)) return
   emit('update:authors', [...props.authors, id])
 }
@@ -87,19 +194,24 @@ function toggleMine(): void {
   if (!props.currentUser) return
   const id = props.currentUser.id
   if (props.authors.includes(id)) removeAuthor(id)
-  else addAuthor(id, props.currentUser.displayName)
+  else
+    addAuthor(
+      id,
+      props.currentUser.displayName,
+      props.currentUser.avatarUrl ?? null,
+    )
 }
 
 /** Выбрать пользователя из результатов поиска. */
 function pickUser(user: UserSearchResult): void {
-  addAuthor(user.id, user.displayName)
+  addAuthor(user.id, user.displayName, user.avatarUrl)
   results.value = []
   search.value = ''
 }
 
 async function runSearch(): Promise<void> {
   const query = search.value.trim()
-  const seq = ++searchSeq
+  const seq = ++searchRequest
   searchError.value = null
   if (query.length < 2) {
     results.value = []
@@ -109,22 +221,23 @@ async function runSearch(): Promise<void> {
   searching.value = true
   try {
     const found = await searchUsers(query)
-    if (seq !== searchSeq) return
+    if (seq !== searchRequest) return
     results.value = found
   } catch (error) {
-    if (seq !== searchSeq) return
+    if (seq !== searchRequest) return
     results.value = []
     searchError.value =
       error instanceof Error ? error.message : 'Не удалось найти людей'
   } finally {
-    if (seq === searchSeq) searching.value = false
+    if (seq === searchRequest) searching.value = false
   }
 }
 
 const selectedAuthorNames = computed(() =>
   props.authors.map((id) => ({
     id,
-    name: knownUsers.value[id] ?? id,
+    name: knownUsers.value[id]?.displayName ?? id,
+    avatarUrl: knownUsers.value[id]?.avatarUrl ?? null,
   })),
 )
 
@@ -150,17 +263,10 @@ const mineSelected = computed(
         <span>Фильтр</span>
         <span class="text-xs text-muted">{{ open ? '▾' : '▸' }}</span>
       </button>
-      <span class="text-xs text-muted" data-test="geo-filter-any">
-        {{
-          modelValue.length === 0 && authors.length === 0
-            ? 'Ничего не выбрано — показываем всё'
-            : 'Отмеченное сужает показ'
-        }}
-      </span>
     </div>
 
     <div v-if="open" class="mt-3 flex flex-col gap-3" data-test="geo-types">
-      <!-- 1. Линейные типы, без подписи. -->
+      <!-- 1. Линейные типы с групповым чекбоксом. -->
       <fieldset
         v-if="lineTypes.length > 0"
         class="flex flex-wrap items-center gap-2"
@@ -168,33 +274,87 @@ const mineSelected = computed(
       >
         <legend class="sr-only">Линейные типы</legend>
         <label
-          v-for="type in lineTypes"
-          :key="type.code"
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-sm text-text"
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-bg/40 px-2.5 py-1 text-sm font-medium text-text"
+          data-test="geo-filter-line-group"
         >
           <input
             type="checkbox"
-            :checked="modelValue.includes(type.code)"
+            :checked="lineGroup.checked"
+            :indeterminate.prop="lineGroup.partial"
             class="accent-primary"
-            :value="type.code"
-            data-test="geo-type"
-            @change="toggleType(type.code)"
+            data-test="geo-filter-line-all"
+            @change="
+              toggleGroup(
+                lineCodes,
+                ($event.target as HTMLInputElement).checked,
+              )
+            "
           />
-          <span
-            class="inline-block h-2.5 w-2.5 rounded-full"
-            :style="{ backgroundColor: type.color }"
-          />
-          <span>{{ type.name }}</span>
+          <span>Линейные</span>
         </label>
+        <div
+          v-for="type in lineTypes"
+          :key="type.code"
+          class="inline-flex items-center gap-1"
+        >
+          <label
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-sm text-text"
+          >
+            <input
+              type="checkbox"
+              :checked="modelValue.includes(type.code)"
+              class="accent-primary"
+              :value="type.code"
+              data-test="geo-type"
+              @change="toggleType(type.code)"
+            />
+            <span
+              class="inline-block h-2.5 w-2.5 rounded-full"
+              :style="{ backgroundColor: type.color }"
+            />
+            <span>{{ type.name }}</span>
+          </label>
+          <select
+            v-if="isSkiType(type)"
+            v-model="seasonProxy"
+            class="rounded-lg border border-border bg-field px-2 py-1 text-xs text-text outline-none focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!modelValue.includes(type.code)"
+            aria-label="Сезон лыжни"
+            data-test="geo-filter-ski-season"
+          >
+            <option value="current">эта зима</option>
+            <option value="previous">прошлая</option>
+            <option value="all">все</option>
+          </select>
+        </div>
       </fieldset>
 
-      <!-- 2. Точечные типы, без подписи. -->
+      <!-- 2. Точечные типы: групповой чекбокс и SVG-иконки типов. -->
       <fieldset
         v-if="pointTypes.length > 0"
         class="flex flex-wrap items-center gap-2"
         data-test="geo-filter-point"
       >
         <legend class="sr-only">Точечные типы</legend>
+        <label
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-bg/40 px-2.5 py-1 text-sm font-medium text-text"
+          data-test="geo-filter-point-group"
+        >
+          <input
+            type="checkbox"
+            :checked="pointGroup.checked"
+            :indeterminate.prop="pointGroup.partial"
+            class="accent-primary"
+            data-test="geo-filter-point-all"
+            @change="
+              toggleGroup(
+                pointCodes,
+                ($event.target as HTMLInputElement).checked,
+              )
+            "
+          />
+          <span>Точечные</span>
+        </label>
         <label
           v-for="type in pointTypes"
           :key="type.code"
@@ -209,6 +369,13 @@ const mineSelected = computed(
             @change="toggleType(type.code)"
           />
           <span
+            v-if="typeIcon(type) !== null"
+            class="inline-flex h-[18px] w-[18px] items-center justify-center"
+            data-test="geo-type-icon"
+            v-html="typeIcon(type)"
+          />
+          <span
+            v-else
             class="inline-block h-2.5 w-2.5 rounded-full"
             :style="{ backgroundColor: type.color }"
           />
@@ -216,7 +383,7 @@ const mineSelected = computed(
         </label>
       </fieldset>
 
-      <!-- 3. «Опубликовано»: кнопка «Мною» и выбор пользователей. -->
+      <!-- 3. «автор»: кнопка «мои» и выбор пользователей. -->
       <details
         :open="publishedOpen"
         class="rounded-xl border border-border bg-bg/40 p-2"
@@ -227,7 +394,7 @@ const mineSelected = computed(
           class="cursor-pointer select-none text-sm text-muted"
           data-test="geo-filter-published-toggle"
         >
-          опубликовано
+          автор
         </summary>
         <div class="mt-2 flex flex-col gap-2">
           <div class="flex flex-wrap items-center gap-2">
@@ -244,7 +411,7 @@ const mineSelected = computed(
               data-test="geo-filter-mine"
               @click="toggleMine"
             >
-              Мною
+              мои
             </button>
             <span v-if="authors.length === 0" class="text-xs text-muted">
               Авторы не выбраны — показываем всех
@@ -259,10 +426,15 @@ const mineSelected = computed(
             <span
               v-for="author in selectedAuthorNames"
               :key="author.id"
-              class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
+              class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
               data-test="geo-filter-author-chip"
             >
-              {{ author.name }}
+              <UserAvatar
+                :src="author.avatarUrl"
+                :alt="author.name"
+                :size="18"
+              />
+              <span>{{ author.name }}</span>
               <button
                 type="button"
                 class="cursor-pointer text-muted hover:text-danger"

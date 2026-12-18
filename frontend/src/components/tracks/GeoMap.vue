@@ -30,12 +30,19 @@ const props = withDefaults(
     focus?: GeoFeature | null
     /** Развёрнута ли карта страницей на весь экран. */
     fullscreen?: boolean
+    /** Восстановленный центр и зум из состояния «Троп». */
+    initialView?: { center: [number, number]; zoom: number } | null
   }>(),
-  { focus: null, fullscreen: false },
+  { focus: null, fullscreen: false, initialView: null },
 )
 
 const emit = defineEmits<{
   (event: 'bbox-change', bbox: GeoBbox): void
+  (event: 'view-change', view: {
+    bbox: GeoBbox
+    center: [number, number]
+    zoom: number
+  }): void
   (event: 'select', feature: GeoFeature): void
   (event: 'toggle-fullscreen'): void
 }>()
@@ -65,11 +72,18 @@ function escapeHtml(value: string): string {
 function emitBbox(): void {
   if (!map) return
   const bounds = map.getBounds()
-  emit('bbox-change', {
+  const bbox: GeoBbox = {
     minLon: bounds.getWest(),
     minLat: bounds.getSouth(),
     maxLon: bounds.getEast(),
     maxLat: bounds.getNorth(),
+  }
+  const center = map.getCenter()
+  emit('bbox-change', bbox)
+  emit('view-change', {
+    bbox,
+    center: [center.lat, center.lng],
+    zoom: map.getZoom(),
   })
 }
 
@@ -168,8 +182,8 @@ onMounted(() => {
   // видны сразу и на широком экране, и на телефоне: при 390 px ширина
   // карты меньше, а зум 6 всё ещё покрывает западный берег и юг озера.
   map = L.map(container.value, {
-    center: [52.9, 106.8],
-    zoom: 6,
+    center: props.initialView?.center ?? [52.9, 106.8],
+    zoom: props.initialView?.zoom ?? 6,
     zoomControl: true,
   })
 
@@ -241,13 +255,15 @@ watch(
       type="button"
       class="absolute bottom-2 right-2 z-[1000] rounded-lg border border-border bg-surface/95 px-2.5 py-1.5 text-xs font-medium text-text shadow-sm transition-colors hover:bg-surface"
       :aria-label="
-        props.fullscreen ? 'Свернуть карту' : 'Развернуть карту на весь экран'
+        props.fullscreen ? 'Вернуться на сайт' : 'Развернуть карту на весь экран'
       "
-      :title="props.fullscreen ? 'Свернуть карту' : 'Развернуть на весь экран'"
+      :title="
+        props.fullscreen ? 'Вернуться на сайт' : 'Развернуть на весь экран'
+      "
       data-test="geo-fullscreen"
       @click.stop="emit('toggle-fullscreen')"
     >
-      {{ props.fullscreen ? 'Свернуть' : 'На весь экран' }}
+      {{ props.fullscreen ? 'Вернуться на сайт' : 'На весь экран' }}
     </button>
   </div>
 </template>

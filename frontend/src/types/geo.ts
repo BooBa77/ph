@@ -7,6 +7,9 @@
  */
 export type GeoGeometryKind = 'point' | 'line'
 
+/** Сезон «Лыжни»: эта зима, прошлая или без ограничения. */
+export type GeoSeason = 'current' | 'previous' | 'all'
+
 export interface GeoType {
   code: string
   name: string

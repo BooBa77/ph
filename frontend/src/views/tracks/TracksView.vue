@@ -22,15 +22,21 @@ import {
 } from '@/api/geo'
 import GeoMap from '@/components/tracks/GeoMap.vue'
 import GeoFilterPanel from '@/components/tracks/GeoFilterPanel.vue'
+import GeoExportPanel from '@/components/tracks/GeoExportPanel.vue'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
+import {
+  NON_CREATABLE_LINE_TYPE_CODES,
+  defaultSelectedTypeCodes,
+} from '@/utils/geo-tracks'
 import type {
   GeoBbox,
   GeoFeature,
   GeoKmzInspectPhoto,
   GeoMessage,
   GeoPhotoItem,
+  GeoSeason,
   GeoType,
 } from '@/types/geo'
 
@@ -51,18 +57,102 @@ import type {
  * после каждого pan/zoom; страница перечитывает GeoJSON. Устаревшие ответы
  * отбрасываются номером запроса.
  *
- * **Пустой фильтр = ANY**: ни один тип/автор не выбран — показываем всё.
+ * **Семантика фильтра (17.12.2026)**: отмеченный тип показывается, снятый
+ * скрыт; пустой набор типов значит «не показывать ничего». Пустой набор
+ * авторов по-прежнему значит «все авторы». У «Лыжни» сезон: эта зима,
+ * прошлая или все. Если сохранённого состояния нет — включаются все типы,
+ * кроме «Лыжни» в межсезонье 01.06–07.11 (Иркутск).
+ *
+ * **Состояние** (центр/зум, фильтры, выбранный объект, полный экран)
+ * хранится в sessionStorage с версией ключа и восстанавливается после
+ * возврата и F5. Исчезнувший объект карточку не открывает.
  */
 const EXPORT_LIMIT = 500
+const STORAGE_KEY = 'ph.tracks.state.v1'
+
+interface TracksMapView {
+  bbox: GeoBbox
+  center: [number, number]
+  zoom: number
+}
+
+interface TracksState {
+  version: 1
+  view: TracksMapView | null
+  types: string[]
+  authors: string[]
+  skiSeason: GeoSeason
+  selectedObjectId: string | null
+  fullscreen: boolean
+}
+
+function isBbox(value: unknown): value is GeoBbox {
+  if (typeof value !== 'object' || value === null) return false
+  const box = value as Record<string, unknown>
+  return ['minLon', 'minLat', 'maxLon', 'maxLat'].every(
+    (key) => typeof box[key] === 'number',
+  )
+}
+
+function readTracksState(): TracksState | null {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<TracksState>
+    if (parsed.version !== 1) return null
+    const view = parsed.view
+    const validView =
+      view !== null &&
+      view !== undefined &&
+      isBbox(view.bbox) &&
+      Array.isArray(view.center) &&
+      view.center.length === 2 &&
+      view.center.every((item) => typeof item === 'number') &&
+      typeof view.zoom === 'number'
+        ? view
+        : null
+    const skiSeason: GeoSeason =
+      parsed.skiSeason === 'previous' ||
+      parsed.skiSeason === 'all' ||
+      parsed.skiSeason === 'current'
+        ? parsed.skiSeason
+        : 'current'
+    return {
+      version: 1,
+      view: validView,
+      types: Array.isArray(parsed.types)
+        ? parsed.types.filter((item): item is string => typeof item === 'string')
+        : [],
+      authors: Array.isArray(parsed.authors)
+        ? parsed.authors.filter(
+            (item): item is string => typeof item === 'string',
+          )
+        : [],
+      skiSeason,
+      selectedObjectId:
+        typeof parsed.selectedObjectId === 'string'
+          ? parsed.selectedObjectId
+          : null,
+      fullscreen: parsed.fullscreen === true,
+    }
+  } catch {
+    return null
+  }
+}
 
 const auth = useAuthStore()
 const route = useRoute()
+const savedState = readTracksState()
+const hasSavedState = savedState !== null
+const restoredObjectId = savedState?.selectedObjectId ?? null
 
 const types = ref<GeoType[]>([])
-/** Пусто — ANY (все типы). */
-const selectedTypes = ref<string[]>([])
+/** Выбранные коды типов; пусто — не показывать ничего. */
+const selectedTypes = ref<string[]>(savedState?.types ?? [])
 /** Пусто — все авторы. */
-const selectedAuthors = ref<string[]>([])
+const selectedAuthors = ref<string[]>(savedState?.authors ?? [])
+/** Сезон «Лыжни»: по умолчанию «эта зима». */
+const skiSeason = ref<GeoSeason>(savedState?.skiSeason ?? 'current')
 const typesLoaded = ref(false)
 const features = ref<GeoFeature[]>([])
 const selectedFeature = ref<GeoFeature | null>(null)
@@ -77,8 +167,7 @@ const actionNotice = ref<string | null>(null)
 const actionBusy = ref(false)
 
 /** Карта на весь экран: состояние поднято сюда, чтобы фильтр и карточка были поверх. */
-const fullscreen = ref(false)
-const fullscreenFilterOpen = ref(false)
+const fullscreen = ref(savedState?.fullscreen ?? false)
 let previousBodyOverflow = ''
 
 /** Модалка фото карточки. */
@@ -97,7 +186,6 @@ const formOpen = ref(false)
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
 const formSemanticOnly = ref(false)
-const formName = ref('')
 const formTypeCode = ref('')
 const formDescription = ref('')
 const formSource = ref<'file' | 'link'>('file')
@@ -115,19 +203,36 @@ const formKmzError = ref<string | null>(null)
 const formKmzHasLine = ref(true)
 let kmzSeq = 0
 
-let currentBbox: GeoBbox | null = null
+const mapView = ref<TracksMapView | null>(savedState?.view ?? null)
+let currentBbox: GeoBbox | null = savedState?.view?.bbox ?? null
 let requestSeq = 0
 let messagesSeq = 0
+
+const initialView = savedState?.view
+  ? {
+      center: savedState.view.center,
+      zoom: savedState.view.zoom,
+    }
+  : null
 
 const groups = computed(() => auth.user?.groups ?? [])
 const isTopographer = computed(() => groups.value.includes('topographers'))
 const currentUser = computed(() =>
   auth.user
-    ? { id: auth.user.id, displayName: auth.user.displayName ?? 'Я' }
+    ? {
+        id: auth.user.id,
+        displayName: auth.user.displayName ?? 'Я',
+        avatarUrl: auth.user.avatarUrl ?? null,
+      }
     : null,
 )
+/** Типы для формы создания: без «Маршрута» и «Похода» — они из других разделов. */
 const lineTypes = computed(() =>
-  types.value.filter((type) => type.geometryKind === 'line'),
+  types.value.filter(
+    (type) =>
+      type.geometryKind === 'line' &&
+      !NON_CREATABLE_LINE_TYPE_CODES.includes(type.code),
+  ),
 )
 const tooMany = computed(() => features.value.length > EXPORT_LIMIT)
 
@@ -216,16 +321,23 @@ function formatDateTime(iso: string): string {
 }
 
 const exportFormat = computed(() => (exportWithPhotos.value ? 'kml' : 'gpx'))
-const exportSingleLabel = computed(() =>
-  exportWithPhotos.value
-    ? 'Скачать KML одним файлом'
-    : 'Скачать GPX одним файлом',
-)
-const exportLayeredLabel = computed(() =>
-  exportWithPhotos.value
-    ? 'Скачать KML послойно'
-    : 'Скачать GPX послойно',
-)
+
+function persistState(): void {
+  try {
+    const state: TracksState = {
+      version: 1,
+      view: mapView.value,
+      types: [...selectedTypes.value],
+      authors: [...selectedAuthors.value],
+      skiSeason: skiSeason.value,
+      selectedObjectId: selectedFeature.value?.id ?? null,
+      fullscreen: fullscreen.value,
+    }
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // Приватный режим или переполненное хранилище: состояние — удобство.
+  }
+}
 
 function openLightbox(url: string, alt: string): void {
   lightboxSrc.value = url
@@ -296,20 +408,21 @@ async function requestAttention(): Promise<void> {
   }
 }
 
-/** Перечитать объекты текущего окна с учётом типов и авторов (пусто = все). */
+/** Перечитать объекты окна: выбранные типы, авторы и сезон «Лыжни». */
 async function loadObjects(): Promise<void> {
   if (!typesLoaded.value || !currentBbox) return
 
   const bbox = currentBbox
   const codes = [...selectedTypes.value]
   const authors = [...selectedAuthors.value]
+  const season = skiSeason.value
   const seq = ++requestSeq
 
   loading.value = true
   loadError.value = null
 
   try {
-    const result = await listGeoObjects(bbox, codes, authors)
+    const result = await listGeoObjects(bbox, codes, authors, season)
     if (seq !== requestSeq) return
 
     features.value = result.features
@@ -329,6 +442,11 @@ function onBboxChange(bbox: GeoBbox): void {
   void loadObjects()
 }
 
+function onViewChange(view: TracksMapView): void {
+  mapView.value = view
+  currentBbox = view.bbox
+}
+
 function onSelect(feature: GeoFeature): void {
   selectedFeature.value = feature
   focusFeature.value = null
@@ -346,7 +464,6 @@ function closeCard(): void {
 
 function toggleFullscreen(): void {
   fullscreen.value = !fullscreen.value
-  if (!fullscreen.value) fullscreenFilterOpen.value = false
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -361,6 +478,15 @@ async function loadTypes(): Promise<void> {
     const list = await listGeoTypes()
     types.value = list
     typesLoaded.value = true
+    if (!hasSavedState) {
+      selectedTypes.value = defaultSelectedTypeCodes(list)
+    } else {
+      // Удалённый из справочника тип в состоянии не оставляем.
+      const known = new Set(list.map((type) => type.code))
+      selectedTypes.value = selectedTypes.value.filter((code) =>
+        known.has(code),
+      )
+    }
     if (currentBbox) await loadObjects()
   } catch (error) {
     loadError.value =
@@ -384,11 +510,30 @@ async function openFeatureById(id: string): Promise<void> {
   }
 }
 
+/** Восстановить выбранный объект без перелёта карты и без ошибки, если его уже нет. */
+async function restoreFeatureById(id: string): Promise<void> {
+  if (!/^\d{1,18}$/.test(id)) return
+  try {
+    const feature = await getGeoObject(id)
+    selectedFeature.value = feature
+    actionError.value = null
+    actionNotice.value = null
+    void loadMessages(feature.id)
+  } catch {
+    // Объекта больше нет — карточку не открываем.
+    if (selectedFeature.value?.id === id) selectedFeature.value = null
+    persistState()
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   await loadTypes()
   const queryObject = route.query.object
   if (typeof queryObject === 'string') await openFeatureById(queryObject)
+  else if (restoredObjectId !== null) {
+    await restoreFeatureById(restoredObjectId)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -406,10 +551,28 @@ watch(fullscreen, (value) => {
 })
 
 watch(
-  () => selectedTypes.value.join(',') + '|' + selectedAuthors.value.join(','),
+  [
+    () => selectedTypes.value.join(','),
+    () => selectedAuthors.value.join(','),
+    skiSeason,
+  ],
   () => {
     if (typesLoaded.value) void loadObjects()
+    persistState()
   },
+)
+
+watch(
+  [
+    selectedTypes,
+    selectedAuthors,
+    skiSeason,
+    fullscreen,
+    mapView,
+    () => selectedFeature.value?.id ?? null,
+  ],
+  () => persistState(),
+  { deep: true },
 )
 
 watch(
@@ -456,11 +619,12 @@ async function exportSingle(): Promise<void> {
     const bbox = currentBbox
     const codes = [...selectedTypes.value]
     const authors = [...selectedAuthors.value]
+    const season = skiSeason.value
     if (exportWithPhotos.value) {
-      const blob = await downloadGeoKml(bbox, codes, authors, true)
+      const blob = await downloadGeoKml(bbox, codes, authors, true, season)
       triggerDownload(blob, 'peakhunter-geo-objects.kml')
     } else {
-      const blob = await downloadGeoGpx(bbox, codes, authors)
+      const blob = await downloadGeoGpx(bbox, codes, authors, season)
       triggerDownload(blob, 'peakhunter-geo-objects.gpx')
     }
   } catch (error) {
@@ -493,6 +657,7 @@ async function exportLayered(): Promise<void> {
       [...selectedAuthors.value],
       exportFormat.value,
       exportWithPhotos.value,
+      skiSeason.value,
     )
     triggerDownload(blob, `ph_${stampNow()}.zip`)
   } catch (error) {
@@ -506,7 +671,6 @@ async function exportLayered(): Promise<void> {
 }
 
 function resetForm(): void {
-  formName.value = ''
   formTypeCode.value = lineTypes.value[0]?.code ?? ''
   formDescription.value = ''
   formSource.value = 'file'
@@ -536,7 +700,6 @@ function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
   resetForm()
-  formName.value = feature.properties.name
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
   existingPhotos.value = [...feature.properties.photoItems]
@@ -624,8 +787,6 @@ async function submitForm(): Promise<void> {
   }
 
   const payload: GeoTrackPayload = {
-    // Пустое название не ошибка: сервер сам даст «тип_псевдослучайность».
-    name: formName.value.trim(),
     typeCode: formTypeCode.value,
     description: formDescription.value,
   }
@@ -731,9 +892,7 @@ async function deleteSelected(): Promise<void> {
       <div>
         <h1 class="text-2xl font-bold text-text">Тропы</h1>
         <p class="mt-1 max-w-2xl text-sm text-muted">
-          Карта гео-объектов в районе Байкала: точки и линии, карточка, чат
-          и экспорт. Трек может добавить любой участник, проверяют их
-          Топографы.
+          Сеть троп и дорожек, создаваемая сообществом ph
         </p>
       </div>
 
@@ -752,14 +911,6 @@ async function deleteSelected(): Promise<void> {
       </div>
     </div>
 
-    <GeoFilterPanel
-      v-if="types.length > 0 && !fullscreen"
-      v-model="selectedTypes"
-      v-model:authors="selectedAuthors"
-      :types="types"
-      :current-user="currentUser"
-    />
-
     <section
       v-if="formOpen"
       class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4"
@@ -774,23 +925,11 @@ async function deleteSelected(): Promise<void> {
         class="rounded-xl border border-amber-400/60 bg-amber-50 p-2 text-xs text-amber-900"
         data-test="geo-form-semantic-hint"
       >
-        Трек утверждён: доступны название, тип, описание и фото. Геометрия не
-        меняется.
+        Трек утверждён: доступны тип, описание и фото. Геометрия не
+        меняется, имя меняется вместе с типом.
       </p>
 
       <div class="grid gap-3 md:grid-cols-2">
-        <label class="flex flex-col gap-1 text-sm text-muted">
-          Название <span class="text-xs">(необязательно)</span>
-          <input
-            v-model="formName"
-            type="text"
-            maxlength="200"
-            placeholder="Оставьте пустым — придумаем автоматически"
-            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
-            data-test="geo-form-name"
-          />
-        </label>
-
         <label class="flex flex-col gap-1 text-sm text-muted">
           Тип трека
           <select
@@ -867,14 +1006,24 @@ async function deleteSelected(): Promise<void> {
           />
           Выбрать GPX/KML-файл
         </label>
-        <input
-          v-else
-          v-model="formLink"
-          type="url"
-          placeholder="https://nakarte.me/#m=…&nktl=…"
-          class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
-          data-test="geo-form-link"
-        />
+        <div v-else class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="formLink"
+            type="url"
+            placeholder="https://nakarte.me/#m=…&nktl=…"
+            class="min-w-0 flex-1 rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
+            data-test="geo-form-link"
+          />
+          <a
+            href="https://nakarte.me/"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+            data-test="geo-form-nakarte-site"
+          >
+            сайт nakarte.me
+          </a>
+        </div>
         <span v-if="formSource === 'file'" class="text-xs text-muted">
           {{ formFile ? `Файл: ${formFile.name}` : 'Файл не выбран' }}
         </span>
@@ -1055,6 +1204,15 @@ async function deleteSelected(): Promise<void> {
       часть фильтров.
     </p>
 
+    <GeoFilterPanel
+      v-if="types.length > 0 && !fullscreen"
+      v-model="selectedTypes"
+      v-model:authors="selectedAuthors"
+      v-model:skiSeason="skiSeason"
+      :types="types"
+      :current-user="currentUser"
+    />
+
     <div
       :class="
         fullscreen
@@ -1067,7 +1225,9 @@ async function deleteSelected(): Promise<void> {
           :features="features"
           :focus="focusFeature"
           :fullscreen="fullscreen"
+          :initial-view="initialView"
           @bbox-change="onBboxChange"
+          @view-change="onViewChange"
           @select="onSelect"
           @toggle-fullscreen="toggleFullscreen"
         />
@@ -1079,69 +1239,43 @@ async function deleteSelected(): Promise<void> {
           Загружаю объекты…
         </p>
 
-        <template v-if="fullscreen">
-          <button
-            type="button"
-            class="absolute left-2 top-2 z-[1100] rounded-xl border border-border bg-surface/95 px-3 py-2 text-sm font-medium text-text shadow"
-            :aria-expanded="fullscreenFilterOpen"
-            data-test="geo-fullscreen-filter-toggle"
-            @click="fullscreenFilterOpen = !fullscreenFilterOpen"
-          >
-            {{ fullscreenFilterOpen ? 'Скрыть фильтр' : 'Фильтр' }}
-          </button>
-
-          <div
-            v-if="fullscreenFilterOpen"
-            class="absolute inset-x-2 top-14 z-[1100] max-h-[70vh] overflow-auto md:left-3 md:right-auto md:w-96"
-            data-test="geo-fullscreen-filter-panel"
-          >
-            <GeoFilterPanel
-              v-model="selectedTypes"
-              v-model:authors="selectedAuthors"
-              :types="types"
-              :current-user="currentUser"
-            />
-          </div>
-        </template>
-
+        <!--
+          В полном экране секции «Фильтр» и «Скачать файлы» — одна левая
+          колонка под кнопками zoom и слоёв Leaflet, без внешней кнопки
+          открытия: сворачивается только сама секция фильтра.
+        -->
         <div
-          v-if="!fullscreen && typesLoaded"
-          class="mt-2 flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3"
-          data-test="geo-export-block"
+          v-if="fullscreen"
+          class="absolute left-2 top-20 z-[1100] flex max-h-[calc(100vh-6rem)] w-[calc(100%-1rem)] max-w-96 flex-col gap-2 overflow-auto md:left-3"
+          data-test="geo-fullscreen-filter-panel"
         >
-          <span class="text-xs text-muted">
-            Итог работы: экспорт видимой области с учётом фильтров.
-          </span>
-          <label class="inline-flex items-center gap-2 text-sm text-text">
-            <input
-              v-model="exportWithPhotos"
-              type="checkbox"
-              class="accent-primary"
-              data-test="geo-export-photos"
-            />
-            выгружать с фото (KML; фото точечных объектов)
-          </label>
-          <div class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              class="rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"
-              data-test="geo-export"
-              :disabled="exporting || tooMany"
-              @click="exportSingle"
-            >
-              {{ exporting ? 'Готовлю файл…' : exportSingleLabel }}
-            </button>
-            <button
-              type="button"
-              class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
-              data-test="geo-export-layered"
-              :disabled="exporting || tooMany"
-              @click="exportLayered"
-            >
-              {{ exportLayeredLabel }}
-            </button>
-          </div>
+          <GeoFilterPanel
+            v-if="types.length > 0"
+            v-model="selectedTypes"
+            v-model:authors="selectedAuthors"
+            v-model:skiSeason="skiSeason"
+            :types="types"
+            :current-user="currentUser"
+          />
+          <GeoExportPanel
+            v-if="typesLoaded"
+            v-model:withPhotos="exportWithPhotos"
+            :exporting="exporting"
+            :too-many="tooMany"
+            @export-single="exportSingle"
+            @export-layered="exportLayered"
+          />
         </div>
+
+        <GeoExportPanel
+          v-if="!fullscreen && typesLoaded"
+          class="mt-2"
+          v-model:with-photos="exportWithPhotos"
+          :exporting="exporting"
+          :too-many="tooMany"
+          @export-single="exportSingle"
+          @export-layered="exportLayered"
+        />
       </div>
 
       <aside
@@ -1347,7 +1481,7 @@ async function deleteSelected(): Promise<void> {
               v-model="messageText"
               type="text"
               maxlength="2000"
-              placeholder="Актуальное состояние тропы…"
+              placeholder="Пиши сюда"
               class="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-text outline-none focus:border-primary"
               data-test="geo-chat-input"
               @keyup.enter="sendMessage"
@@ -1448,12 +1582,6 @@ async function deleteSelected(): Promise<void> {
                 >
                   {{ message.author.displayName }}
                 </RouterLink>
-                <span
-                  v-if="message.kind === 'system'"
-                  class="text-[11px] italic text-muted"
-                >
-                  системное
-                </span>
                 <span class="ml-auto text-muted">
                   {{ formatDateTime(message.createdAt) }}
                 </span>
