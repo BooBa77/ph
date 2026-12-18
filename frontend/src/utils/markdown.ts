@@ -80,16 +80,26 @@ export function parseDiaryPhotoUrl(
   const path = ownFilePath(url)
   if (!path) return null
 
-  const match =
+  const legacy =
     /^\/api\/uploads\/photos\/diary\/(\d+)\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.webp$/.exec(
       path,
     )
-  if (!match) return null
+  if (legacy) {
+    return {
+      tripId: legacy[1] as string,
+      entryId: legacy[2] as string,
+      photoId: legacy[3] as string,
+    }
+  }
+
+  const shared =
+    /^\/api\/uploads\/photos\/([0-9a-f-]{36})\.webp$/.exec(path)
+  if (!shared) return null
 
   return {
-    tripId: match[1] as string,
-    entryId: match[2] as string,
-    photoId: match[3] as string,
+    tripId: '',
+    entryId: '',
+    photoId: shared[1] as string,
   }
 }
 
@@ -97,16 +107,16 @@ export function parseDiaryPhotoUrl(
  * Адрес фото дневника — тот же, что построит сервер.
  *
  * Нужен офлайну: там файл ещё не уехал, а в тексте уже должен стоять
- * итоговый адрес, чтобы после отправки ничего не переписывать. Совпадает
- * с `StorageService.saveDiaryPhoto` на бэкенде; id записи и фото браузер
- * выдаёт заранее, поэтому адрес известен до загрузки.
+ * итоговый адрес, чтобы после отправки ничего не переписывать. С
+ * 18.12.2026 все новые фото лежат в общем складе по id фотографии;
+ * поездка и запись в адресе больше не участвуют.
  */
 export function diaryPhotoUrl(
-  tripId: string,
-  entryId: string,
+  _tripId: string,
+  _entryId: string,
   photoId: string,
 ): string {
-  return `/api/uploads/photos/diary/${tripId}/${entryId}/${photoId}.webp`
+  return `/api/uploads/photos/${photoId}.webp`
 }
 
 /** id фото из адреса — ключ карты превью. */

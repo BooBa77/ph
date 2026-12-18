@@ -219,6 +219,14 @@ describe('фото в тексте', () => {
     expect(html).toContain('rounded-xl')
   })
 
+  it('новое фото из общего склада тоже своё', () => {
+    const shared = `/api/uploads/photos/${PHOTO}.webp`
+    const html = markdownToHtml(`![](${shared})`, NAMES)
+
+    expect(html).toContain(`data-photo-url="${shared}"`)
+    expect(html).toContain('src="' + shared + '"')
+  })
+
   it('адрес с нашим доменом — тоже своё фото', () => {
     const html = markdownToHtml(
       `![](https://ph.booba.fvds.ru${URL})`,

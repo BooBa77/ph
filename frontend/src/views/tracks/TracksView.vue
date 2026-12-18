@@ -30,6 +30,7 @@ import {
   NON_CREATABLE_LINE_TYPE_CODES,
   defaultSelectedTypeCodes,
 } from '@/utils/geo-tracks'
+import { toSquarePhoto } from '@/utils/photo'
 import type {
   GeoBbox,
   GeoFeature,
@@ -754,9 +755,31 @@ function onFormFile(event: Event): void {
   }
 }
 
-function onFormPhotos(event: Event): void {
+async function onFormPhotos(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
-  formPhotos.value = input.files ? [...input.files] : []
+  const files = input.files ? [...input.files] : []
+  if (files.length === 0) {
+    formPhotos.value = []
+    return
+  }
+  try {
+    // Общий формат фото — квадрат 400×400, как у походов и дневников:
+    // клиент режет и поворачивает по EXIF, сервер пережмёт в WebP.
+    const prepared = await Promise.all(
+      files.map(async (file) => {
+        const square = await toSquarePhoto(file)
+        return new File([square], file.name, { type: 'image/jpeg' })
+      }),
+    )
+    formPhotos.value = prepared
+    if (formError.value?.startsWith('Не удалось подготовить') || formError.value?.startsWith('Файл больше')) {
+      formError.value = null
+    }
+  } catch (error) {
+    formPhotos.value = []
+    formError.value =
+      error instanceof Error ? error.message : 'Не удалось подготовить фото'
+  }
 }
 
 function toggleRemovePhoto(id: string): void {
