@@ -76,6 +76,8 @@ describe('Приёмка гео-треков (e2e)', () => {
       .toBuffer();
   }
 
+  let geometryCounter = 0;
+
   function createTrack(
     token: string,
     name: string,
@@ -86,13 +88,16 @@ describe('Приёмка гео-треков (e2e)', () => {
       type?: string;
     } = {},
   ) {
+    geometryCounter += 1;
+    const lat = extra.lat ?? 52.5 + geometryCounter * 0.001;
+    const lon = extra.lon ?? 106.5 + geometryCounter * 0.001;
     const builder = request(app.getHttpServer())
       .post('/api/geo/tracks')
       .set('Authorization', `Bearer ${token}`)
       .field('name', name)
       .field('typeCode', extra.type ?? typeCode)
       .field('description', 'Описание e2e')
-      .attach('file', Buffer.from(gpx(extra.lat ?? 52.5, extra.lon ?? 106.5)), 'track.gpx');
+      .attach('file', Buffer.from(gpx(lat, lon)), 'track.gpx');
 
     if (extra.photo) {
       builder.attach('photos', extra.photo, 'photo.jpg');
@@ -254,7 +259,8 @@ describe('Приёмка гео-треков (e2e)', () => {
     );
 
     const files = await dataSource.query(
-      `SELECT count(*)::int AS count FROM geo_object_photos WHERE object_id = $1`,
+      `SELECT count(*)::int AS count
+         FROM geo_objects WHERE id = $1 AND photo_id IS NOT NULL`,
       [id],
     );
     expect(files[0].count).toBe(1);

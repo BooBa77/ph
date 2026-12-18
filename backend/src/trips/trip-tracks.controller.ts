@@ -103,7 +103,7 @@ export class TripTracksController {
     @UploadedFile() file?: Express.Multer.File,
   ): Promise<TripTracksDto> {
     if (!file || file.size === 0) {
-      throw new BadRequestException('Приложите GPX/KML-файл');
+      throw new BadRequestException('Приложите GPX/KMZ-файл');
     }
 
     return this.tracks.addGpxTrack(

@@ -7,7 +7,6 @@ import { UsersModule } from '../users/users.module';
 import { GeoController } from './geo.controller';
 import { GeoService } from './geo.service';
 import { GeoFeature } from './entities/geo-feature.entity';
-import { GeoPhoto } from './entities/geo-photo.entity';
 import { GeoReviewAssignment } from './entities/geo-review-assignment.entity';
 import { GeoType } from './entities/geo-type.entity';
 
@@ -24,7 +23,6 @@ import { GeoType } from './entities/geo-type.entity';
     TypeOrmModule.forFeature([
       GeoType,
       GeoFeature,
-      GeoPhoto,
       GeoReviewAssignment,
     ]),
     StorageModule,

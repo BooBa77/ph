@@ -6,25 +6,29 @@ import {
   Index,
   JoinColumn,
   ManyToOne,
-  OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 
+import { Photo } from '../../storage/entities/photo.entity';
 import { User } from '../../users/entities/user.entity';
-import { GeoPhoto } from './geo-photo.entity';
 import { GeoType } from './geo-type.entity';
 
 /**
- * Гео-объект «Треков и маршрутов» (15.12.2026, миграция 136).
+ * Гео-объект «Тропов» (15.12.2026, миграция 136; одно фото — миграция 142).
  *
  * Отдельная таблица, а не `objects`: тот справочник пришёл с nature.baikal.ru
  * и живёт по своим правилам. Здесь — точка или линия в PostGIS (SRID 4326),
  * тип из `geo_types`, обязательные автор и дата создания. Описание у линии
  * может отсутствовать (`NULL`), у точки в демо-данных оно есть вместе с
- * фото; отдельного CHECK на фото в SQL нет — один объект = несколько строк
- * `geo_object_photos`, и «фото обязательно» проверяется там, где объект
- * создаётся, а не здесь.
+ * фото.
+ *
+ * **Фото одно или ноль** (18.12.2026): ссылка `photo_id` ведёт в общий
+ * фотосклад. Раньше была таблица `geo_object_photos` «одно-много», но
+ * заказчик решил оставить у объекта ровно одно выбранное фото; связь
+ * перенесена сюда миграцией 142. При удалении фотографии объект остаётся
+ * без неё (`ON DELETE SET NULL`), при удалении объекта строка склада и
+ * файл убираются сервисом.
  *
  * `geom` — `geometry(Geometry,4326)`, но CHECK допускает только `POINT` и
  * `LINESTRING`: остальные виды на карте и в GPX этого шага не рисуются.
@@ -114,6 +118,15 @@ export class GeoFeature {
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
 
-  @OneToMany(() => GeoPhoto, (photo) => photo.object)
-  photos: GeoPhoto[];
+  /** Выбранное фото из общего склада; `NULL` — фото нет. */
+  @Index('IDX_geo_objects_photo')
+  @Column({ name: 'photo_id', type: 'uuid', nullable: true })
+  photoId: string | null;
+
+  @ManyToOne(() => Photo, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_geo_objects_photo',
+  })
+  photo: Photo | null;
 }

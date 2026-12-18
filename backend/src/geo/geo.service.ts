@@ -27,13 +27,23 @@ import {
   isKmzBuffer,
   parseTrackFile,
   buildZip,
+  buildKmz,
   type TrackFilePhoto,
 } from '../trips/track-file';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
+import {
+  findDuplicateOwnLine,
+  parseLineGeometry,
+  type OwnLineGeometry,
+} from './geo-duplicates';
 import { renderGeoGpx } from './geo-gpx';
-import { renderGeoKml, type GeoKmlObject } from './geo-kml';
+import {
+  buildGeoKml,
+  renderGeoKml,
+  type GeoKmlObject,
+} from './geo-kml';
 import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
@@ -61,9 +71,6 @@ const REVIEW_SWEEP_MS = 5 * 60 * 1000;
 /** Пределы чата трека. */
 const GEO_MESSAGE_LIMIT = 200;
 const GEO_MESSAGE_MAX_LENGTH = 2000;
-
-/** Предел фото у одного трека. */
-const MAX_GEO_PHOTOS = 10;
 
 /** Код линейного типа «Лыжня»: к нему применяется сезонный фильтр. */
 export const SKI_TYPE_CODE = 'ski_track';
@@ -108,19 +115,14 @@ interface FeatureRow {
   sort_order: number;
   geometry: string;
   length_m: string | number | null;
+  photo_id: string | null;
+  photo_url: string | null;
   approved_at: Date | string | null;
   approved_by_user_id: string | null;
   approved_by_name: string | null;
   approved_by_avatar_url: string | null;
   review_round: number;
   review_due_at: Date | string | null;
-}
-
-interface PhotoRow {
-  id: string;
-  object_id: string;
-  url: string;
-  sort_order: number;
 }
 
 interface AssignmentRow {
@@ -436,16 +438,33 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Настоящий KMZ по объектам окна (18.12.2026): ZIP с `doc.kml` и
+   * отдельными файлами фото точек. Раньше фронт получал KML с data-URI и
+   * просто называл его KMZ — теперь архив собирается по-настоящему.
+   */
+  async exportKmz(
+    query: GeoQueryDto,
+    withPhotos: boolean,
+  ): Promise<Buffer> {
+    const features = await this.selectForExport(query);
+    const objects = await this.toKmlObjects(features, withPhotos);
+    const { kml, files } = buildGeoKml(objects, 'files');
+    return buildKmz(kml, files);
+  }
+
+  /**
    * Послойный экспорт: отдельный файл на каждый непустой тип в одном ZIP.
    *
    * Имя пакета — `ph_YYYYMMDDHHmm.zip`, файлы внутри — с тем же временем:
-   * `ph_YYYYMMDDHHmm_<тип>.<gpx|kml>`. Пустые типы файлов не создают.
+   * `ph_YYYYMMDDHHmm_<тип>.<gpx|kml|kmz>`. Пустые типы файлов не создают.
+   * `kml` оставлен для совместимости; интерфейс с 18.12.2026 просит `kmz`,
+   * и каждый файл типа — настоящий KMZ (внутри `doc.kml` и `files/...`).
    * Возвращается ZIP, а не несколько загрузок подряд: браузеры блокируют
    * пачку скачиваний, а один архив — предсказуемо.
    */
   async exportLayered(
     query: GeoQueryDto,
-    format: 'gpx' | 'kml',
+    format: 'gpx' | 'kml' | 'kmz',
     withPhotos: boolean,
   ): Promise<{ filename: string; data: Buffer }> {
     const features = await this.selectForExport(query);
@@ -470,20 +489,32 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       (left, right) => left[1].sortOrder - right[1].sortOrder,
     )) {
       if (group.features.length === 0) continue;
-      const content =
-        format === 'gpx'
-          ? renderGeoGpx(
-              group.features.map((feature) => ({
-                name: feature.properties.name,
-                description: feature.properties.description,
-                typeName: feature.properties.type.name,
-                geometry: feature.geometry,
-              })),
-            )
-          : renderGeoKml(await this.toKmlObjects(group.features, withPhotos));
+      let data: Buffer;
+      if (format === 'gpx') {
+        const content = renderGeoGpx(
+          group.features.map((feature) => ({
+            name: feature.properties.name,
+            description: feature.properties.description,
+            typeName: feature.properties.type.name,
+            geometry: feature.geometry,
+          })),
+        );
+        data = Buffer.from(content, 'utf8');
+      } else {
+        const objects = await this.toKmlObjects(group.features, withPhotos);
+        if (format === 'kmz') {
+          const { kml, files: innerFiles } = buildGeoKml(objects, 'files');
+          data = buildKmz(kml, innerFiles);
+        } else {
+          data = Buffer.from(
+            renderGeoKml(objects, 'data-uri'),
+            'utf8',
+          );
+        }
+      }
       files.push({
         name: `ph_${stamp}_${code}.${format}`,
-        data: Buffer.from(content, 'utf8'),
+        data,
       });
     }
 
@@ -552,6 +583,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const resolved = await this.resolveTrackSource(
       dto.nakarteUrl,
       files.file?.[0],
+      dto.sourceFormat,
     );
     const geometry = resolved.geometry;
     const photoFiles = files.photos ?? [];
@@ -559,17 +591,17 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       resolved.source === 'kmz'
         ? this.pickKmzPhoto(resolved.photos, dto.kmzPhoto)
         : null;
-    if (photoFiles.length + (kmzPhoto ? 1 : 0) > MAX_GEO_PHOTOS) {
-      throw new BadRequestException(
-        `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
-      );
+    // У объекта ровно одно фото: форма показывает несколько кандидатов,
+    // но присылает только выбранное. Несколько файлов сразу — ошибка
+    // клиента, иначе было бы неясно, какое из них сохранять.
+    if (photoFiles.length + (kmzPhoto ? 1 : 0) > 1) {
+      throw new BadRequestException('У объекта может быть только одно фото');
     }
-    const processedPhotos = await Promise.all([
-      ...(kmzPhoto
-        ? [this.photoService.processFile(this.kmzPhotoFile(kmzPhoto))]
-        : []),
-      ...photoFiles.map((file) => this.photoService.processFile(file)),
-    ]);
+    const photoBuffer = photoFiles[0]
+      ? await this.photoService.processFile(photoFiles[0])
+      : kmzPhoto
+        ? await this.photoService.processFile(this.kmzPhotoFile(kmzPhoto))
+        : null;
 
     const authorName = await this.userName(this.dataSource.manager, userId);
     const savedPhotoUrls: string[] = [];
@@ -579,17 +611,35 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     try {
       await this.dataSource.transaction(async (manager) => {
+        await this.assertNoDuplicateOwnLine(manager, userId, geometry);
+
+        // Новое фото сохраняем в той же транзакции: при откате строка
+        // склада уйдёт вместе с объектом, а файл уберёт catch ниже.
+        const savedPhoto = photoBuffer
+          ? await this.photoService.saveProcessed(photoBuffer, {
+              uploadedBy: userId,
+              manager,
+            })
+          : null;
+        if (savedPhoto) savedPhotoUrls.push(savedPhoto.url);
+
         // Имя формирует сервер по типу и времени создания в Иркутске.
         // Временную пустую строку сразу заменяем после RETURNING created_at,
         // чтобы не зависеть от часов приложения.
         const inserted = await manager.query(
           `INSERT INTO geo_objects
-             (type_id, name, geom, description, author_user_id,
+             (type_id, name, geom, description, author_user_id, photo_id,
               review_round, review_due_at)
            VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
-                   1, now() + interval '7 days')
+                   $5, 1, now() + interval '7 days')
            RETURNING id, created_at`,
-          [type.id, JSON.stringify(geometry), description, userId],
+          [
+            type.id,
+            JSON.stringify(geometry),
+            description,
+            userId,
+            savedPhoto?.id ?? null,
+          ],
         );
         createdId = String(inserted[0].id);
         createdName = buildAutoName(type.name, inserted[0].created_at);
@@ -597,21 +647,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           `UPDATE geo_objects SET name = $2, name_is_auto = true WHERE id = $1`,
           [createdId, createdName],
         );
-
-        let sortOrder = 0;
-        for (const buffer of processedPhotos) {
-          const saved = await this.photoService.saveProcessed(buffer, {
-            uploadedBy: userId,
-            manager,
-          });
-          savedPhotoUrls.push(saved.url);
-          await manager.query(
-            `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
-             VALUES ($1, $2, $3)`,
-            [createdId, saved.id, sortOrder],
-          );
-          sortOrder += 1;
-        }
 
         const assignees = await this.pickAssignees(manager, userId);
         for (const assignee of assignees) {
@@ -701,13 +736,17 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         type_name: string;
         created_at: Date | string;
         name_is_auto: boolean;
+        photo_id: string | null;
+        photo_url: string | null;
       }>
     >(
       `SELECT g.id, g.name, g.description, g.author_user_id, g.approved_at,
               g.review_round, g.type_id, t.geometry_kind, t.name AS type_name,
-              g.created_at, g.name_is_auto
+              g.created_at, g.name_is_auto,
+              g.photo_id::text AS photo_id, p.url AS photo_url
          FROM geo_objects g
          JOIN geo_types t ON t.id = g.type_id
+         LEFT JOIN photos p ON p.id = g.photo_id
         WHERE g.id = $1`,
       [id],
     );
@@ -763,20 +802,35 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         : current.description;
 
     const geometry = !semanticOnly && hasGeometryInput
-      ? (await this.resolveTrackSource(dto.nakarteUrl, files.file?.[0]))
-          .geometry
+      ? (
+          await this.resolveTrackSource(
+            dto.nakarteUrl,
+            files.file?.[0],
+            dto.sourceFormat,
+          )
+        ).geometry
       : null;
 
     const removePhotoIds = this.parsePhotoIds(dto.removePhotoIds);
     const newPhotoFiles = files.photos ?? [];
-    if (newPhotoFiles.length > MAX_GEO_PHOTOS) {
-      throw new BadRequestException(
-        `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
-      );
+    if (newPhotoFiles.length > 1) {
+      throw new BadRequestException('У объекта может быть только одно фото');
     }
-    const processedPhotos = await Promise.all(
-      newPhotoFiles.map((file) => this.photoService.processFile(file)),
-    );
+    const newPhotoBuffer = newPhotoFiles[0]
+      ? await this.photoService.processFile(newPhotoFiles[0])
+      : null;
+    const removeExisting =
+      newPhotoBuffer === null &&
+      removePhotoIds.length > 0 &&
+      current.photo_id !== null &&
+      removePhotoIds.includes(current.photo_id);
+    if (
+      newPhotoBuffer === null &&
+      removePhotoIds.length > 0 &&
+      !removeExisting
+    ) {
+      throw new BadRequestException('Фото не найдено у трека');
+    }
 
     const actorName = await this.userName(this.dataSource.manager, userId);
     const removedPhotoUrls: string[] = [];
@@ -796,36 +850,26 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           throw new ForbiddenException('Это не ваш трек');
         }
 
-        if (removePhotoIds.length > 0) {
-          const removed = await manager.query(
-            `WITH removed AS (
-               DELETE FROM geo_object_photos
-                WHERE object_id = $1 AND id = ANY($2::bigint[])
-               RETURNING photo_id
-             )
-             SELECT p.url
-               FROM removed
-               JOIN photos p ON p.id = removed.photo_id`,
-            [id, removePhotoIds],
-          );
-          removedPhotoUrls.push(
-            ...(removed as Array<{ url: string }>).map((row) => row.url),
-          );
+        if (geometry !== null) {
+          await this.assertNoDuplicateOwnLine(manager, userId, geometry, id);
         }
 
-        const counts = await manager.query(
-          `SELECT count(*)::int AS count,
-                  COALESCE(MAX(sort_order), -1)::int AS max_order
-             FROM geo_object_photos WHERE object_id = $1`,
-          [id],
-        );
-        const count = Number(counts[0]?.count ?? 0);
-        let sortOrder = Number(counts[0]?.max_order ?? -1) + 1;
-
-        if (count + processedPhotos.length > MAX_GEO_PHOTOS) {
-          throw new BadRequestException(
-            `У трека может быть не больше ${MAX_GEO_PHOTOS} фото`,
-          );
+        // Фото одно: новое заменяет старое, снятие убирает его, а без
+        // входа поле не меняется. Старую строку склада и файл удаляем
+        // уже после коммита, чтобы откат не оставил объект без фото.
+        const oldPhotoUrl = current.photo_url;
+        let nextPhotoId: string | null | undefined = undefined;
+        if (newPhotoBuffer !== null) {
+          const saved = await this.photoService.saveProcessed(newPhotoBuffer, {
+            uploadedBy: userId,
+            manager,
+          });
+          savedPhotoUrls.push(saved.url);
+          nextPhotoId = saved.id;
+          if (oldPhotoUrl) removedPhotoUrls.push(oldPhotoUrl);
+        } else if (removeExisting) {
+          nextPhotoId = null;
+          if (oldPhotoUrl) removedPhotoUrls.push(oldPhotoUrl);
         }
 
         const fields: string[] = [
@@ -839,27 +883,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           params.push(JSON.stringify(geometry));
           fields.push(`"geom" = ST_SetSRID(ST_GeomFromGeoJSON($${params.length}), 4326)`);
         }
+        if (nextPhotoId !== undefined) {
+          params.push(nextPhotoId);
+          fields.push(`"photo_id" = $${params.length}`);
+        }
         await manager.query(
           `UPDATE geo_objects SET ${fields.join(', ')} WHERE id = $1`,
           params,
         );
-
-        for (const buffer of processedPhotos) {
-          if (createdPhotoObjectId(id) === null) {
-            throw new BadRequestException('Некорректный id трека');
-          }
-          const saved = await this.photoService.saveProcessed(buffer, {
-            uploadedBy: userId,
-            manager,
-          });
-          savedPhotoUrls.push(saved.url);
-          await manager.query(
-            `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
-             VALUES ($1, $2, $3)`,
-            [id, saved.id, sortOrder],
-          );
-          sortOrder += 1;
-        }
 
         const changedFields: string[] = [];
         if (name !== current.name) changedFields.push('name');
@@ -867,8 +898,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         if ((description ?? null) !== (current.description ?? null)) {
           changedFields.push('description');
         }
-        if (removePhotoIds.length > 0) changedFields.push('photosRemoved');
-        if (processedPhotos.length > 0) changedFields.push('photosAdded');
+        if (removeExisting) changedFields.push('photosRemoved');
+        if (newPhotoBuffer !== null) changedFields.push('photosAdded');
 
         if (semanticOnly) {
           const lines: string[] = [];
@@ -904,8 +935,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           geoObjectName: name,
           details: {
             geometryChanged: geometry !== null,
-            photosAdded: processedPhotos.length,
-            photosRemoved: removePhotoIds.length,
+            photosAdded: newPhotoBuffer !== null ? 1 : 0,
+            photosRemoved:
+              oldPhotoUrl !== null && (newPhotoBuffer !== null || removeExisting)
+                ? 1
+                : 0,
             changedFields,
             editedBy: semanticOnly ? 'topographer' : 'author',
           },
@@ -1075,9 +1109,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
       const photos = await manager.query(
         `SELECT p.url
-           FROM geo_object_photos g
+           FROM geo_objects g
            JOIN photos p ON p.id = g.photo_id
-          WHERE g.object_id = $1`,
+          WHERE g.id = $1`,
         [id],
       );
       photoUrls.push(...(photos as Array<{ url: string }>).map((p) => p.url));
@@ -1530,9 +1564,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   ): Promise<string[]> {
     const photos = await manager.query(
       `SELECT p.url
-         FROM geo_object_photos g
+         FROM geo_objects g
          JOIN photos p ON p.id = g.photo_id
-        WHERE g.object_id = $1`,
+        WHERE g.id = $1`,
       [params.id],
     );
     params.photoUrls.push(
@@ -2028,6 +2062,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         "ab"."avatar_url" AS "approved_by_avatar_url",
         "g"."review_round" AS "review_round",
         "g"."review_due_at" AS "review_due_at",
+        "g"."photo_id"::text AS "photo_id",
+        "p"."url" AS "photo_url",
         ST_AsGeoJSON("g"."geom") AS "geometry",
         CASE WHEN GeometryType("g"."geom") = 'POINT' THEN NULL
              ELSE ST_Length("g"."geom"::geography) END AS "length_m"
@@ -2035,6 +2071,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       JOIN "geo_types" "t" ON "t"."id" = "g"."type_id"
       JOIN "users" "u" ON "u"."id" = "g"."author_user_id"
       LEFT JOIN "users" "ab" ON "ab"."id" = "g"."approved_by_user_id"
+      LEFT JOIN "photos" "p" ON "p"."id" = "g"."photo_id"
       WHERE ${whereSql}
       ORDER BY "g"."id"
     `,
@@ -2044,20 +2081,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (rows.length === 0) return [];
 
     const ids = rows.map((row) => row.id);
-    const photos = await this.dataSource.query<PhotoRow[]>(
-      `
-      SELECT "gop"."id"::text AS "id",
-             "gop"."object_id"::text AS "object_id",
-             "p"."url" AS "url",
-             "gop"."sort_order" AS "sort_order"
-        FROM "geo_object_photos" "gop"
-        JOIN "photos" "p" ON "p"."id" = "gop"."photo_id"
-       WHERE "gop"."object_id" = ANY($1::bigint[])
-       ORDER BY "gop"."object_id", "gop"."sort_order", "gop"."id"
-    `,
-      [ids],
-    );
-
     const assignments = await this.dataSource.query<AssignmentRow[]>(
       `
       SELECT "r"."geo_object_id"::text AS "geo_object_id",
@@ -2073,13 +2096,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       [ids],
     );
 
-    const photosByObject = new Map<string, GeoPhotoDto[]>();
-    for (const photo of photos) {
-      const list = photosByObject.get(photo.object_id) ?? [];
-      list.push({ id: photo.id, url: photo.url });
-      photosByObject.set(photo.object_id, list);
-    }
-
     const assigneesByRound = new Map<string, GeoReviewAssigneeDto[]>();
     for (const assignment of assignments) {
       const key = `${assignment.geo_object_id}:${assignment.round}`;
@@ -2093,7 +2109,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
 
     return rows.map((row) => {
-      const photoItems = photosByObject.get(row.id) ?? [];
+      const photoItems: GeoPhotoDto[] =
+        row.photo_id !== null && row.photo_url !== null
+          ? [{ id: row.photo_id, url: row.photo_url }]
+          : [];
       const review: GeoReviewDto | null =
         row.review_round > 0
           ? {
@@ -2215,10 +2234,63 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       .split(',')
       .map((value) => value.trim())
       .filter((value) => value.length > 0);
-    if (ids.some((value) => !/^\d{1,18}$/.test(value))) {
+    const uuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (ids.some((value) => !uuid.test(value))) {
       throw new BadRequestException('Некорректный список фото для удаления');
     }
-    return [...new Set(ids)];
+    return [...new Set(ids.map((value) => value.toLowerCase()))];
+  }
+
+  /**
+   * Не дать автору создать дубль своей линии (18.12.2026).
+   *
+   * Сравниваем только с линиями этого же автора: чужая линия — не повод
+   * отказывать, а визуально похожая лыжня поверх прошлогодней дороги
+   * имеет другие точки и тоже не блокируется. Если ≥10% уникальных точек
+   * нового трека точно совпали с одной из его линий — отказ; подрезанный
+   * фрагмент даёт 100%. При правке геометрии исключаем сам трек.
+   */
+  private async assertNoDuplicateOwnLine(
+    manager: EntityManager,
+    userId: string,
+    geometry: GeoGeometry,
+    excludeId?: string,
+  ): Promise<void> {
+    if (geometry.type !== 'LineString' && geometry.type !== 'MultiLineString') {
+      return;
+    }
+    const params: unknown[] = [userId];
+    let excludeSql = '';
+    if (excludeId !== undefined) {
+      params.push(excludeId);
+      excludeSql = ` AND g.id <> $${params.length}::bigint`;
+    }
+    const rows = (await manager.query(
+      `SELECT g.id::text AS id, g.name AS name,
+              ST_AsGeoJSON(g.geom, 17) AS geometry
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.author_user_id = $1
+          AND t.geometry_kind = 'line'${excludeSql}`,
+      params,
+    )) as Array<{ id: string; name: string; geometry: string }>;
+
+    const ownLines: OwnLineGeometry[] = [];
+    for (const row of rows) {
+      const parsed = parseLineGeometry(row.geometry);
+      if (parsed) {
+        ownLines.push({ id: row.id, name: row.name, geometry: parsed });
+      }
+    }
+
+    const match = findDuplicateOwnLine(geometry, ownLines);
+    if (!match) return;
+    const percent = Math.round(match.ratio * 100);
+    throw new ConflictException(
+      `Трек совпадает с вашей линией «${match.name}» на ${percent}% ` +
+        `(${match.matched} из ${match.total} точек) — дублировать свои треки нельзя`,
+    );
   }
 
   /**
@@ -2228,6 +2300,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   private async resolveTrackSource(
     nakarteUrl: string | undefined,
     file: Express.Multer.File | undefined,
+    sourceFormat?: 'gpx' | 'kml' | 'kmz',
   ): Promise<{
     geometry: GeoGeometry;
     photos: TrackFilePhoto[];
@@ -2239,12 +2312,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     if (hasFile && hasLink) {
       throw new BadRequestException(
-        'Выберите один источник трека: GPX/KML-файл или ссылку nakarte',
+        'Выберите один источник трека: GPX/KMZ-файл или ссылку nakarte',
       );
     }
     if (!hasFile && !hasLink) {
       throw new BadRequestException(
-        'Приложите GPX/KML-файл или ссылку nakarte',
+        'Приложите GPX/KMZ-файл или ссылку nakarte',
       );
     }
 
@@ -2270,7 +2343,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         segment.map((point) => [point.lng, point.lat] as [number, number]),
       );
       photos = parsed.photos;
-      source = parsed.format;
+      // Браузер разбирает KMZ сам и присылает только геометрию в виде KML;
+      // исходный формат нужен истории, а не разбору.
+      source = sourceFormat ?? parsed.format;
     } else {
       const url = normalizeTrackUrl(link);
       const keys = extractTrackKeys(url);
@@ -2282,7 +2357,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       const tracks = await this.nakarteTracks.resolveGeometry(keys[0]!);
       if (tracks === null || tracks.length === 0) {
         throw new BadRequestException(
-          'Не удалось получить геометрию трека из nakarte — попробуйте ещё раз или загрузите GPX/KML',
+          'Не удалось получить геометрию трека из nakarte — попробуйте ещё раз или загрузите GPX/KMZ',
         );
       }
       if (tracks.length > 1) {
@@ -2428,13 +2503,4 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       details: params.details,
     });
   }
-}
-
-/**
- * Проверка id для `saveGeoPhoto`: у `StorageService` свой формат, но здесь
- * id уже проверен выше; оставляем отдельную функцию, чтобы не тащить
- * приватный регэксп из хранилища.
- */
-function createdPhotoObjectId(id: string): string | null {
-  return /^\d{1,18}$/.test(id) ? id : null;
 }

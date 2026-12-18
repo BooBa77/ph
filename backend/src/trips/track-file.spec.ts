@@ -94,9 +94,9 @@ describe('track-file', () => {
     expect(parsed.segments).toEqual([]);
   });
 
-  it('чужой файл — понятная ошибка про GPX/KML/KMZ', () => {
+  it('чужой файл — понятная ошибка про GPX/KMZ', () => {
     expect(() => parseTrackFile(Buffer.from('hello'), 'file.txt')).toThrow(
-      'нужен файл GPX, KML или KMZ',
+      'нужен файл GPX или KMZ',
     );
     expect(() => parseTrackFile(Buffer.alloc(0), 'empty.gpx')).toThrow(
       'Файл трека пустой',

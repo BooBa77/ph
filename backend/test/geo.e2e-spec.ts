@@ -34,6 +34,7 @@ describe('Гео-объекты (e2e)', () => {
   let pointEscapedId: string;
   let lineCrossId: string;
   let lineFarId: string;
+  let pointPhotoUrl: string;
   let lastCode: string | null = null;
 
   const email = `geo-e2e-${Date.now()}@example.com`;
@@ -185,17 +186,14 @@ describe('Гео-объекты (e2e)', () => {
     );
 
     const photo1 = randomUUID();
-    const photo2 = randomUUID();
+    pointPhotoUrl = `/api/uploads/photos/geo/e2e-${Date.now()}-1.webp`;
     await dataSource.query(
-      `INSERT INTO photos (id, url)
-       VALUES ($1, '/api/uploads/photos/geo/e2e-1.webp'),
-              ($2, '/api/uploads/photos/geo/e2e-2.webp')`,
-      [photo1, photo2],
+      `INSERT INTO photos (id, url) VALUES ($1, $2)`,
+      [photo1, pointPhotoUrl],
     );
     await dataSource.query(
-      `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
-       VALUES ($1, $2, 0), ($1, $3, 1)`,
-      [pointInsideId, photo1, photo2],
+      `UPDATE geo_objects SET photo_id = $2 WHERE id = $1`,
+      [pointInsideId, photo1],
     );
 
     // 501 точка для проверки предупреждения о слишком большом экспорте.
@@ -220,6 +218,11 @@ describe('Гео-объекты (e2e)', () => {
         'DELETE FROM geo_types WHERE id = ANY($1::bigint[])',
         [[pointTypeId, lineTypeId, bulkTypeId]],
       );
+      if (pointPhotoUrl) {
+        await dataSource.query('DELETE FROM photos WHERE url = $1', [
+          pointPhotoUrl,
+        ]);
+      }
       if (userId) {
         await dataSource.query('DELETE FROM users WHERE id = $1', [userId]);
       }
@@ -287,10 +290,7 @@ describe('Гео-объекты (e2e)', () => {
         name: 'Тестовая точка',
         geometryKind: 'point',
       },
-      photos: [
-        '/api/uploads/photos/geo/e2e-1.webp',
-        '/api/uploads/photos/geo/e2e-2.webp',
-      ],
+      photos: [pointPhotoUrl],
     });
     expect(typeof point.properties.createdAt).toBe('string');
 

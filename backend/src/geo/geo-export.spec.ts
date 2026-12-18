@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 
-import { renderGeoKml } from './geo-kml';
+import { renderGeoKml, buildGeoKml } from './geo-kml';
 import {
   buildAutoName,
   parseAuthorIds,
@@ -98,5 +98,39 @@ describe('geo export helpers', () => {
     expect(xml).toContain('<LineString><coordinates>104.1000000,52.1000000 104.2000000,52.2000000</coordinates></LineString>');
     // Фото трека (линии) не выгружается.
     expect(xml.match(/data:image\/webp/g) ?? []).toHaveLength(1);
+  });
+
+  it('KMZ: фото точки — отдельный файл files/, а не data-URI', () => {
+    const objects = [
+      {
+        name: 'Изба',
+        description: 'Тёплая',
+        typeName: 'Изба',
+        geometry: { type: 'Point' as const, coordinates: [104.2, 52.2] as [number, number] },
+        photos: [{ mime: 'image/webp', data: Buffer.from('abc') }],
+      },
+      {
+        name: 'Тропа',
+        description: null,
+        typeName: 'Тропа',
+        geometry: {
+          type: 'LineString' as const,
+          coordinates: [
+            [104.1, 52.1] as [number, number],
+            [104.2, 52.2] as [number, number],
+          ],
+        },
+        photos: [{ mime: 'image/webp', data: Buffer.from('ignored') }],
+      },
+    ];
+
+    const { kml, files } = buildGeoKml(objects, 'files');
+    expect(kml).toContain('files/photo-0-0.webp');
+    expect(kml).not.toContain('data:image');
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ name: 'files/photo-0-0.webp' });
+    expect(files[0]!.data.toString()).toBe('abc');
+    // Фото линии в архив не попадает.
+    expect(kml.match(/files\/photo-/g) ?? []).toHaveLength(1);
   });
 });

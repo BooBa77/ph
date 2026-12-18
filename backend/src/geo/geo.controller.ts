@@ -119,11 +119,35 @@ export class GeoController {
   }
 
   /**
+   * Настоящий KMZ (18.12.2026): ZIP с `doc.kml` и фото точек отдельными
+   * файлами. Интерфейс «Троп» скачивает именно его; `export.kml` остался
+   * для совместимости и отдаёт KML с data-URI.
+   */
+  @Get('export.kmz')
+  @ApiOperation({ summary: 'KMZ объектов окна и фильтров' })
+  @ApiOkResponse({ description: 'Файл KMZ' })
+  async exportKmz(
+    @Query() query: GeoQueryDto,
+    @Query('photos') photos: string | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const withPhotos = photos === '1' || photos === 'true';
+    const body = await this.geo.exportKmz(query, withPhotos);
+    res.setHeader('Content-Type', 'application/vnd.google-earth.kmz');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="peakhunter-geo-objects.kmz"',
+    );
+    res.send(body);
+  }
+
+  /**
    * Послойный экспорт одним ZIP (16.12.2026): файл на каждый непустой тип.
-   * `format=gpx|kml`, `photos=1` — в KML встраиваются фото точек.
+   * `format=gpx|kml|kmz`, `photos=1` — в KMZ файлы фото точек; `kmz` —
+   * каждый файл типа настоящий KMZ.
    */
   @Get('export/layered')
-  @ApiOperation({ summary: 'Послойный экспорт GPX/KML одним ZIP' })
+  @ApiOperation({ summary: 'Послойный экспорт GPX/KMZ одним ZIP' })
   @ApiOkResponse({ description: 'ZIP с файлами по типам' })
   async exportLayered(
     @Query() query: GeoQueryDto,
@@ -131,7 +155,8 @@ export class GeoController {
     @Query('photos') photos: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
-    const kind = format === 'kml' ? 'kml' : 'gpx';
+    const kind =
+      format === 'kmz' ? 'kmz' : format === 'kml' ? 'kml' : 'gpx';
     const withPhotos = photos === '1' || photos === 'true';
     const result = await this.geo.exportLayered(query, kind, withPhotos);
     res.setHeader('Content-Type', 'application/zip');

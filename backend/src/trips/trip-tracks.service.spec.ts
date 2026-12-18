@@ -422,7 +422,7 @@ describe('TripTracksService', () => {
 
     await expect(
       service.addGpxTrack(MEMBER, Number(TRIP_ID), 'Файл', Buffer.from('нет')),
-    ).rejects.toThrow('нужен файл GPX, KML или KMZ');
+    ).rejects.toThrow('нужен файл GPX или KMZ');
 
     const onePoint = renderTrackGpx('Точка', [[{ lat: 51.5, lng: 103.6 }]]);
     await expect(

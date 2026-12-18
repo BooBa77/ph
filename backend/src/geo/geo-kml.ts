@@ -1,11 +1,12 @@
 import type { GeoGeometry } from './geo.types';
 
 /**
- * Сборка KML гео-объектов (16.12.2026).
+ * Сборка KML гео-объектов (16.12.2026; настоящий KMZ — 18.12.2026).
  *
- * Экспорт «с фото» отдаёт KML: точки несут фото точечных объектов прямо
- * в `<description>` как data-URI (`<img src="data:image/webp;base64,…">`),
- * а фото треков не выгружаются — заказчик просил только фото точек.
+ * Экспорт «с фото» кладёт фото точечных объектов в `<description>`. В
+ * обычном KML это data-URI, а для KMZ — отдельные файлы в архиве
+ * (`files/...`), на которые описание ссылается относительным путём.
+ * Фото треков (линий) не выгружаются — решение заказчика, сохранено.
  * Линии, как и в GPX, не склеиваются: одна линия — один `<Placemark>`.
  *
  * KML — XML, поэтому текст и HTML описания экранируются; формат
@@ -24,6 +25,19 @@ export interface GeoKmlObject {
   /** Фото только у точек; у линий пусто. */
   photos: GeoKmlPhoto[];
 }
+
+export interface GeoKmlFile {
+  /** Имя внутри KMZ (относительный путь, например `files/photo-0-0.webp`). */
+  name: string;
+  data: Buffer;
+}
+
+export interface GeoKmlBundle {
+  kml: string;
+  files: GeoKmlFile[];
+}
+
+export type GeoKmlPhotoMode = 'data-uri' | 'files';
 
 function escapeXml(value: string): string {
   return value
@@ -56,27 +70,48 @@ function lineCoordinates(geometry: GeoGeometry): string[] {
   return [];
 }
 
-function descriptionHtml(object: GeoKmlObject): string {
+function photoExtension(mime: string): string {
+  if (mime === 'image/jpeg') return 'jpg';
+  if (mime === 'image/png') return 'png';
+  return 'webp';
+}
+
+function descriptionHtml(
+  object: GeoKmlObject,
+  mode: GeoKmlPhotoMode,
+  objectIndex: number,
+  files: GeoKmlFile[],
+): string {
   const parts: string[] = [];
   if (object.description !== null && object.description.trim() !== '') {
     parts.push(`<p>${escapeXml(object.description)}</p>`);
   }
   // Фото — только у точек: фото треков (линий) в экспорт не попадают.
   const photos = object.geometry.type === 'Point' ? object.photos : [];
-  for (const photo of photos) {
+  photos.forEach((photo, photoIndex) => {
+    if (mode === 'files') {
+      const name = `files/photo-${objectIndex}-${photoIndex}.${photoExtension(photo.mime)}`;
+      files.push({ name, data: photo.data });
+      parts.push(`<p><img src="${escapeXml(name)}" /></p>`);
+      return;
+    }
     const dataUri = `data:${photo.mime};base64,${photo.data.toString('base64')}`;
     parts.push(`<p><img src="${dataUri}" /></p>`);
-  }
+  });
   return parts.join('');
 }
 
-/** Собрать один KML на переданные объекты. */
-export function renderGeoKml(objects: readonly GeoKmlObject[]): string {
+/** Собрать KML и (в режиме `files`) файлы для настоящего KMZ. */
+export function buildGeoKml(
+  objects: readonly GeoKmlObject[],
+  mode: GeoKmlPhotoMode = 'data-uri',
+): GeoKmlBundle {
   const parts: string[] = [];
+  const files: GeoKmlFile[] = [];
 
-  for (const object of objects) {
+  objects.forEach((object, objectIndex) => {
     if (object.geometry.type === 'Point') {
-      const html = descriptionHtml(object);
+      const html = descriptionHtml(object, mode, objectIndex, files);
       parts.push(
         `  <Placemark>\n` +
           `    <name>${escapeXml(object.name)}</name>\n` +
@@ -85,11 +120,11 @@ export function renderGeoKml(objects: readonly GeoKmlObject[]): string {
           `    <Point><coordinates>${pointCoordinates(object.geometry)}</coordinates></Point>\n` +
           `  </Placemark>`,
       );
-      continue;
+      return;
     }
 
     const segments = lineCoordinates(object.geometry).filter((segment) => segment !== '');
-    if (segments.length === 0) continue;
+    if (segments.length === 0) return;
 
     const geometryXml =
       segments.length === 1
@@ -100,7 +135,7 @@ export function renderGeoKml(objects: readonly GeoKmlObject[]): string {
                 `      <LineString><coordinates>${segment}</coordinates></LineString>`,
             )
             .join('\n')}\n    </MultiGeometry>\n`;
-    const html = descriptionHtml(object);
+    const html = descriptionHtml(object, mode, objectIndex, files);
     parts.push(
       `  <Placemark>\n` +
         `    <name>${escapeXml(object.name)}</name>\n` +
@@ -109,14 +144,25 @@ export function renderGeoKml(objects: readonly GeoKmlObject[]): string {
         geometryXml +
         `  </Placemark>`,
     );
-  }
+  });
 
-  return `<?xml version="1.0" encoding="UTF-8"?>
+  return {
+    kml: `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
     <name>PeakHunter — Тропы</name>
     <description>Объектов: ${objects.length}</description>
 ${parts.join('\n')}${parts.length > 0 ? '\n' : ''}  </Document>
 </kml>
-`;
+`,
+    files,
+  };
+}
+
+/** Собрать один KML на переданные объекты (по умолчанию с data-URI фото). */
+export function renderGeoKml(
+  objects: readonly GeoKmlObject[],
+  mode: GeoKmlPhotoMode = 'data-uri',
+): string {
+  return buildGeoKml(objects, mode).kml;
 }

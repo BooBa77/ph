@@ -424,7 +424,7 @@ export function parseTrackFile(buffer: Buffer, fileName = ''): ParsedTrackFile {
 
   const hint = fileName.trim() !== '' ? ` (${fileName})` : '';
   throw new Error(
-    `Не удалось прочитать трек${hint}: нужен файл GPX, KML или KMZ`,
+    `Не удалось прочитать трек${hint}: нужен файл GPX или KMZ`,
   );
 }
 

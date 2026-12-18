@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 
 /**
  * Поля multipart-формы трека (15.12.2026).
@@ -52,4 +52,12 @@ export class GeoTrackInputDto {
   @IsString()
   @MaxLength(300)
   kmzPhoto?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Настоящий формат исходника, если геометрию разобрал браузер (KMZ присылает сгенерированный KML)',
+  })
+  @IsOptional()
+  @IsIn(['gpx', 'kml', 'kmz'])
+  sourceFormat?: 'gpx' | 'kml' | 'kmz';
 }

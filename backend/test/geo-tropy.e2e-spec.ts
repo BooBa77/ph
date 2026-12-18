@@ -5,6 +5,7 @@ import request from 'supertest';
 import sharp from 'sharp';
 import { DataSource } from 'typeorm';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -66,6 +67,22 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
   <Placemark><name>Линия</name><LineString><coordinates>60.1,10.1 60.2,10.2</coordinates></LineString></Placemark>
 </Document></kml>`;
 
+  let lineCounter = 0;
+
+  /**
+   * Тесты создают много треков одним автором; с 18.12.2026 одинаковые
+   * точки — повод для отказа (защита от дублей). Поэтому однотипным
+   * вызовам даём сдвиг координат, а не одну и ту же линию.
+   */
+  function uniqueLineKml(): string {
+    lineCounter += 1;
+    const dx = lineCounter * 0.001;
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>Линия</name><LineString><coordinates>${(60.1 + dx).toFixed(4)},10.1 ${(60.2 + dx).toFixed(4)},10.2</coordinates></LineString></Placemark>
+</Document></kml>`;
+  }
+
   async function makeJpeg(color: string): Promise<Buffer> {
     return sharp({
       create: {
@@ -85,13 +102,17 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     file: { buffer: Buffer; filename: string },
     extra: { description?: string; kmzPhoto?: string } = {},
   ) {
+    const buffer =
+      file.filename === 'line.kml' && file.buffer.equals(Buffer.from(LINE_KML))
+        ? Buffer.from(uniqueLineKml())
+        : file.buffer;
     const builder = request(app.getHttpServer())
       .post('/api/geo/tracks')
       .set('Authorization', `Bearer ${token}`)
       .field('name', name)
       .field('typeCode', lineCode)
       .field('description', extra.description ?? 'Описание e2e')
-      .attach('file', file.buffer, file.filename);
+      .attach('file', buffer, file.filename);
     if (extra.kmzPhoto !== undefined) {
       builder.field('kmzPhoto', extra.kmzPhoto);
     }
@@ -226,8 +247,9 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       [randomUUID(), photoUrl],
     );
     await dataSource.query(
-      `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
-       SELECT $1, id, 0 FROM photos WHERE url = $2`,
+      `UPDATE geo_objects
+          SET photo_id = (SELECT id FROM photos WHERE url = $2)
+        WHERE id = $1`,
       [pointId, photoUrl],
     );
   });
@@ -372,9 +394,10 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     );
     expect(selected.body.geometry.type).toBe('LineString');
 
-    // Без выбора при двух фото ничего не прикрепляется.
+    // Без выбора при двух фото ничего не прикрепляется. Другой автор,
+    // чтобы не попасть под защиту от дублей линии того же автора.
     const noChoice = await createTrack(
-      researcherToken,
+      outsiderToken,
       'KMZ без выбора',
       { buffer: kmz, filename: 'test3.kmz' },
     ).expect(201);
@@ -695,5 +718,104 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       new RegExp(`^ph_\\d{12}_${lineCode}\\.kml$`).test(entry.name),
     );
     expect(lineKml?.data.toString('utf8')).not.toContain('data:image');
+
+    // Настоящий KMZ: архив с doc.kml и файлами фото, а не KML с data-URI.
+    const kmz = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export.kmz?bbox=${BBOX}&types=${pointCode},${lineCode}&photos=1`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .buffer(true)
+      .parse(parseBinary)
+      .expect(200);
+    expect(kmz.headers['content-type']).toContain('application/vnd.google-earth.kmz');
+    const kmzEntries = readZipEntries(kmz.body as Buffer);
+    const docKml = kmzEntries.find((entry) => entry.name === 'doc.kml');
+    expect(docKml).toBeDefined();
+    const docText = docKml!.data.toString('utf8');
+    expect(docText).not.toContain('data:image');
+    const photoEntry = kmzEntries.find((entry) => entry.name.startsWith('files/'));
+    expect(photoEntry).toBeDefined();
+    expect(docText).toContain(photoEntry!.name);
+
+    // Послойный KMZ: каждый файл типа — сам архив с doc.kml.
+    const layeredKmz = await request(app.getHttpServer())
+      .get(
+        `/api/geo/export/layered?bbox=${BBOX}&types=${pointCode},${lineCode}&format=kmz&photos=1`,
+      )
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .buffer(true)
+      .parse(parseBinary)
+      .expect(200);
+    const innerNames = readZipEntries(layeredKmz.body as Buffer)
+      .map((entry) => entry.name)
+      .sort();
+    expect(innerNames).toHaveLength(2);
+    expect(innerNames.every((name) => name.endsWith('.kmz'))).toBe(true);
+  });
+
+  it('дубль своей линии — 409, чужая линия не мешает', async () => {
+    const kml = uniqueLineKml();
+    const first = await createTrack(researcherToken, 'Дубль линии 1', {
+      buffer: Buffer.from(kml),
+      filename: 'dup.kml',
+    }).expect(201);
+    createdTrackIds.push(String(first.body.id));
+
+    const second = await createTrack(researcherToken, 'Дубль линии 2', {
+      buffer: Buffer.from(kml),
+      filename: 'dup.kml',
+    }).expect(409);
+    expect(String(second.body.message)).toContain('совпадает');
+    expect(String(second.body.message)).toContain('дублировать свои треки нельзя');
+
+    // Тот же трек у другого автора — не дубль: сравниваем только свои линии.
+    const other = await createTrack(outsiderToken, 'Та же линия другого', {
+      buffer: Buffer.from(kml),
+      filename: 'dup.kml',
+    }).expect(201);
+    createdTrackIds.push(String(other.body.id));
+  });
+
+  it('одно фото: второе сразу — 400; снятие по UUID удаляет файл', async () => {
+    const photoA = await makeJpeg('#112233');
+    const photoB = await makeJpeg('#445566');
+    const kml = uniqueLineKml();
+
+    const twoPhotos = await request(app.getHttpServer())
+      .post('/api/geo/tracks')
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('typeCode', lineCode)
+      .field('description', 'Два фото')
+      .attach('file', Buffer.from(kml), 'line.kml')
+      .attach('photos', photoA, 'a.jpg')
+      .attach('photos', photoB, 'b.jpg')
+      .expect(400);
+    expect(String(twoPhotos.body.message)).toContain('только одно фото');
+
+    const created = await request(app.getHttpServer())
+      .post('/api/geo/tracks')
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('typeCode', lineCode)
+      .field('description', 'Одно фото')
+      .attach('file', Buffer.from(uniqueLineKml()), 'line.kml')
+      .attach('photos', photoA, 'a.jpg')
+      .expect(201);
+    createdTrackIds.push(String(created.body.id));
+    expect(created.body.properties.photos).toHaveLength(1);
+    const photoId = created.body.properties.photoItems[0].id as string;
+    const photoUrl = created.body.properties.photos[0] as string;
+    const fileName = photoUrl.split('/').pop()!;
+    const filePath = join(UPLOADS_DIR, 'photos', fileName);
+    expect(existsSync(filePath)).toBe(true);
+
+    const removed = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${created.body.id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('removePhotoIds', photoId)
+      .expect(200);
+    expect(removed.body.properties.photos).toEqual([]);
+    expect(removed.body.properties.photoItems).toEqual([]);
+    expect(existsSync(filePath)).toBe(false);
   });
 });
