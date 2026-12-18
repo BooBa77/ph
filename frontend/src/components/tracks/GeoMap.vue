@@ -4,6 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 
 import { geoPointIconHtml } from '@/components/tracks/geo-type-icons'
+import { geoLineStyle } from '@/components/tracks/geo-line-style'
 import type { GeoBbox, GeoFeature } from '@/types/geo'
 
 /**
@@ -16,8 +17,9 @@ import type { GeoBbox, GeoFeature } from '@/types/geo'
  *
  * Точки рисуются иконками типов в стиле Tabler (свои SVG по `icon`), а для
  * неизвестного/пустого имени — прежним цветным кружком; линии — полилиниями.
- * Клик по объекту отдаёт его наверх для карточки. Ни рисования, ни
- * редактирования здесь нет.
+ * Толщина, пунктир и казинг линейных типов заданы в `geo-line-style.ts`,
+ * цвет приходит из справочника. Клик по объекту отдаёт его наверх для
+ * карточки. Ни рисования, ни редактирования здесь нет.
  *
  * Полноэкранный режим с 16.12.2026 поднимает состояние на страницу:
  * карта только сообщает `toggle-fullscreen`, а фильтр и карточка в
@@ -128,6 +130,7 @@ function drawFeatures(): void {
 
   for (const feature of props.features) {
     const color = feature.properties.type.color || '#2563eb'
+    const lineStyle = geoLineStyle(feature.properties.type.code)
 
     if (feature.geometry.type === 'Point') {
       const [lon, lat] = feature.geometry.coordinates
@@ -172,11 +175,27 @@ function drawFeatures(): void {
 
     for (const segment of segments) {
       const points: [number, number][] = segment.map(([lon, lat]) => [lat, lon])
-      const line = L.polyline(points, {
+
+      // Казинг: под основной линией рисуется более широкая белая подложка.
+      if (lineStyle.casing) {
+        const casing = L.polyline(points, {
+          color: lineStyle.casing.color,
+          weight: lineStyle.casing.weight,
+          opacity: 0.85,
+        })
+        casing.on('click', () => emit('select', feature))
+        casing.addTo(featureLayer)
+      }
+
+      const options: L.PolylineOptions = {
         color,
-        weight: 4,
+        weight: lineStyle.weight,
         opacity: 0.85,
-      })
+      }
+      if (lineStyle.dashArray) options.dashArray = lineStyle.dashArray
+      if (lineStyle.lineCap) options.lineCap = lineStyle.lineCap
+
+      const line = L.polyline(points, options)
       line.on('click', () => emit('select', feature))
       line.addTo(featureLayer)
     }

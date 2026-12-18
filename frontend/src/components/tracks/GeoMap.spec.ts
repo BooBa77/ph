@@ -252,6 +252,85 @@ describe('GeoMap', () => {
     expect(selected.id).toBe('2')
   })
 
+  it('линии: дороги 6, заросшая пунктиром, тропка точками, лыжня с казингом', () => {
+    const line = (
+      code: string,
+      color: string,
+      name: string,
+    ): GeoFeature => ({
+      ...feature({
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [105.07, 51.87],
+            [105.25, 51.88],
+          ],
+        },
+        properties: {
+          ...feature().properties,
+          id: code,
+          name,
+          type: {
+            code,
+            name,
+            geometryKind: 'line',
+            icon: 'route',
+            color,
+            sortOrder: 10,
+          },
+          lengthMeters: 1000,
+        },
+      }),
+      id: code,
+    })
+
+    mount(GeoMap, {
+      props: {
+        features: [
+          line('road', '#3f3f46', 'Дорога'),
+          line('overgrown_road', '#3f3f46', 'Дорога заросшая'),
+          line('trail', '#7c4a21', 'Тропка'),
+          line('ski_track', '#6b7280', 'Лыжня'),
+        ],
+      },
+    })
+
+    const calls = leaflet.polyline.mock.calls as Array<
+      [unknown, Record<string, unknown>]
+    >
+
+    const roads = calls.filter((call) => call[1].color === '#3f3f46')
+    expect(roads).toHaveLength(2)
+    expect(
+      roads.some((call) => call[1].weight === 6 && call[1].dashArray === undefined),
+    ).toBe(true)
+    expect(
+      roads.some(
+        (call) =>
+          call[1].weight === 6 &&
+          call[1].dashArray === '12 8' &&
+          call[1].lineCap === 'butt',
+      ),
+    ).toBe(true)
+
+    expect(
+      calls.some(
+        (call) =>
+          call[1].color === '#7c4a21' &&
+          call[1].weight === 4 &&
+          call[1].dashArray === '0.1 8' &&
+          call[1].lineCap === 'round',
+      ),
+    ).toBe(true)
+
+    const casing = calls.findIndex((call) => call[1].color === '#ffffff')
+    const skiInner = calls.findIndex((call) => call[1].color === '#6b7280')
+    expect(casing).toBeGreaterThanOrEqual(0)
+    expect(skiInner).toBeGreaterThan(casing)
+    expect(calls[casing]?.[1]).toMatchObject({ weight: 6 })
+    expect(calls[skiInner]?.[1]).toMatchObject({ weight: 4 })
+  })
+
   it('неизвестная или пустая иконка точки — прежний цветной кружок', () => {
     const unknown = feature({
       properties: {
