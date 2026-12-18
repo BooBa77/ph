@@ -97,9 +97,10 @@ export class GeoController {
   @ApiOperation({ summary: 'Гео-объекты окна карты (GeoJSON)' })
   @ApiOkResponse({ description: 'GeoJSON FeatureCollection' })
   async getObjects(
+    @CurrentUser() authUser: AuthUser,
     @Query() query: GeoQueryDto,
   ): Promise<GeoFeatureCollectionDto> {
-    return this.geo.listObjects(query);
+    return this.geo.listObjects(authUser.id, query);
   }
 
   @Get('objects/:id')
@@ -117,8 +118,11 @@ export class GeoController {
   )
   @ApiOperation({ summary: 'GPX объектов окна карты и фильтров' })
   @ApiOkResponse({ description: 'Файл GPX' })
-  async exportGpx(@Query() query: GeoQueryDto): Promise<string> {
-    return this.geo.exportGpx(query);
+  async exportGpx(
+    @CurrentUser() authUser: AuthUser,
+    @Query() query: GeoQueryDto,
+  ): Promise<string> {
+    return this.geo.exportGpx(authUser.id, query);
   }
 
   /** Один KML по окну и фильтрам; при `photos=1` фото точек встроены. */
@@ -126,12 +130,13 @@ export class GeoController {
   @ApiOperation({ summary: 'KML объектов окна и фильтров' })
   @ApiOkResponse({ description: 'Файл KML' })
   async exportKml(
+    @CurrentUser() authUser: AuthUser,
     @Query() query: GeoQueryDto,
     @Query('photos') photos: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
     const withPhotos = photos === '1' || photos === 'true';
-    const body = await this.geo.exportKml(query, withPhotos);
+    const body = await this.geo.exportKml(authUser.id, query, withPhotos);
     res.setHeader('Content-Type', 'application/vnd.google-earth.kml+xml; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
@@ -149,12 +154,13 @@ export class GeoController {
   @ApiOperation({ summary: 'KMZ объектов окна и фильтров' })
   @ApiOkResponse({ description: 'Файл KMZ' })
   async exportKmz(
+    @CurrentUser() authUser: AuthUser,
     @Query() query: GeoQueryDto,
     @Query('photos') photos: string | undefined,
     @Res() res: Response,
   ): Promise<void> {
     const withPhotos = photos === '1' || photos === 'true';
-    const body = await this.geo.exportKmz(query, withPhotos);
+    const body = await this.geo.exportKmz(authUser.id, query, withPhotos);
     res.setHeader('Content-Type', 'application/vnd.google-earth.kmz');
     res.setHeader(
       'Content-Disposition',
@@ -172,6 +178,7 @@ export class GeoController {
   @ApiOperation({ summary: 'Послойный экспорт GPX/KMZ одним ZIP' })
   @ApiOkResponse({ description: 'ZIP с файлами по типам' })
   async exportLayered(
+    @CurrentUser() authUser: AuthUser,
     @Query() query: GeoQueryDto,
     @Query('format') format: string | undefined,
     @Query('photos') photos: string | undefined,
@@ -180,7 +187,12 @@ export class GeoController {
     const kind =
       format === 'kmz' ? 'kmz' : format === 'kml' ? 'kml' : 'gpx';
     const withPhotos = photos === '1' || photos === 'true';
-    const result = await this.geo.exportLayered(query, kind, withPhotos);
+    const result = await this.geo.exportLayered(
+      authUser.id,
+      query,
+      kind,
+      withPhotos,
+    );
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader(
       'Content-Disposition',

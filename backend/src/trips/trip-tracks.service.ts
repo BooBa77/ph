@@ -21,6 +21,10 @@ import type {
 } from './dto/trip-tracks.dto';
 import type { Trip } from './entities/trip.entity';
 import { parseTrackGpx, renderTrackGpx } from './trip-tracks.gpx';
+import {
+  segmentsFromGeoJson,
+  segmentsToGeoJson,
+} from './trip-track-geometry';
 import { parseTrackFile } from './track-file';
 import {
   buildTracksMapUrl,
@@ -185,6 +189,11 @@ export class TripTracksService {
         // Файл не записался — строка всё равно полезна: карта соберётся
         // по запасному пути (`nktl`), а имя останется в списке и подписи.
       }
+      // И в PostGIS (18.12.2026): «Гостевая» и «Тропы» читают геометрию
+      // отсюда. Сбой записи не отменяет трек — останется запасной путь.
+      await this.saveGeometry(trackId, geometry.segments).catch(
+        () => undefined,
+      );
     }
 
     this.events.emitTracks(String(trip.id), userId);
@@ -269,6 +278,9 @@ export class TripTracksService {
           trackId,
           Buffer.from(renderTrackGpx(name, segments)),
         );
+        // Обе копии геометрии — файл и PostGIS: без файла трек не
+        // скачать, без `geom` его не увидят «Гостевая» и «Тропы».
+        await this.saveGeometry(trackId, segments);
       } catch (problem) {
         // Строка без файла и без ссылки бесполезна: убираем её, чтобы
         // человек мог повторить, а не искать «трек-призрак» в списке.
@@ -524,39 +536,54 @@ export class TripTracksService {
     const approved = rows.filter((row) => row.approvedAt !== null);
 
     /**
-     * У старых треков GPX ещё нет (появился 12.12.2026). Догоняем лениво:
-     * при первом показе секции читаем ключ и сохраняем файл, дальше карта
-     * собирается уже с нашими именами. Ошибка сети не мешает показу —
-     * карта просто соберётся по ключам, как раньше.
-     */
-    await this.backfillMissingGpx(String(trip.id), approved);
-
-    /**
-     * Геометрия из наших GPX (12.12.2026). Читаем файлы, а не ходим
-     * в nakarte на каждый показ: карта должна открываться быстро и без
-     * сети. Если файла нет хотя бы у одного принятого трека — собираем
-     * прежнюю ссылку по ключам: пусть лучше слой называется «New track»,
-     * чем на карте не будет части маршрута.
+     * Геометрия — из PostGIS (18.12.2026, шаг 7). Файл GPX остаётся для
+     * скачивания и для старых треков: если `geom` нет, берём её из файла
+     * и записываем в базу; файла нет — догоняем из nakarte по ключу.
+     * Карта «Гостевой» собирается из `geom`, а не из чтения GPX на показ.
      */
     const geometry = new Map<string, NakartePoint[][]>();
+    const hasGpx = new Set<string>();
 
     await Promise.all(
       rows.map(async (row) => {
+        let segments = segmentsFromGeoJson(row.geometry);
+        if (segments.length > 0) geometry.set(row.id, segments);
+
         try {
           const buffer = await this.storage.readTrackGpx(
             String(trip.id),
             row.id,
           );
           if (buffer === null) return;
+          hasGpx.add(row.id);
 
-          const segments = parseTrackGpx(buffer.toString('utf8'));
-          if (segments.length > 0) geometry.set(row.id, segments);
+          // Старый трек с файлом, но без `geom`: однажды дозаполняем.
+          if (segments.length === 0) {
+            const parsed = parseTrackGpx(buffer.toString('utf8'));
+            if (parsed.length > 0) {
+              segments = parsed;
+              geometry.set(row.id, parsed);
+              await this.saveGeometry(row.id, parsed).catch(() => undefined);
+            }
+          }
         } catch {
-          // Битый или недоступный файл — тот же запасной путь, что и выше.
+          // Битый или недоступный файл — тот же запасной путь, что и ниже.
         }
       }),
     );
 
+    /**
+     * У старых треков GPX ещё нет (появился 12.12.2026). Догоняем лениво:
+     * при первом показе секции читаем ключ и сохраняем файл и `geom`.
+     * Ошибка сети не мешает показу — карта просто соберётся по ключам.
+     */
+    await this.backfillMissingGpx(String(trip.id), approved, geometry);
+
+    /**
+     * Если геометрии нет хотя бы у одного принятого трека — собираем
+     * прежнюю ссылку по ключам: пусть лучше слой называется «New track»,
+     * чем на карте не будет части маршрута.
+     */
     const allApprovedHaveGeometry =
       approved.length > 0 &&
       approved.every((row) => geometry.has(row.id));
@@ -580,7 +607,7 @@ export class TripTracksService {
         phase === 'planned' && (isOrganizer || isParticipant),
       mapUrl,
       tracks: visible.map((row) =>
-        this.toDto(row, isOrganizer, userId, geometry.has(row.id), phase),
+        this.toDto(row, isOrganizer, userId, hasGpx.has(row.id), phase),
       ),
     };
   }
@@ -632,7 +659,8 @@ export class TripTracksService {
               t.approved_by   AS "approvedBy",
               t.author_user_id AS "authorUserId",
               u.display_name   AS "displayName",
-              u.avatar_url     AS "avatarUrl"
+              u.avatar_url     AS "avatarUrl",
+              ST_AsGeoJSON(t.geom) AS "geometry"
          FROM trip_tracks t
          JOIN users u ON u.id = t.author_user_id
         WHERE t.trip_id = $1
@@ -690,9 +718,12 @@ export class TripTracksService {
   private async backfillMissingGpx(
     tripId: string,
     rows: readonly TrackRow[],
+    geometry: Map<string, NakartePoint[][]>,
   ): Promise<void> {
     await Promise.all(
       rows.map(async (row) => {
+        if (geometry.has(row.id)) return;
+
         const key = extractTrackKeys(row.nakarteUrl)[0];
         if (key === undefined) return;
 
@@ -704,14 +735,16 @@ export class TripTracksService {
           const tracks = await this.nakarteTracks.resolveGeometry(key);
           if (tracks === null || tracks.length !== 1) return;
 
-          const geometry = tracks[0]!;
-          if (geometry.segments.length === 0) return;
+          const parsed = tracks[0]!;
+          if (parsed.segments.length === 0) return;
 
           await this.storage.saveTrackGpx(
             tripId,
             row.id,
-            Buffer.from(renderTrackGpx(row.name, geometry.segments)),
+            Buffer.from(renderTrackGpx(row.name, parsed.segments)),
           );
+          await this.saveGeometry(row.id, parsed.segments);
+          geometry.set(row.id, parsed.segments);
         } catch {
           // см. комментарий выше
         }
@@ -732,28 +765,50 @@ export class TripTracksService {
     phase: TrackPhase,
   ): Promise<void> {
     try {
-      const existing = await this.storage.readTrackGpx(tripId, trackId);
-      if (existing !== null) return;
+      let buffer = await this.storage.readTrackGpx(tripId, trackId);
 
-      const track = await this.findTrack(tripId, Number(trackId), phase);
-      const key = extractTrackKeys(track.nakarteUrl)[0];
-      if (key === undefined) return;
+      if (buffer === null) {
+        const track = await this.findTrack(tripId, Number(trackId), phase);
+        const key = extractTrackKeys(track.nakarteUrl)[0];
+        if (key === undefined) return;
 
-      const tracks = await this.nakarteTracks.resolveGeometry(key);
-      if (tracks === null || tracks.length !== 1) return;
+        const tracks = await this.nakarteTracks.resolveGeometry(key);
+        if (tracks === null || tracks.length !== 1) return;
 
-      const geometry = tracks[0]!;
-      if (geometry.segments.length === 0) return;
+        const parsed = tracks[0]!;
+        if (parsed.segments.length === 0) return;
 
-      await this.storage.saveTrackGpx(
-        tripId,
-        trackId,
-        Buffer.from(renderTrackGpx(track.name, geometry.segments)),
-      );
+        const gpx = Buffer.from(renderTrackGpx(track.name, parsed.segments));
+        await this.storage.saveTrackGpx(tripId, trackId, gpx);
+        buffer = gpx;
+      }
+
+      // Принятый трек должен быть и в PostGIS: по ней строит карту
+      // «Гостевая» и его видит «Поход» в «Тропах».
+      const segments = parseTrackGpx(buffer.toString('utf8'));
+      if (segments.length > 0) {
+        await this.saveGeometry(trackId, segments);
+      }
     } catch {
       // Нет сети или файл не записался: трек останется на запасном пути,
       // а имя — в списке и подписи под картой.
     }
+  }
+
+  /** Записать сегменты трека в `trip_tracks.geom` (WGS 84, PostGIS). */
+  private async saveGeometry(
+    trackId: string,
+    segments: readonly NakartePoint[][],
+  ): Promise<void> {
+    const geoJson = segmentsToGeoJson(segments);
+    if (geoJson === null) return;
+
+    await this.dataSource.query(
+      `UPDATE trip_tracks
+          SET geom = ST_SetSRID(ST_GeomFromGeoJSON($2), 4326)
+        WHERE id = $1`,
+      [trackId, JSON.stringify(geoJson)],
+    );
   }
 
   /**
@@ -818,6 +873,8 @@ interface TrackRow {
   authorUserId: string;
   displayName: string | null;
   avatarUrl: string | null;
+  /** `ST_AsGeoJSON(t.geom)`; `null` или `undefined` — геометрии ещё нет. */
+  geometry: string | null;
 }
 
 function normalizeName(raw: string): string {

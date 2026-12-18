@@ -45,6 +45,7 @@ import {
  */
 @Entity('trip_tracks')
 @Index('IDX_trip_tracks_trip', ['tripId'])
+@Index('IDX_trip_tracks_geom', ['geom'], { spatial: true })
 @Check(
   'chk_trip_tracks_movement',
   `"movement_type" IN (${sqlValues(TRACK_MOVEMENT_TYPES)})`,
@@ -52,6 +53,10 @@ import {
 @Check(
   'chk_trip_tracks_phase',
   `"phase" IN (${sqlValues(TRACK_PHASES)})`,
+)
+@Check(
+  'chk_trip_tracks_geom_type',
+  `"geom" IS NULL OR GeometryType("geom") IN ('LINESTRING', 'MULTILINESTRING')`,
 )
 export class TripTrack {
   @PrimaryGeneratedColumn({ type: 'bigint' })
@@ -104,6 +109,23 @@ export class TripTrack {
 
   @Column({ type: 'text', nullable: true })
   description: string | null;
+
+  /**
+   * Геометрия трека в PostGIS (18.12.2026, миграция 146).
+   *
+   * Одна строка `trip_tracks` — одна линия (или несколько сегментов как
+   * `MULTILINESTRING`) в WGS 84. Отсюда геометрию берёт «Гостевая» для
+   * карты и «Тропы» для типа «Поход»; свойства (имя, обложка, даты,
+   * состав) остаются в `trips` и не дублируются. `NULL` — трек старый
+   * или nakarte не ответил; сервис дозаполняет его лениво из GPX/ссылки.
+   */
+  @Column({
+    type: 'geometry',
+    spatialFeatureType: 'Geometry',
+    srid: 4326,
+    nullable: true,
+  })
+  geom: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

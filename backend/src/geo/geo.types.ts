@@ -67,6 +67,33 @@ export interface GeoReviewDto {
   assignees: GeoReviewAssigneeDto[];
 }
 
+/** Участник похода в карточке «Похода» (18.12.2026, шаг 7). */
+export interface GeoTripParticipantDto {
+  id: string;
+  displayName: string;
+  avatarUrl: string | null;
+  isOrganizer: boolean;
+  isVirtual: boolean;
+}
+
+/**
+ * Свойства похода для типа «Поход» в «Тропах» (18.12.2026, шаг 7).
+ *
+ * Это read-only представление итогового трека завершённого похода:
+ * имя похода, обложка, даты, состав и ссылка на альманах (её собирает
+ * фронт по `id`). Сам id похода — отдельное поле, а не часть имени.
+ * Геометрия в ответе одна и приходит из `trip_tracks.geom`; свойства
+ * читаются из `trips` и не копируются в `geo_objects`.
+ */
+export interface GeoTripDto {
+  id: string;
+  name: string;
+  coverUrl: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  participants: GeoTripParticipantDto[];
+}
+
 export interface GeoFeatureProperties {
   id: string;
   name: string;
@@ -80,6 +107,8 @@ export interface GeoFeatureProperties {
   photos: string[];
   photoItems: GeoPhotoDto[];
   review: GeoReviewDto | null;
+  /** Свойства похода для типа «Поход»; у обычного гео-объекта `null`. */
+  trip: GeoTripDto | null;
 }
 
 export type GeoGeometry =

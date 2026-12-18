@@ -23,6 +23,7 @@ import { NotificationsService } from '../trips/notifications.service';
 import { NakarteTrackService } from '../trips/nakarte-track';
 import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
+import { tripVisibleToViewerSql } from '../trips/trip-visibility';
 import { parseNakarteLink } from '../trips/nakarte-link';
 import {
   isKmzBuffer,
@@ -57,6 +58,7 @@ import type {
   GeoPhotoDto,
   GeoReviewAssigneeDto,
   GeoReviewDto,
+  GeoTripParticipantDto,
   GeoTypeDto,
 } from './geo.types';
 
@@ -150,6 +152,40 @@ interface AssignmentRow {
   user_id: string;
   display_name: string;
   avatar_url: string | null;
+}
+
+/** Строка выборки «Походов» для «Троп» (итоговый трек завершённого похода). */
+interface TripFeatureRow {
+  track_id: string;
+  trip_id: string;
+  goal_object_id: string;
+  trip_name: string;
+  announcement: string | null;
+  photo_url: string | null;
+  starts_at: Date | string | null;
+  ends_at: Date | string | null;
+  trip_created_at: Date | string;
+  trip_updated_at: Date | string;
+  organizer_id: string;
+  organizer_name: string;
+  organizer_avatar_url: string | null;
+  geometry: string;
+  length_m: string | number | null;
+  type_code: string;
+  type_name: string;
+  geometry_kind: GeoGeometryKind;
+  icon: string;
+  color: string;
+  sort_order: number;
+}
+
+interface TripParticipantRow {
+  trip_id: string;
+  user_id: string;
+  display_name: string;
+  avatar_url: string | null;
+  is_organizer: boolean;
+  is_virtual: boolean;
 }
 
 interface Assignee {
@@ -429,8 +465,17 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  /** Объекты, пересекающие окно, с учётом фильтров типов и авторов. */
-  async listObjects(query: GeoQueryDto): Promise<GeoFeatureCollectionDto> {
+  /**
+   * Объекты, пересекающие окно, с учётом фильтров типов и авторов.
+   *
+   * `viewerId` нужен типу «Поход» (18.12.2026, шаг 7): его треки —
+   * итоговые треки завершённых походов, и приватный поход показывается
+   * только тем, кому виден по правилу `tripVisibleToViewerSql`.
+   */
+  async listObjects(
+    viewerId: string,
+    query: GeoQueryDto,
+  ): Promise<GeoFeatureCollectionDto> {
     const bbox = parseBbox(query.bbox);
     const typeCodes = parseTypeCodes(query.types);
     const authorIds = parseAuthorIds(query.authors);
@@ -440,6 +485,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       typeCodes,
       authorIds,
       skiSeason,
+      viewerId,
     );
 
     return { type: 'FeatureCollection', features };
@@ -464,8 +510,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * текстом: лучше попросить сузить окно, чем отдать файл, который не
    * откроется на телефоне или в навигаторе.
    */
-  async exportGpx(query: GeoQueryDto): Promise<string> {
-    const features = await this.selectForExport(query);
+  async exportGpx(viewerId: string, query: GeoQueryDto): Promise<string> {
+    const features = await this.selectForExport(viewerId, query);
     return renderGeoGpx(
       features.map((feature) => ({
         name: feature.properties.name,
@@ -483,10 +529,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * фото треков (линий) не выгружаются — решение заказчика.
    */
   async exportKml(
+    viewerId: string,
     query: GeoQueryDto,
     withPhotos: boolean,
   ): Promise<string> {
-    const features = await this.selectForExport(query);
+    const features = await this.selectForExport(viewerId, query);
     return renderGeoKml(await this.toKmlObjects(features, withPhotos));
   }
 
@@ -496,10 +543,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * просто называл его KMZ — теперь архив собирается по-настоящему.
    */
   async exportKmz(
+    viewerId: string,
     query: GeoQueryDto,
     withPhotos: boolean,
   ): Promise<Buffer> {
-    const features = await this.selectForExport(query);
+    const features = await this.selectForExport(viewerId, query);
     const objects = await this.toKmlObjects(features, withPhotos);
     const { kml, files } = buildGeoKml(objects, 'files');
     return buildKmz(kml, files);
@@ -516,11 +564,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * пачку скачиваний, а один архив — предсказуемо.
    */
   async exportLayered(
+    viewerId: string,
     query: GeoQueryDto,
     format: 'gpx' | 'kml' | 'kmz',
     withPhotos: boolean,
   ): Promise<{ filename: string; data: Buffer }> {
-    const features = await this.selectForExport(query);
+    const features = await this.selectForExport(viewerId, query);
     const stamp = exportStamp(new Date());
     const byType = new Map<
       string,
@@ -575,7 +624,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Выборка для экспорта с общим пределом 500 объектов. */
-  private async selectForExport(query: GeoQueryDto): Promise<GeoFeatureDto[]> {
+  private async selectForExport(
+    viewerId: string,
+    query: GeoQueryDto,
+  ): Promise<GeoFeatureDto[]> {
     const bbox = parseBbox(query.bbox);
     const typeCodes = parseTypeCodes(query.types);
     const authorIds = parseAuthorIds(query.authors);
@@ -585,6 +637,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       typeCodes,
       authorIds,
       skiSeason,
+      viewerId,
     );
 
     if (features.length > MAX_EXPORT_OBJECTS) {
@@ -3365,7 +3418,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     bbox: GeoBbox,
     typeCodes: string[] | null,
     authorIds: string[] | null,
-    skiSeason: SkiSeason = 'all',
+    skiSeason: SkiSeason,
+    viewerId: string,
   ): Promise<GeoFeatureDto[]> {
     const params: unknown[] = [
       bbox.minLon,
@@ -3396,7 +3450,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
     const extra = filters.length > 0 ? ` AND ${filters.join(' AND ')}` : '';
 
-    return this.featuresByWhere(
+    const objects = await this.featuresByWhere(
       `ST_Intersects(
         "g"."geom",
         ST_MakeEnvelope(
@@ -3409,6 +3463,184 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       )${extra}`,
       params,
     );
+
+    /**
+     * Тип «Поход» (18.12.2026, шаг 7) — не строки `geo_objects`, а
+     * итоговые треки завершённых походов из `trip_tracks`. Отдельная
+     * выборка, а не запись в `geo_objects`: геометрия и свойства не
+     * дублируются, а `trip_id` остаётся связью. Видимость похода
+     * проверяется тем же правилом, что и везде (`tripVisibleToViewerSql`).
+     */
+    const trips = await this.selectTripFeatures(
+      bbox,
+      typeCodes,
+      authorIds,
+      viewerId,
+    );
+
+    return [...objects, ...trips];
+  }
+
+  /**
+   * Лента «Походов» для «Троп»: по одному read-only объекту на каждый
+   * итоговый утверждённый трек завершённого (не отменённого) похода.
+   *
+   * Условия:
+   * - тип «trip» запрошен фильтром (или фильтра типов нет);
+   * - трек итоговый (`phase = 'result'`), утверждён (`approved_at`) и
+   *   имеет геометрию в PostGIS;
+   * - поход завершён (`completed_at`) и не отменён;
+   * - поход видим смотрящему (публичный, его собственный или он участник);
+   * - геометрия пересекает окно карты.
+   *
+   * Автор для фильтра — организатор похода (он же `author` в свойстве).
+   */
+  private async selectTripFeatures(
+    bbox: GeoBbox,
+    typeCodes: string[] | null,
+    authorIds: string[] | null,
+    viewerId: string,
+  ): Promise<GeoFeatureDto[]> {
+    if (typeCodes !== null && !typeCodes.includes('trip')) return [];
+
+    const params: unknown[] = [
+      viewerId,
+      bbox.minLon,
+      bbox.minLat,
+      bbox.maxLon,
+      bbox.maxLat,
+    ];
+    let authorFilter = '';
+    if (authorIds !== null) {
+      params.push(authorIds);
+      authorFilter = ` AND "tr"."organizer_user_id" = ANY($${params.length}::uuid[])`;
+    }
+
+    const rows = await this.dataSource.query<TripFeatureRow[]>(
+      `SELECT
+         "t"."id"::text AS "track_id",
+         "t"."trip_id"::text AS "trip_id",
+         "tr"."goal_object_id"::text AS "goal_object_id",
+         "goal"."name" AS "trip_name",
+         "tr"."announcement" AS "announcement",
+         "tr"."photo_url" AS "photo_url",
+         "tr"."starts_at" AS "starts_at",
+         "tr"."ends_at" AS "ends_at",
+         "tr"."created_at" AS "trip_created_at",
+         "tr"."updated_at" AS "trip_updated_at",
+         "tr"."organizer_user_id"::text AS "organizer_id",
+         "org"."display_name" AS "organizer_name",
+         "org"."avatar_url" AS "organizer_avatar_url",
+         ST_AsGeoJSON("t"."geom") AS "geometry",
+         ST_Length("t"."geom"::geography) AS "length_m",
+         "gt"."code" AS "type_code",
+         "gt"."name" AS "type_name",
+         "gt"."geometry_kind" AS "geometry_kind",
+         "gt"."icon" AS "icon",
+         "gt"."color" AS "color",
+         "gt"."sort_order" AS "sort_order"
+       FROM "trip_tracks" "t"
+       JOIN "trips" "tr" ON "tr"."id" = "t"."trip_id"
+       JOIN "objects" "goal" ON "goal"."id" = "tr"."goal_object_id"
+       JOIN "users" "org" ON "org"."id" = "tr"."organizer_user_id"
+       JOIN "geo_types" "gt" ON "gt"."code" = 'trip'
+       WHERE "t"."phase" = 'result'
+         AND "t"."approved_at" IS NOT NULL
+         AND "t"."geom" IS NOT NULL
+         AND "tr"."completed_at" IS NOT NULL
+         AND "tr"."cancelled_at" IS NULL
+         AND ST_Intersects(
+           "t"."geom",
+           ST_MakeEnvelope(
+             $2::double precision,
+             $3::double precision,
+             $4::double precision,
+             $5::double precision,
+             4326
+           )
+         )
+         AND ${tripVisibleToViewerSql('tr')}${authorFilter}
+       ORDER BY "t"."id"`,
+      params,
+    );
+
+    if (rows.length === 0) return [];
+
+    const tripIds = [...new Set(rows.map((row) => row.trip_id))];
+    const participants = await this.dataSource.query<TripParticipantRow[]>(
+      `SELECT
+         "tp"."trip_id"::text AS "trip_id",
+         "u"."id"::text AS "user_id",
+         "u"."display_name" AS "display_name",
+         "u"."avatar_url" AS "avatar_url",
+         ("tp"."user_id" = "tr"."organizer_user_id") AS "is_organizer",
+         "u"."is_virtual" AS "is_virtual"
+       FROM "trip_participants" "tp"
+       JOIN "trips" "tr" ON "tr"."id" = "tp"."trip_id"
+       JOIN "users" "u" ON "u"."id" = "tp"."user_id"
+       WHERE "tp"."trip_id" = ANY($1::bigint[])
+         AND ("tp"."status" IN ('going', 'maybe', 'helping')
+              OR "tp"."user_id" = "tr"."organizer_user_id")
+       ORDER BY "tp"."created_at", "tp"."user_id"`,
+      [tripIds],
+    );
+
+    const participantsByTrip = new Map<string, GeoTripParticipantDto[]>();
+    for (const participant of participants) {
+      const list = participantsByTrip.get(participant.trip_id) ?? [];
+      list.push({
+        id: participant.user_id,
+        displayName: participant.display_name,
+        avatarUrl: participant.avatar_url,
+        isOrganizer: participant.is_organizer,
+        isVirtual: participant.is_virtual,
+      });
+      participantsByTrip.set(participant.trip_id, list);
+    }
+
+    return rows.map((row) => {
+      const featureId = `trip-track:${row.track_id}`;
+      return {
+        type: 'Feature' as const,
+        id: featureId,
+        geometry: JSON.parse(row.geometry) as GeoGeometry,
+        properties: {
+          id: featureId,
+          name: row.trip_name,
+          type: {
+            code: row.type_code,
+            name: row.type_name,
+            geometryKind: row.geometry_kind,
+            icon: row.icon,
+            color: row.color,
+            sortOrder: row.sort_order,
+          },
+          author: {
+            id: row.organizer_id,
+            displayName: row.organizer_name,
+            avatarUrl: row.organizer_avatar_url,
+          },
+          createdAt: toIso(row.trip_created_at),
+          updatedAt: toIso(row.trip_updated_at),
+          description: row.announcement,
+          lengthMeters:
+            row.length_m === null || row.length_m === undefined
+              ? null
+              : Number(row.length_m),
+          photos: [],
+          photoItems: [],
+          review: null,
+          trip: {
+            id: row.trip_id,
+            name: row.trip_name,
+            coverUrl: row.photo_url,
+            startsAt: row.starts_at ? toIso(row.starts_at) : null,
+            endsAt: row.ends_at ? toIso(row.ends_at) : null,
+            participants: participantsByTrip.get(row.trip_id) ?? [],
+          },
+        },
+      };
+    });
   }
 
   private async featuresByWhere(
@@ -3537,6 +3769,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           photos: photoItems.map((photo) => photo.url),
           photoItems,
           review,
+          trip: null,
         },
       };
     });

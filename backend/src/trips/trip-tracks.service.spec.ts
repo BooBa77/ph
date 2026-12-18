@@ -35,6 +35,7 @@ interface Row {
   authorUserId: string;
   displayName: string;
   avatarUrl: string | null;
+  geometry: string | null;
 }
 
 function row(overrides: Partial<Row> = {}): Row {
@@ -50,6 +51,7 @@ function row(overrides: Partial<Row> = {}): Row {
     authorUserId: MEMBER,
     displayName: 'Михаил',
     avatarUrl: null,
+    geometry: null,
     ...overrides,
   };
 }
@@ -246,6 +248,31 @@ describe('TripTracksService', () => {
     expect(tracks.mapUrl).not.toBeNull();
   });
 
+  it('карта «Гостевой» строится из геометрии PostGIS, даже без GPX-файла', async () => {
+    participant(null);
+    storage.readTrackGpx.mockResolvedValue(null);
+    rows([
+      row({
+        id: '31',
+        approvedAt: '2026-12-12T09:00:00.000Z',
+        approvedBy: AUTHOR,
+        geometry: JSON.stringify({
+          type: 'LineString',
+          coordinates: [
+            [103.6, 51.5],
+            [103.7, 51.6],
+          ],
+        }),
+      }),
+    ]);
+
+    const tracks = await service.getTracks(AUTHOR, Number(TRIP_ID));
+
+    expect(tracks.mapUrl).toContain('nktj=');
+    expect(tracks.mapUrl).not.toContain('nktl=');
+    expect(tracks.tracks[0]?.hasGpx).toBe(false);
+  })
+
   it('добавляет трек с геометрией: сохраняет GPX и строит карту по ней', async () => {
     participant(null);
     nakarteTracks.resolveGeometry.mockResolvedValue([
@@ -368,6 +395,11 @@ describe('TripTracksService', () => {
       TRIP_ID,
       '10',
       expect.any(Buffer),
+    );
+    // Обе копии геометрии: файл для скачивания и PostGIS для карты/«Троп».
+    expect(dataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining('ST_GeomFromGeoJSON'),
+      ['10', expect.stringContaining('LineString')],
     );
     expect(tracks.tracks).toHaveLength(1);
   });
