@@ -219,11 +219,16 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     pointPhotoDir = join(UPLOADS_DIR, 'photos', 'geo', pointId);
     await mkdir(pointPhotoDir, { recursive: true });
     const photoName = `${randomUUID()}.webp`;
+    const photoUrl = `/api/uploads/photos/geo/${pointId}/${photoName}`;
     await writeFile(join(pointPhotoDir, photoName), Buffer.from('fake-webp-photo'));
     await dataSource.query(
-      `INSERT INTO geo_object_photos (object_id, url, sort_order)
-       VALUES ($1, $2, 0)`,
-      [pointId, `/api/uploads/photos/geo/${pointId}/${photoName}`],
+      `INSERT INTO photos (id, url) VALUES ($1, $2)`,
+      [randomUUID(), photoUrl],
+    );
+    await dataSource.query(
+      `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
+       SELECT $1, id, 0 FROM photos WHERE url = $2`,
+      [pointId, photoUrl],
     );
   });
 
@@ -363,7 +368,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     createdTrackIds.push(String(selected.body.id));
     expect(selected.body.properties.photos).toHaveLength(1);
     expect(selected.body.properties.photos[0]).toMatch(
-      /^\/api\/uploads\/photos\/geo\//,
+      /^\/api\/uploads\/photos\/[0-9a-f-]{36}\.webp$/,
     );
     expect(selected.body.geometry.type).toBe('LineString');
 

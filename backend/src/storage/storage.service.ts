@@ -101,11 +101,7 @@ export class StorageService {
    */
   async init(): Promise<void> {
     await mkdir(AVATARS_ROOT, { recursive: true });
-    await mkdir(TRIP_PHOTOS_ROOT, { recursive: true });
-    await mkdir(DIARY_PHOTOS_ROOT, { recursive: true });
-    await mkdir(ALMANAC_PHOTOS_ROOT, { recursive: true });
-    await mkdir(COVER_PROPOSALS_ROOT, { recursive: true });
-    await mkdir(GEO_PHOTOS_ROOT, { recursive: true });
+    await mkdir(PHOTOS_ROOT, { recursive: true });
     await mkdir(TRACKS_ROOT, { recursive: true });
   }
 
@@ -201,152 +197,44 @@ export class StorageService {
     return this.parseAvatarUrl(url) !== null;
   }
 
-  // ─── фотографии похода и дневника (06.12.2026) ───
+  // ─── общий фотосклад (18.12.2026) ───
 
   /**
-   * Сохранить фото похода: `<uploads>/photos/trips/<tripId>/<uuid>.webp`.
+   * Сохранить фото в общий склад: `<uploads>/photos/<photoId>.webp`.
    *
-   * Имя генерируем сами по той же причине, что у аватарок: оригинальное
-   * имя приносит пробелы, юникод и `../`. Новое имя при замене ещё и
-   * работает как cache-busting.
+   * Единый путь для гео-объектов, чатов, походов и дневников. Имя файла —
+   * UUID фотографии: оно же ключ строки `photos` и работает как
+   * cache-busting при замене. Старые файлы и их адреса не переносятся,
+   * поэтому ссылки, уже записанные в базе, продолжают открываться.
    */
-  async saveTripPhoto(tripId: string, data: Buffer): Promise<SavedFile> {
-    if (!TRIP_ID_RE.test(tripId)) {
-      throw new Error(`Некорректный id похода: ${tripId}`);
+  async savePhoto(photoId: string, data: Buffer): Promise<SavedFile> {
+    if (!USER_ID_RE.test(photoId)) {
+      throw new Error(`Некорректный id фотографии: ${photoId}`);
     }
 
-    const tripDir = join(TRIP_PHOTOS_ROOT, tripId);
-    await mkdir(tripDir, { recursive: true });
-
-    const fileName = `${randomUUID()}.webp`;
-    const filePath = join(tripDir, fileName);
+    const filePath = join(PHOTOS_ROOT, `${photoId}.webp`);
     await writeFile(filePath, data);
 
-    return { url: `${PHOTO_URL_PREFIX}/trips/${tripId}/${fileName}`, filePath };
+    return { url: `${PHOTO_URL_PREFIX}/${photoId}.webp`, filePath };
   }
 
   /**
-   * Сохранить фото записи дневника:
-   * `<uploads>/photos/diary/<tripId>/<entryId>/<photoId>.webp`.
+   * Разобрать URL общего фотосклада: `<prefix>/<uuid>.webp`.
    *
-   * Здесь имя файла — **клиентский UUID фото**, а не случайный: повторная
-   * отправка того же фото из офлайн-очереди должна попасть в тот же файл,
-   * а сервер тем же ключом узнаёт, что строка уже есть.
+   * Старые адреса с подкаталогами (`geo/`, `trips/`, `diary/`…) сюда не
+   * попадают — у них свои разборщики. Это важно: `../` и лишние сегменты
+   * отсекаются до сборки пути на диске.
    */
-  async saveDiaryPhoto(
-    tripId: string,
-    entryId: string,
-    photoId: string,
-    data: Buffer,
-  ): Promise<SavedFile> {
-    if (!TRIP_ID_RE.test(tripId)) {
-      throw new Error(`Некорректный id похода: ${tripId}`);
-    }
-    if (!USER_ID_RE.test(entryId) || !USER_ID_RE.test(photoId)) {
-      throw new Error(
-        `Некорректный id записи или фото: ${entryId}/${photoId}`,
-      );
-    }
+  parsePhotoUrl(url: string): { photoId: string; fileName: string } | null {
+    const prefix = `${PHOTO_URL_PREFIX}/`;
+    if (!url.startsWith(prefix)) return null;
 
-    const entryDir = join(DIARY_PHOTOS_ROOT, tripId, entryId);
-    await mkdir(entryDir, { recursive: true });
-
-    const filePath = join(entryDir, `${photoId}.webp`);
-    await writeFile(filePath, data);
+    const rest = url.slice(prefix.length);
+    if (!FILE_NAME_RE.test(rest)) return null;
 
     return {
-      url: `${PHOTO_URL_PREFIX}/diary/${tripId}/${entryId}/${photoId}.webp`,
-      filePath,
-    };
-  }
-
-  /**
-   * Сохранить фото воспоминания Альманаха:
-   * `<uploads>/photos/almanac/<tripId>/<entryId>/<photoId>.webp`.
-   *
-   * Имя файла — клиентский UUID фото, как у дневника: повторная отправка
-   * того же фото попадает в тот же файл, а сервер тем же ключом узнаёт,
-   * что строка уже есть.
-   */
-  async saveAlmanacPhoto(
-    tripId: string,
-    entryId: string,
-    photoId: string,
-    data: Buffer,
-  ): Promise<SavedFile> {
-    if (!TRIP_ID_RE.test(tripId)) {
-      throw new Error(`Некорректный id похода: ${tripId}`);
-    }
-    if (!USER_ID_RE.test(entryId) || !USER_ID_RE.test(photoId)) {
-      throw new Error(
-        `Некорректный id воспоминания или фото: ${entryId}/${photoId}`,
-      );
-    }
-
-    const entryDir = join(ALMANAC_PHOTOS_ROOT, tripId, entryId);
-    await mkdir(entryDir, { recursive: true });
-
-    const filePath = join(entryDir, `${photoId}.webp`);
-    await writeFile(filePath, data);
-
-    return {
-      url: `${PHOTO_URL_PREFIX}/almanac/${tripId}/${entryId}/${photoId}.webp`,
-      filePath,
-    };
-  }
-
-  /**
-   * Сохранить предложение обложки:
-   * `<uploads>/photos/covers/<tripId>/<proposalId>.webp`.
-   *
-   * Имя — клиентский UUID предложения: повтор идемпотентен, а после выбора
-   * файл становится обложкой похода (`trips.photo_url`).
-   */
-  async saveCoverProposal(
-    tripId: string,
-    proposalId: string,
-    data: Buffer,
-  ): Promise<SavedFile> {
-    if (!TRIP_ID_RE.test(tripId)) {
-      throw new Error(`Некорректный id похода: ${tripId}`);
-    }
-    if (!USER_ID_RE.test(proposalId)) {
-      throw new Error(`Некорректный id предложения: ${proposalId}`);
-    }
-
-    const tripDir = join(COVER_PROPOSALS_ROOT, tripId);
-    await mkdir(tripDir, { recursive: true });
-
-    const filePath = join(tripDir, `${proposalId}.webp`);
-    await writeFile(filePath, data);
-
-    return {
-      url: `${PHOTO_URL_PREFIX}/covers/${tripId}/${proposalId}.webp`,
-      filePath,
-    };
-  }
-
-  /**
-   * Сохранить фото гео-объекта: `<uploads>/photos/geo/<objectId>/<uuid>.webp`.
-   *
-   * Id уже есть к моменту загрузки фото: объект сначала создаётся, потом
-   * к нему крепятся файлы. Имя генерируем сами — как у остальных фото.
-   */
-  async saveGeoPhoto(objectId: string, data: Buffer): Promise<SavedFile> {
-    if (!TRIP_ID_RE.test(objectId)) {
-      throw new Error(`Некорректный id гео-объекта: ${objectId}`);
-    }
-
-    const dir = join(GEO_PHOTOS_ROOT, objectId);
-    await mkdir(dir, { recursive: true });
-
-    const fileName = `${randomUUID()}.webp`;
-    const filePath = join(dir, fileName);
-    await writeFile(filePath, data);
-
-    return {
-      url: `${PHOTO_URL_PREFIX}/${GEO_PHOTOS_DIR}/${objectId}/${fileName}`,
-      filePath,
+      photoId: rest.replace(/\.webp$/, ''),
+      fileName: rest,
     };
   }
 
@@ -356,6 +244,16 @@ export class StorageService {
    * строки целиком; чужой URL или удалённый файл — `null`.
    */
   async readGeoPhoto(url: string): Promise<Buffer | null> {
+    // Новые фото лежат в общем складе, старые — в прежних подкаталогах.
+    const shared = this.parsePhotoUrl(url);
+    if (shared) {
+      try {
+        return await readFile(join(PHOTOS_ROOT, shared.fileName));
+      } catch {
+        return null;
+      }
+    }
+
     const parsed = this.parseGeoPhotoUrl(url);
     if (parsed) {
       try {
@@ -409,6 +307,11 @@ export class StorageService {
    * дневника — вызывающему не нужно помнить, какой это домен.
    */
   async deletePhotoByUrl(url: string): Promise<boolean> {
+    const sharedPhoto = this.parsePhotoUrl(url);
+    if (sharedPhoto) {
+      return this.unlinkIfExists(join(PHOTOS_ROOT, sharedPhoto.fileName));
+    }
+
     const geoPhoto = this.parseGeoPhotoUrl(url);
     if (geoPhoto) {
       return this.unlinkIfExists(
@@ -517,6 +420,7 @@ export class StorageService {
   /** Принадлежит ли URL хранилищу фотографий (любого домена). */
   isPhotoUrl(url: string): boolean {
     return (
+      this.parsePhotoUrl(url) !== null ||
       this.parseTripPhotoUrl(url) !== null ||
       this.parseDiaryPhotoUrl(url) !== null ||
       this.parseAlmanacPhotoUrl(url) !== null ||

@@ -159,10 +159,11 @@ export async function composeAlmanacSnapshot(
         [tripId],
       ) as Promise<SnapshotRow[]>,
       manager.query(
-        `SELECT entry_id AS "entryId", url
-           FROM trip_almanac_photos
-          WHERE trip_id = $1
-          ORDER BY position ASC, id ASC`,
+        `SELECT a.entry_id AS "entryId", p.url
+           FROM trip_almanac_photos a
+           JOIN photos p ON p.id = a.photo_id
+          WHERE a.trip_id = $1
+          ORDER BY a.position ASC, a.id ASC`,
         [tripId],
       ) as Promise<Array<{ entryId: string; url: string }>>,
     ]);

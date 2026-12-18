@@ -5,9 +5,8 @@ import { TripCoverService } from './trip-cover.service';
 import { TripCoverProposal } from './entities/trip-cover-proposal.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import type { DataSource } from 'typeorm';
-import type { StorageService } from '../storage/storage.service';
+import type { PhotoService } from '../storage/photo.service';
 import type { TripEventsService } from './trip-events.service';
-import type { TripPhotosService } from './trip-photos.service';
 import type { TripsService } from './trips.service';
 
 /**
@@ -47,9 +46,10 @@ describe('TripCoverService', () => {
     transaction: ReturnType<typeof vi.fn>;
   };
   let trips: { getVisibleTrip: ReturnType<typeof vi.fn> };
-  let storage: {
-    saveCoverProposal: ReturnType<typeof vi.fn>;
-    deletePhotoByUrl: ReturnType<typeof vi.fn>;
+  let photoService: {
+    processFile: ReturnType<typeof vi.fn>;
+    saveProcessed: ReturnType<typeof vi.fn>;
+    deleteByUrl: ReturnType<typeof vi.fn>;
   };
   let events: {
     emitPhotos: ReturnType<typeof vi.fn>;
@@ -70,24 +70,20 @@ describe('TripCoverService', () => {
         photoUrl: null,
       }),
     };
-    storage = {
-      saveCoverProposal: vi.fn().mockResolvedValue({
+    photoService = {
+      processFile: vi.fn().mockResolvedValue(Buffer.from('webp')),
+      saveProcessed: vi.fn().mockResolvedValue({
+        id: PROPOSAL_ID,
         url: NEW_URL,
-        filePath: 'new.webp',
       }),
-      deletePhotoByUrl: vi.fn().mockResolvedValue(true),
+      deleteByUrl: vi.fn().mockResolvedValue(true),
     };
     events = { emitPhotos: vi.fn(), emitTrip: vi.fn() };
-
-    const photos = {
-      processPhotoFile: vi.fn().mockResolvedValue(Buffer.from('webp')),
-    } as unknown as TripPhotosService;
 
     service = new TripCoverService(
       dataSource as unknown as DataSource,
       trips as unknown as TripsService,
-      photos,
-      storage as unknown as StorageService,
+      photoService as unknown as PhotoService,
       events as unknown as TripEventsService,
     );
   });
@@ -137,10 +133,9 @@ describe('TripCoverService', () => {
       file(),
     );
 
-    expect(storage.saveCoverProposal).toHaveBeenCalledWith(
-      TRIP_ID,
-      PROPOSAL_ID,
+    expect(photoService.saveProcessed).toHaveBeenCalledWith(
       expect.any(Buffer),
+      { id: PROPOSAL_ID, uploadedBy: MEMBER },
     );
     expect(cover.proposals).toHaveLength(1);
     expect(cover.proposals[0]?.canDelete).toBe(true);
@@ -160,7 +155,7 @@ describe('TripCoverService', () => {
     await expect(
       service.propose(MEMBER, Number(TRIP_ID), PROPOSAL_ID, file()),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(storage.saveCoverProposal).not.toHaveBeenCalled();
+    expect(photoService.saveProcessed).not.toHaveBeenCalled();
   });
 
   it('одиннадцатое предложение — 400, файл не пишется', async () => {
@@ -170,7 +165,7 @@ describe('TripCoverService', () => {
     await expect(
       service.propose(MEMBER, Number(TRIP_ID), PROPOSAL_ID, file()),
     ).rejects.toThrow('ограничение сервера 10 изображений на поход');
-    expect(storage.saveCoverProposal).not.toHaveBeenCalled();
+    expect(photoService.saveProcessed).not.toHaveBeenCalled();
   });
 
   it('повтор с тем же id идемпотентен: файл и событие не повторяются', async () => {
@@ -186,7 +181,7 @@ describe('TripCoverService', () => {
 
     await service.propose(MEMBER, Number(TRIP_ID), PROPOSAL_ID, file());
 
-    expect(storage.saveCoverProposal).not.toHaveBeenCalled();
+    expect(photoService.saveProcessed).not.toHaveBeenCalled();
     expect(events.emitPhotos).not.toHaveBeenCalled();
   });
 
@@ -232,8 +227,8 @@ describe('TripCoverService', () => {
     );
     // Старая обложка и файл удалённого предложения убраны после коммита,
     // новый файл не тронут.
-    expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(OLD_URL);
-    expect(storage.deletePhotoByUrl).not.toHaveBeenCalledWith(NEW_URL);
+    expect(photoService.deleteByUrl).toHaveBeenCalledWith(OLD_URL);
+    expect(photoService.deleteByUrl).not.toHaveBeenCalledWith(NEW_URL);
     expect(events.emitPhotos).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
     expect(events.emitTrip).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
     expect(cover.photoUrl).toBe(NEW_URL);
@@ -249,26 +244,23 @@ describe('TripCoverService', () => {
   it('своё предложение убирается, чужое — 403', async () => {
     participant('going');
     proposals();
-    manager.findOne.mockImplementation(async (entity: unknown) => {
-      if (entity === TripParticipant) return { status: 'going' };
-      if (entity === TripCoverProposal) {
-        return { id: PROPOSAL_ID, url: NEW_URL, userId: MEMBER };
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT p.user_id')) {
+        return [{ userId: MEMBER, url: NEW_URL }];
       }
-      return null;
+      return [];
     });
-    dataSource.query.mockResolvedValue([]);
 
     await service.remove(MEMBER, Number(TRIP_ID), PROPOSAL_ID);
 
-    expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(NEW_URL);
+    expect(photoService.deleteByUrl).toHaveBeenCalledWith(NEW_URL);
     expect(events.emitPhotos).toHaveBeenCalledWith(TRIP_ID, MEMBER);
 
-    manager.findOne.mockImplementation(async (entity: unknown) => {
-      if (entity === TripParticipant) return { status: 'going' };
-      if (entity === TripCoverProposal) {
-        return { id: PROPOSAL_ID, url: NEW_URL, userId: OTHER };
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT p.user_id')) {
+        return [{ userId: OTHER, url: NEW_URL }];
       }
-      return null;
+      return [];
     });
 
     await expect(
@@ -284,18 +276,16 @@ describe('TripCoverService', () => {
       organizerUserId: AUTHOR,
       photoUrl: NEW_URL,
     });
-    manager.findOne.mockImplementation(async (entity: unknown) => {
-      if (entity === TripParticipant) return { status: 'going' };
-      if (entity === TripCoverProposal) {
-        return { id: PROPOSAL_ID, url: NEW_URL, userId: MEMBER };
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT p.user_id')) {
+        return [{ userId: MEMBER, url: NEW_URL }];
       }
-      return null;
+      return [];
     });
-    dataSource.query.mockResolvedValue([]);
 
     await service.remove(MEMBER, Number(TRIP_ID), PROPOSAL_ID);
 
-    expect(storage.deletePhotoByUrl).not.toHaveBeenCalled();
+    expect(photoService.deleteByUrl).not.toHaveBeenCalled();
   });
 
   it('гость видит только обложку: предложения пусты', async () => {
@@ -349,8 +339,8 @@ describe('TripCoverService', () => {
       expect.stringContaining('DELETE FROM trip_cover_proposals'),
       [TRIP_ID, NEW_URL],
     );
-    expect(storage.deletePhotoByUrl).toHaveBeenCalledWith(OLD_URL);
-    expect(storage.deletePhotoByUrl).not.toHaveBeenCalledWith(NEW_URL);
+    expect(photoService.deleteByUrl).toHaveBeenCalledWith(OLD_URL);
+    expect(photoService.deleteByUrl).not.toHaveBeenCalledWith(NEW_URL);
     expect(events.emitPhotos).toHaveBeenCalledWith(TRIP_ID, AUTHOR);
     expect(cover.photoUrl).toBe(NEW_URL);
     expect(cover.proposals).toEqual([]);

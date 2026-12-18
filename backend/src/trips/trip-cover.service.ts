@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
 
-import { StorageService } from '../storage/storage.service';
+import { PhotoService } from '../storage/photo.service';
 import {
   CoverProposalDto,
   TripCoverDto,
@@ -16,7 +16,6 @@ import { TripCoverProposal } from './entities/trip-cover-proposal.entity';
 import { TripParticipant } from './entities/trip-participant.entity';
 import { returningRows } from './query-rows';
 import { MAX_TRIP_PHOTOS, PHOTO_LIMIT_MESSAGE } from './trip-photos.types';
-import { TripPhotosService } from './trip-photos.service';
 import { TripEventsService } from './trip-events.service';
 import type { Trip } from './entities/trip.entity';
 import { TripsService } from './trips.service';
@@ -42,8 +41,7 @@ export class TripCoverService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly trips: TripsService,
-    private readonly photos: TripPhotosService,
-    private readonly storage: StorageService,
+    private readonly photoService: PhotoService,
     private readonly events: TripEventsService,
   ) {}
 
@@ -90,21 +88,20 @@ export class TripCoverService {
       throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
     }
 
-    const processed = await this.photos.processPhotoFile(file);
-    const saved = await this.storage.saveCoverProposal(
-      trip.id,
-      proposalId,
-      processed,
-    );
+    const processed = await this.photoService.processFile(file);
+    const saved = await this.photoService.saveProcessed(processed, {
+      id: proposalId,
+      uploadedBy: userId,
+    });
 
     try {
       const inserted = returningRows<{ id: string }>(
         await this.dataSource.query(
-          `INSERT INTO trip_cover_proposals (id, trip_id, user_id, url)
+          `INSERT INTO trip_cover_proposals (id, trip_id, user_id, photo_id)
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (id) DO NOTHING
            RETURNING id`,
-          [proposalId, trip.id, userId, saved.url],
+          [proposalId, trip.id, userId, saved.id],
         ),
       );
 
@@ -116,13 +113,13 @@ export class TripCoverService {
         return this.build(userId, trip);
       }
     } catch (e) {
-      await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+      await this.photoService.deleteByUrl(saved.url).catch(() => {});
       throw e;
     }
 
     // Гонка: пока обрабатывали файл, предложение с тем же id появилось.
-    await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
-
+    // Это та же фотография, поэтому файл не удаляем — им пользуется
+    // победитель, а ответ строим по текущему состоянию.
     return this.build(userId, trip);
   }
 
@@ -141,9 +138,14 @@ export class TripCoverService {
     const trip = await this.trips.getVisibleTrip(userId, tripId);
     this.assertCompleted(trip);
 
-    const proposal = await this.dataSource.manager.findOne(TripCoverProposal, {
-      where: { id: proposalId, tripId: trip.id },
-    });
+    const proposals = (await this.dataSource.query(
+      `SELECT p.user_id AS "userId", ph.url
+         FROM trip_cover_proposals p
+         JOIN photos ph ON ph.id = p.photo_id
+        WHERE p.id = $1 AND p.trip_id = $2`,
+      [proposalId, trip.id],
+    )) as Array<{ userId: string; url: string }>;
+    const proposal = proposals[0];
 
     if (!proposal) return;
 
@@ -159,7 +161,7 @@ export class TripCoverService {
     );
 
     if (proposal.url !== trip.photoUrl) {
-      await this.storage.deletePhotoByUrl(proposal.url).catch(() => {});
+      await this.photoService.deleteByUrl(proposal.url).catch(() => {});
     }
 
     this.events.emitPhotos(String(trip.id), userId);
@@ -210,9 +212,14 @@ export class TripCoverService {
 
       const removed = returningRows<{ url: string }>(
         await manager.query(
-          `DELETE FROM trip_cover_proposals
-            WHERE trip_id = $1 AND id <> $2
-          RETURNING url`,
+          `WITH removed AS (
+             DELETE FROM trip_cover_proposals
+              WHERE trip_id = $1 AND id <> $2
+             RETURNING photo_id
+           )
+           SELECT p.url
+             FROM removed
+             JOIN photos p ON p.id = removed.photo_id`,
           [trip.id, proposalId],
         ),
       );
@@ -232,7 +239,7 @@ export class TripCoverService {
       ),
     );
     for (const url of stale) {
-      await this.storage.deletePhotoByUrl(url).catch(() => {});
+      await this.photoService.deleteByUrl(url).catch(() => {});
     }
 
     // Предложения изменились и обложка тоже: вкладка перечитывает секцию,
@@ -270,9 +277,15 @@ export class TripCoverService {
 
     const removed = returningRows<{ url: string }>(
       await this.dataSource.query(
-        `DELETE FROM trip_cover_proposals
-          WHERE trip_id = $1 AND url <> $2
-        RETURNING url`,
+        `WITH removed AS (
+           DELETE FROM trip_cover_proposals p
+            USING photos ph
+            WHERE p.trip_id = $1 AND p.photo_id = ph.id AND ph.url <> $2
+           RETURNING p.photo_id
+         )
+         SELECT ph.url
+           FROM removed
+           JOIN photos ph ON ph.id = removed.photo_id`,
         [trip.id, trip.photoUrl],
       ),
     );
@@ -280,7 +293,7 @@ export class TripCoverService {
     // Предложения больше никто не увидит — их файлы уходят с диска.
     // Файл обложки в список удалённых не попадает: он выбран.
     for (const row of removed) {
-      await this.storage.deletePhotoByUrl(row.url).catch(() => {});
+      await this.photoService.deleteByUrl(row.url).catch(() => {});
     }
 
     this.events.emitPhotos(String(trip.id), userId);
@@ -339,12 +352,13 @@ export class TripCoverService {
   ): Promise<CoverProposalDto[]> {
     const rows = (await this.dataSource.query(
       `SELECT p.id,
-              p.url,
+              ph.url,
               p.user_id     AS "userId",
               p.chosen_at   AS "chosenAt",
               u.display_name AS "displayName",
               u.avatar_url   AS "avatarUrl"
          FROM trip_cover_proposals p
+         JOIN photos ph ON ph.id = p.photo_id
          JOIN users u ON u.id = p.user_id
         WHERE p.trip_id = $1
         ORDER BY p.chosen_at DESC NULLS LAST, p.created_at ASC, p.id ASC`,
@@ -406,10 +420,11 @@ export class TripCoverService {
     proposalId: string,
   ): Promise<{ id: string; url: string } | null> {
     const rows = (await manager.query(
-      `SELECT id, url
-         FROM trip_cover_proposals
-        WHERE id = $1 AND trip_id = $2
-        FOR UPDATE`,
+      `SELECT p.id, ph.url
+         FROM trip_cover_proposals p
+         JOIN photos ph ON ph.id = p.photo_id
+        WHERE p.id = $1 AND p.trip_id = $2
+        FOR UPDATE OF p`,
       [proposalId, tripId],
     )) as Array<{ id: string; url: string }>;
 

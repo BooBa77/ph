@@ -1,7 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
 
-import type { TripAlmanacPhoto } from '../entities/trip-almanac-photo.entity';
-
 /**
  * Фото воспоминания Альманаха в ответе (12.12.2026).
  *
@@ -15,16 +13,18 @@ export class AlmanacPhotoDto {
 
   @ApiProperty({
     description: 'Публичный URL файла',
-    example: '/api/uploads/photos/almanac/1674/…/….webp',
+    example: '/api/uploads/photos/…webp',
   })
   url: string;
 
   @ApiProperty({ description: 'Слот сетки 0…9' })
   position: number;
 
-  static from(
-    photo: Pick<TripAlmanacPhoto, 'id' | 'url' | 'position'>,
-  ): AlmanacPhotoDto {
+  static from(photo: {
+    id: string;
+    url: string;
+    position: number;
+  }): AlmanacPhotoDto {
     return {
       id: photo.id,
       url: photo.url,

@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
+import { randomUUID } from 'node:crypto';
 
 import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
@@ -183,11 +184,18 @@ describe('Гео-объекты (e2e)', () => {
       null,
     );
 
+    const photo1 = randomUUID();
+    const photo2 = randomUUID();
     await dataSource.query(
-      `INSERT INTO geo_object_photos (object_id, url, sort_order)
-       VALUES ($1, '/api/uploads/photos/geo/e2e-1.webp', 0),
-              ($1, '/api/uploads/photos/geo/e2e-2.webp', 1)`,
-      [pointInsideId],
+      `INSERT INTO photos (id, url)
+       VALUES ($1, '/api/uploads/photos/geo/e2e-1.webp'),
+              ($2, '/api/uploads/photos/geo/e2e-2.webp')`,
+      [photo1, photo2],
+    );
+    await dataSource.query(
+      `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
+       VALUES ($1, $2, 0), ($1, $3, 1)`,
+      [pointInsideId, photo1, photo2],
     );
 
     // 501 точка для проверки предупреждения о слишком большом экспорте.

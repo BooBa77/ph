@@ -5,55 +5,24 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  PayloadTooLargeException,
 } from '@nestjs/common';
-import sharp from 'sharp';
 import { DataSource, type EntityManager } from 'typeorm';
 
-import {
-  ALLOWED_IMAGE_MIME_TYPES,
-  AVATAR_WEBP_QUALITY,
-  MAX_INPUT_PIXELS,
-  MAX_UPLOAD_BYTES,
-} from '../config/uploads.config';
+import { PhotoService } from '../storage/photo.service';
 import { StorageService } from '../storage/storage.service';
 import { AlmanacPhotoDto } from './dto/almanac-photo.dto';
 import { DiaryPhotoDto } from './dto/diary-photo.dto';
 import type { TripResponseDto } from './dto/trip-response.dto';
 import { TripAlmanacEntry } from './entities/trip-almanac-entry.entity';
-import { TripAlmanacPhoto } from './entities/trip-almanac-photo.entity';
 import { TripDiaryEntry } from './entities/trip-diary-entry.entity';
-import { TripDiaryPhoto } from './entities/trip-diary-photo.entity';
 import { returningRows } from './query-rows';
 import {
   MAX_DIARY_PHOTOS,
   MAX_TRIP_PHOTOS,
   PHOTO_LIMIT_MESSAGE,
-  PHOTO_SIZE,
 } from './trip-photos.types';
 import { TripEventsService } from './trip-events.service';
 import { TripsService } from './trips.service';
-
-/**
- * Понятные человеку названия форматов — для сообщения об ошибке.
- * Как у аватарок: `image/gif` пользователю ни о чём не говорит, «GIF» — да.
- */
-const FORMAT_TITLES: Record<string, string> = {
-  'image/jpeg': 'JPEG',
-  'image/png': 'PNG',
-  'image/webp': 'WebP',
-  'image/gif': 'GIF',
-  'image/svg+xml': 'SVG',
-  'image/avif': 'AVIF',
-  'image/heic': 'HEIC',
-  'image/heif': 'HEIF',
-  'image/tiff': 'TIFF',
-  'image/bmp': 'BMP',
-};
-
-const ALLOWED_TITLES = ALLOWED_IMAGE_MIME_TYPES.map(
-  (mime) => FORMAT_TITLES[mime] ?? mime,
-).join(', ');
 
 /**
  * Фотографии похода и дневника (06.12.2026).
@@ -87,6 +56,7 @@ export class TripPhotosService {
     private readonly dataSource: DataSource,
     private readonly trips: TripsService,
     private readonly storage: StorageService,
+    private readonly photoService: PhotoService,
     /**
      * Живые события похода (12.12.2026): фото воспоминания — изменение
      * Альманаха, и «Гостевая» у других участников перечитывает `GET /almanac`.
@@ -118,8 +88,10 @@ export class TripPhotosService {
       throw new ForbiddenException('Фото похода может менять только автор похода');
     }
 
-    const processed = await this.processPhotoFile(file);
-    const saved = await this.storage.saveTripPhoto(trip.id, processed);
+    const processed = await this.photoService.processFile(file);
+    const saved = await this.photoService.saveProcessed(processed, {
+      uploadedBy: userId,
+    });
 
     try {
       const rows = returningRows<{ photoUrl: string }>(
@@ -137,7 +109,7 @@ export class TripPhotosService {
       }
     } catch (e) {
       // Запись в базу не прошла — подчищаем новый файл, старый цел.
-      await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+      await this.photoService.deleteByUrl(saved.url).catch(() => {});
       throw e;
     }
 
@@ -183,8 +155,9 @@ export class TripPhotosService {
    * момент может не быть, и требовать её нельзя: человек выберет фото
    * первым и получит 404. Поэтому строка создаётся **без `entryId`**
    * (`NULL`) и привязывается при сохранении текста — там сервер видит
-   * `![alt](/api/uploads/photos/diary/<tripId>/<entryId>/<photoId>.webp)`
-   * и выставляет `entry_id`.
+   * `![alt](/api/uploads/photos/<photoId>.webp)` и выставляет `entry_id`.
+   * Старые записи со ссылкой `/photos/diary/<tripId>/<entryId>/<photoId>.webp`
+   * тоже разбираются: их адреса не менялись.
    *
    * `entryId` из запроса нужен только для адреса файла: устройство выдаёт
    * id записи заранее, поэтому URL известен до сохранения и не меняется.
@@ -211,9 +184,14 @@ export class TripPhotosService {
     await this.assertParticipant(trip.id, userId);
 
     // Быстрый путь для повтора: файл не читаем и sharp не зовём.
-    const existing = await this.dataSource.manager.findOne(TripDiaryPhoto, {
-      where: { id: photoId, tripId: trip.id },
-    });
+    const existingRows = (await this.dataSource.query(
+      `SELECT d.id, d.user_id AS "userId", p.url
+         FROM trip_diary_photos d
+         JOIN photos p ON p.id = d.photo_id
+        WHERE d.id = $1 AND d.trip_id = $2`,
+      [photoId, trip.id],
+    )) as Array<{ id: string; userId: string; url: string }>;
+    const existing = existingRows[0];
     if (existing) {
       if (existing.userId !== userId) {
         throw new ForbiddenException('Это фото добавил другой участник');
@@ -239,23 +217,21 @@ export class TripPhotosService {
     // Заодно убираем брошенные черновики: они занимают место и лимит.
     await this.sweepAbandonedDiaryPhotos(trip.id, userId);
 
-    const processed = await this.processPhotoFile(file);
-    const saved = await this.storage.saveDiaryPhoto(
-      trip.id,
-      entryId,
-      photoId,
-      processed,
-    );
+    const processed = await this.photoService.processFile(file);
+    const saved = await this.photoService.saveProcessed(processed, {
+      id: photoId,
+      uploadedBy: userId,
+    });
 
     try {
-      const inserted = returningRows<{ id: string; url: string }>(
+      const inserted = returningRows<{ id: string }>(
         await this.dataSource.query(
           `INSERT INTO trip_diary_photos
-             (id, trip_id, entry_id, user_id, url, position)
-           VALUES ($1, $2, NULL, $3, $4, 0)
+             (id, trip_id, entry_id, draft_entry_id, user_id, photo_id, position)
+           VALUES ($1, $2, NULL, $3, $4, $5, 0)
            ON CONFLICT (id) DO NOTHING
-           RETURNING id, url`,
-          [photoId, trip.id, userId, saved.url],
+           RETURNING id`,
+          [photoId, trip.id, entryId, userId, saved.id],
         ),
       );
 
@@ -269,29 +245,32 @@ export class TripPhotosService {
           userId,
           entryId,
           photoId,
-          inserted[0].url,
+          saved.url,
         );
 
         return DiaryPhotoDto.from({
           id: inserted[0].id,
-          url: inserted[0].url,
+          url: saved.url,
         });
       }
     } catch (e) {
-      await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+      await this.photoService.deleteByUrl(saved.url).catch(() => {});
       throw e;
     }
 
     // Гонка: пока мы обрабатывали файл, фото с тем же id успело появиться.
-    // Свой файл не нужен — сервер уже отдал адрес прежнего.
-    await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+    // Это та же фотография (имя файла совпадает с id), поэтому не удаляем
+    // её — сервер отдаёт адрес победителя.
+    const racedRows = (await this.dataSource.query(
+      `SELECT d.id, p.url
+         FROM trip_diary_photos d
+         JOIN photos p ON p.id = d.photo_id
+        WHERE d.id = $1 AND d.trip_id = $2`,
+      [photoId, trip.id],
+    )) as Array<{ id: string; url: string }>;
+    if (!racedRows[0]) throw new BadRequestException('Не удалось сохранить фото');
 
-    const raced = await this.dataSource.manager.findOne(TripDiaryPhoto, {
-      where: { id: photoId, tripId: trip.id },
-    });
-    if (!raced) throw new BadRequestException('Не удалось сохранить фото');
-
-    return DiaryPhotoDto.from(raced);
+    return DiaryPhotoDto.from(racedRows[0]);
   }
 
   /**
@@ -318,11 +297,18 @@ export class TripPhotosService {
     photoIds: readonly string[],
   ): Promise<string[]> {
     const rows = (await manager.query(
-      `SELECT id, entry_id AS "entryId", url
-         FROM trip_diary_photos
-        WHERE trip_id = $1 AND user_id = $2`,
+      `SELECT d.id, d.entry_id AS "entryId",
+              d.draft_entry_id AS "draftEntryId", p.url
+         FROM trip_diary_photos d
+         JOIN photos p ON p.id = d.photo_id
+        WHERE d.trip_id = $1 AND d.user_id = $2`,
       [tripId, userId],
-    )) as Array<{ id: string; entryId: string | null; url: string }>;
+    )) as Array<{
+      id: string;
+      entryId: string | null;
+      draftEntryId: string | null;
+      url: string;
+    }>;
 
     const belongs = new Set(
       rows
@@ -330,7 +316,8 @@ export class TripPhotosService {
           (row) =>
             row.entryId === entryId ||
             (row.entryId === null &&
-              this.photoEntryOf(row.url) === entryId),
+              (row.draftEntryId === entryId ||
+                this.photoEntryOf(row.url) === entryId)),
         )
         .map((row) => row.id),
     );
@@ -350,7 +337,7 @@ export class TripPhotosService {
     for (const [slot, id] of keep.entries()) {
       await manager.query(
         `UPDATE trip_diary_photos
-            SET entry_id = $1, position = $2
+            SET entry_id = $1, draft_entry_id = NULL, position = $2
           WHERE id = $3 AND trip_id = $4 AND user_id = $5`,
         [entryId, slot, id, tripId, userId],
       );
@@ -375,10 +362,15 @@ export class TripPhotosService {
   ): Promise<void> {
     const rows = returningRows<{ url: string }>(
       await this.dataSource.query(
-        `DELETE FROM trip_diary_photos
-          WHERE trip_id = $1 AND user_id = $2 AND entry_id IS NULL
-            AND created_at < now() - interval '24 hours'
-        RETURNING url`,
+        `WITH removed AS (
+           DELETE FROM trip_diary_photos
+            WHERE trip_id = $1 AND user_id = $2 AND entry_id IS NULL
+              AND created_at < now() - interval '24 hours'
+           RETURNING photo_id
+         )
+         SELECT p.url
+           FROM removed
+           JOIN photos p ON p.id = removed.photo_id`,
         [tripId, userId],
       ),
     );
@@ -397,8 +389,15 @@ export class TripPhotosService {
     const ids: string[] = [];
 
     for (const match of body.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
-      const parsed = this.storage.parseDiaryPhotoUrl(match[1] as string);
-      if (parsed) ids.push(parsed.photoId);
+      const url = match[1] as string;
+      const legacy = this.storage.parseDiaryPhotoUrl(url);
+      if (legacy) {
+        ids.push(legacy.photoId);
+        continue;
+      }
+      // Новые фото лежат в общем складе: `<prefix>/<uuid>.webp`.
+      const shared = this.storage.parsePhotoUrl(url);
+      if (shared) ids.push(shared.photoId);
     }
 
     return ids;
@@ -425,9 +424,14 @@ export class TripPhotosService {
 
     const rows = returningRows<{ url: string }>(
       await this.dataSource.query(
-        `DELETE FROM trip_diary_photos
-          WHERE id = $1 AND trip_id = $2 AND user_id = $3
-        RETURNING url`,
+        `WITH removed AS (
+           DELETE FROM trip_diary_photos
+            WHERE id = $1 AND trip_id = $2 AND user_id = $3
+           RETURNING photo_id
+         )
+         SELECT p.url
+           FROM removed
+           JOIN photos p ON p.id = removed.photo_id`,
         [photoId, trip.id, userId],
       ),
     );
@@ -470,9 +474,14 @@ export class TripPhotosService {
     }
 
     // Быстрый путь для повтора: файл не читаем и sharp не зовём.
-    const existing = await this.dataSource.manager.findOne(TripAlmanacPhoto, {
-      where: { id: photoId, tripId: trip.id },
-    });
+    const existingRows = (await this.dataSource.query(
+      `SELECT a.id, a.user_id AS "userId", a.position, p.url
+         FROM trip_almanac_photos a
+         JOIN photos p ON p.id = a.photo_id
+        WHERE a.id = $1 AND a.trip_id = $2`,
+      [photoId, trip.id],
+    )) as Array<{ id: string; userId: string; position: number; url: string }>;
+    const existing = existingRows[0];
     if (existing) {
       if (existing.userId !== userId) {
         throw new ForbiddenException('Это фото добавил другой участник');
@@ -486,13 +495,11 @@ export class TripPhotosService {
       throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
     }
 
-    const processed = await this.processPhotoFile(file);
-    const saved = await this.storage.saveAlmanacPhoto(
-      trip.id,
-      entryId,
-      photoId,
-      processed,
-    );
+    const processed = await this.photoService.processFile(file);
+    const saved = await this.photoService.saveProcessed(processed, {
+      id: photoId,
+      uploadedBy: userId,
+    });
 
     try {
       // «Первый свободный слот» — чтение плюс вставка; гонка двух вкладок
@@ -503,16 +510,15 @@ export class TripPhotosService {
 
         const inserted = returningRows<{
           id: string;
-          url: string;
           position: number;
         }>(
           await this.dataSource.query(
             `INSERT INTO trip_almanac_photos
-               (id, trip_id, entry_id, user_id, url, position)
+               (id, trip_id, entry_id, user_id, photo_id, position)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT DO NOTHING
-             RETURNING id, url, position`,
-            [photoId, trip.id, entryId, userId, saved.url, slot],
+             RETURNING id, position`,
+            [photoId, trip.id, entryId, userId, saved.id, slot],
           ),
         );
 
@@ -521,15 +527,19 @@ export class TripPhotosService {
           // «Гостевая» должна перечитать альманах без перезагрузки.
           this.events.emitAlmanac(String(trip.id), userId);
 
-          return AlmanacPhotoDto.from(inserted[0]);
+          return AlmanacPhotoDto.from({
+            id: inserted[0].id,
+            url: saved.url,
+            position: inserted[0].position,
+          });
         }
       }
     } catch (e) {
-      await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+      await this.photoService.deleteByUrl(saved.url).catch(() => {});
       throw e;
     }
 
-    await this.storage.deletePhotoByUrl(saved.url).catch(() => {});
+    await this.photoService.deleteByUrl(saved.url).catch(() => {});
     throw new BadRequestException(PHOTO_LIMIT_MESSAGE);
   }
 
@@ -548,9 +558,14 @@ export class TripPhotosService {
 
     const rows = returningRows<{ url: string }>(
       await this.dataSource.query(
-        `DELETE FROM trip_almanac_photos
-          WHERE id = $1 AND trip_id = $2 AND user_id = $3
-        RETURNING url`,
+        `WITH removed AS (
+           DELETE FROM trip_almanac_photos
+            WHERE id = $1 AND trip_id = $2 AND user_id = $3
+           RETURNING photo_id
+         )
+         SELECT p.url
+           FROM removed
+           JOIN photos p ON p.id = removed.photo_id`,
         [photoId, trip.id, userId],
       ),
     );
@@ -572,9 +587,11 @@ export class TripPhotosService {
     entryId: string,
   ): Promise<string[]> {
     const rows = (await this.dataSource.query(
-      `SELECT url FROM trip_almanac_photos
-        WHERE trip_id = $1 AND entry_id = $2
-        ORDER BY position ASC`,
+      `SELECT p.url
+         FROM trip_almanac_photos a
+         JOIN photos p ON p.id = a.photo_id
+        WHERE a.trip_id = $1 AND a.entry_id = $2
+        ORDER BY a.position ASC`,
       [tripId, entryId],
     )) as Array<{ url: string }>;
 
@@ -616,9 +633,14 @@ export class TripPhotosService {
   ): Promise<string[]> {
     const rows = returningRows<{ url: string }>(
       await manager.query(
-        `DELETE FROM trip_diary_photos
-          WHERE entry_id = $1 AND trip_id = $2
-        RETURNING url`,
+        `WITH removed AS (
+           DELETE FROM trip_diary_photos
+            WHERE entry_id = $1 AND trip_id = $2
+           RETURNING photo_id
+         )
+         SELECT p.url
+           FROM removed
+           JOIN photos p ON p.id = removed.photo_id`,
         [entryId, tripId],
       ),
     );
@@ -660,11 +682,6 @@ export class TripPhotosService {
     return Number(rows[0]?.count ?? 0);
   }
 
-  /** Какой записи принадлежит файл по URL: id записи вшит в путь. */
-  private photoEntryOf(url: string): string | null {
-    return this.storage.parseDiaryPhotoUrl(url)?.entryId ?? null;
-  }
-
   /**
    * Привязать только что загруженное фото, если запись уже есть.
    *
@@ -696,10 +713,15 @@ export class TripPhotosService {
 
     await this.dataSource.query(
       `UPDATE trip_diary_photos
-          SET entry_id = $1, position = $2
+          SET entry_id = $1, draft_entry_id = NULL, position = $2
         WHERE id = $3 AND trip_id = $4 AND user_id = $5`,
       [entryId, slot, photoId, tripId, userId],
     );
+  }
+
+  /** Старые URL дневника хранили id записи в пути: нужен для переноса. */
+  private photoEntryOf(url: string): string | null {
+    return this.storage.parseDiaryPhotoUrl(url)?.entryId ?? null;
   }
 
   /**
@@ -724,45 +746,6 @@ export class TripPhotosService {
     }
   }
 
-  /** Проверить файл и привести его к квадрату 400×400 WebP q85. */
-  async processPhotoFile(
-    file: Express.Multer.File | undefined,
-  ): Promise<Buffer> {
-    if (!file || !file.buffer) {
-      throw new BadRequestException('Файл не передан');
-    }
-
-    if (file.size > MAX_UPLOAD_BYTES) {
-      const megabytes = Math.round(MAX_UPLOAD_BYTES / (1024 * 1024));
-      throw new PayloadTooLargeException(
-        `Файл больше ${megabytes} МБ. Выбери фото поменьше.`,
-      );
-    }
-
-    const allowed = ALLOWED_IMAGE_MIME_TYPES as readonly string[];
-    if (!allowed.includes(file.mimetype)) {
-      const title = FORMAT_TITLES[file.mimetype] ?? file.mimetype;
-      throw new BadRequestException(
-        `Формат ${title} не поддерживается. Допустимы ${ALLOWED_TITLES}.`,
-      );
-    }
-
-    try {
-      return await sharp(file.buffer, { limitInputPixels: MAX_INPUT_PIXELS })
-        .rotate()
-        .resize(PHOTO_SIZE, PHOTO_SIZE, {
-          fit: 'cover',
-          position: 'centre',
-        })
-        .webp({ quality: AVATAR_WEBP_QUALITY })
-        .toBuffer();
-    } catch {
-      throw new BadRequestException(
-        `Не удалось прочитать изображение. Допустимы ${ALLOWED_TITLES}.`,
-      );
-    }
-  }
-
   /**
    * Удалить прежний файл. Ошибка не пробрасывается: фото уже новое,
    * а мусор в томе — не повод отвечать 500. Но и молчать нельзя.
@@ -776,7 +759,7 @@ export class TripPhotosService {
     }
 
     try {
-      await this.storage.deletePhotoByUrl(url);
+      await this.photoService.deleteByUrl(url);
     } catch (e) {
       this.logger.error(`Не удалось удалить фото ${url}: ${String(e)}`);
     }

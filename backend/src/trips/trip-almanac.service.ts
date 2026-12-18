@@ -615,10 +615,11 @@ export class TripAlmanacService {
      * поля `photos` нет вовсе: их фото остаются личными.
      */
     const photoRows = (await manager.query(
-      `SELECT id, entry_id AS "entryId", url, position
-         FROM trip_almanac_photos
-        WHERE trip_id = $1
-        ORDER BY position ASC, id ASC`,
+      `SELECT a.id, a.entry_id AS "entryId", p.url, a.position
+         FROM trip_almanac_photos a
+         JOIN photos p ON p.id = a.photo_id
+        WHERE a.trip_id = $1
+        ORDER BY a.position ASC, a.id ASC`,
       [tripId],
     )) as Array<{
       id: string;

@@ -12,6 +12,7 @@ import {
 import { TripDiaryEntry } from './trip-diary-entry.entity';
 import { Trip } from './trip.entity';
 import { User } from '../../users/entities/user.entity';
+import { Photo } from '../../storage/entities/photo.entity';
 import { MAX_DIARY_PHOTOS } from '../trip-photos.types';
 
 /**
@@ -40,6 +41,7 @@ import { MAX_DIARY_PHOTOS } from '../trip-photos.types';
  */
 @Entity('trip_diary_photos')
 @Index('IDX_trip_diary_photos_entry_position', ['entryId', 'position'])
+@Index('IDX_trip_diary_photos_photo', ['photoId'])
 @Check(
   'chk_trip_diary_photos_position',
   `"position" BETWEEN 0 AND ${MAX_DIARY_PHOTOS - 1}`,
@@ -62,6 +64,16 @@ export class TripDiaryPhoto {
   @Column({ name: 'entry_id', type: 'uuid', nullable: true })
   entryId: string | null;
 
+  /**
+   * Запись, для которой фото загрузили до её появления.
+   *
+   * Нужна, потому что новый адрес общего склада не содержит id записи:
+   * без неё черновик нельзя отличить от фото для другой записи того же
+   * автора. После привязки очищается.
+   */
+  @Column({ name: 'draft_entry_id', type: 'uuid', nullable: true })
+  draftEntryId: string | null;
+
   @ManyToOne(() => TripDiaryEntry, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({
     name: 'entry_id',
@@ -80,9 +92,16 @@ export class TripDiaryPhoto {
   })
   user: User;
 
-  /** Публичный URL файла в томе `ph_uploads`. */
-  @Column({ type: 'text' })
-  url: string;
+  /** Ссылка на общий фотосклад; URL живёт в `photos`. */
+  @Column({ name: 'photo_id', type: 'uuid' })
+  photoId: string;
+
+  @ManyToOne(() => Photo, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_trip_diary_photos_photo',
+  })
+  photo: Photo;
 
   /** Служебный слот 0…9: порядок задаёт текст записи. */
   @Column({ type: 'smallint' })

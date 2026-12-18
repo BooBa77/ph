@@ -42,12 +42,13 @@ export const UPLOADS_URL_PREFIX = '/api/uploads';
 export const AVATARS_DIR = 'avatars';
 
 /**
- * Подкаталог для фотографий походов и дневников (06.12.2026).
+ * Подкаталог фотографий (06.12.2026; единый склад с 18.12.2026).
  *
- * Раскладка: `photos/trips/<tripId>/<uuid>.webp` — фото похода,
- * `photos/diary/<tripId>/<entryId>/<photoId>.webp` — фото записи дневника.
- * Отдельно от `avatars`, чтобы уборка и бэкап могли различать домены,
- * а проверки путей не путали аватарку с фото.
+ * Новые постоянные фото 400×400 лежат плоско:
+ * `photos/<photoId>.webp` — для гео-объектов, чатов, походов и дневников.
+ * Старые адреса с подкаталогами (`trips/`, `diary/`, `almanac/`, `covers/`,
+ * `geo/`) остаются как были: ссылки из уже записанных строк не меняются.
+ * Отдельно от `avatars`, чтобы уборка и бэкап различали домены.
  */
 export const PHOTOS_DIR = 'photos';
 
@@ -135,8 +136,9 @@ export const MAX_INPUT_PIXELS = 50_000_000;
 export const AVATAR_URL_PREFIX = `${UPLOADS_URL_PREFIX}/${AVATARS_DIR}`;
 
 /**
- * Публичный префикс URL фотографий — то, что уходит в `trips.photo_url`
- * и `trip_diary_photos.url`. Дальше путь достраивается по домену:
- * `trips/<tripId>/<uuid>.webp` или `diary/<tripId>/<entryId>/<photoId>.webp`.
+ * Публичный префикс URL фотографий — то, что уходит в `photos.url`.
+ * Новые фото: `<prefix>/<uuid>.webp`; старые адреса с доменными
+ * подкаталогами (`trips/`, `diary/`, `almanac/`, `covers/`, `geo/`)
+ * продолжают раздаваться и удаляться по тем же правилам.
  */
 export const PHOTO_URL_PREFIX = `${UPLOADS_URL_PREFIX}/${PHOTOS_DIR}`;

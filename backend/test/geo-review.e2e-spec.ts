@@ -211,7 +211,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     );
     expect(response.body.properties.photos).toHaveLength(1);
     expect(response.body.properties.photos[0]).toMatch(
-      /^\/api\/uploads\/photos\/geo\//,
+      /^\/api\/uploads\/photos\/[0-9a-f-]{36}\.webp$/,
     );
     expect(response.body.properties.review).toMatchObject({
       round: 1,

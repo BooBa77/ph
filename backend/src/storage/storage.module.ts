@@ -1,4 +1,7 @@
 import { Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { PhotoService } from './photo.service';
+import { Photo } from './entities/photo.entity';
 import { StorageService } from './storage.service';
 import { UPLOADS_DIR } from '../config/uploads.config';
 
@@ -35,7 +38,8 @@ export class StorageInitService implements OnModuleInit {
  * а зависимости у них общие — каталог, права, проверка путей.
  */
 @Module({
-  providers: [StorageService, StorageInitService],
-  exports: [StorageService],
+  imports: [TypeOrmModule.forFeature([Photo])],
+  providers: [StorageService, PhotoService, StorageInitService],
+  exports: [StorageService, PhotoService],
 })
 export class StorageModule {}

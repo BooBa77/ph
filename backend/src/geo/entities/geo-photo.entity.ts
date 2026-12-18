@@ -5,9 +5,9 @@ import {
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
-  Unique,
 } from 'typeorm';
 
+import { Photo } from '../../storage/entities/photo.entity';
 import { GeoFeature } from './geo-feature.entity';
 
 /**
@@ -19,7 +19,9 @@ import { GeoFeature } from './geo-feature.entity';
  */
 @Entity('geo_object_photos')
 @Index('IDX_geo_object_photos_object', ['objectId'])
-@Unique('UQ_geo_object_photos_object_url', ['objectId', 'url'])
+@Index('UQ_geo_object_photos_object_photo', ['objectId', 'photoId'], {
+  unique: true,
+})
 export class GeoPhoto {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -36,9 +38,16 @@ export class GeoPhoto {
   })
   object: GeoFeature;
 
-  /** Публичный путь файла, например `/api/uploads/photos/geo/hut.webp`. */
-  @Column({ type: 'varchar', length: 500 })
-  url: string;
+  /** Ссылка на общий фотосклад. */
+  @Column({ name: 'photo_id', type: 'uuid' })
+  photoId: string;
+
+  @ManyToOne(() => Photo, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_geo_object_photos_photo',
+  })
+  photo: Photo;
 
   /** Порядок показа; меньше — раньше. */
   @Column({ name: 'sort_order', type: 'integer', default: 0 })

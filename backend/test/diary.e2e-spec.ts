@@ -720,9 +720,7 @@ describe('Дневник похода (e2e)', () => {
 
     expect(uploaded.body).toMatchObject({ id: photoId, position: 0 });
     expect(uploaded.body.url).toMatch(
-      new RegExp(
-        `^/api/uploads/photos/almanac/${almanacTripId}/${memory.id}/${photoId}\\.webp$`,
-      ),
+      new RegExp(`^/api/uploads/photos/${photoId}\\.webp$`),
     );
 
     // Файл отдаётся статикой и действительно картинка.
@@ -765,16 +763,24 @@ describe('Дневник похода (e2e)', () => {
     );
 
     for (let slot = 0; slot < 10; slot += 1) {
+      const fakePhotoId = randomUUID();
+      await dataSource.query(
+        `INSERT INTO photos (id, url) VALUES ($1, $2)`,
+        [
+          fakePhotoId,
+          `/api/uploads/photos/almanac/${almanacTripId}/${limitMemory.id}/fake-${slot}.webp`,
+        ],
+      );
       await dataSource.query(
         `INSERT INTO trip_almanac_photos
-           (id, trip_id, entry_id, user_id, url, position)
+           (id, trip_id, entry_id, user_id, photo_id, position)
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [
-          randomUUID(),
+          fakePhotoId,
           almanacTripId,
           limitMemory.id,
           organizerId,
-          `/api/uploads/photos/almanac/${almanacTripId}/${limitMemory.id}/fake-${slot}.webp`,
+          fakePhotoId,
           slot,
         ],
       );

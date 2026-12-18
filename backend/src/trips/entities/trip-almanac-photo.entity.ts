@@ -12,6 +12,7 @@ import {
 import { TripAlmanacEntry } from './trip-almanac-entry.entity';
 import { Trip } from './trip.entity';
 import { User } from '../../users/entities/user.entity';
+import { Photo } from '../../storage/entities/photo.entity';
 import { MAX_DIARY_PHOTOS } from '../trip-photos.types';
 
 /**
@@ -40,6 +41,7 @@ import { MAX_DIARY_PHOTOS } from '../trip-photos.types';
   unique: true,
 })
 @Index('IDX_trip_almanac_photos_trip_user', ['tripId', 'userId'])
+@Index('IDX_trip_almanac_photos_photo', ['photoId'])
 @Check(
   'chk_trip_almanac_photos_position',
   `"position" BETWEEN 0 AND ${MAX_DIARY_PHOTOS - 1}`,
@@ -78,9 +80,16 @@ export class TripAlmanacPhoto {
   })
   user: User;
 
-  /** Публичный URL файла в томе `ph_uploads`. */
-  @Column({ type: 'text' })
-  url: string;
+  /** Ссылка на общий фотосклад; URL живёт в `photos`. */
+  @Column({ name: 'photo_id', type: 'uuid' })
+  photoId: string;
+
+  @ManyToOne(() => Photo, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_trip_almanac_photos_photo',
+  })
+  photo: Photo;
 
   /** Слот сетки 0…9; выдаётся первым свободным. */
   @Column({ type: 'smallint' })

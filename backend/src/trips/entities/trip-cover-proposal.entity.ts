@@ -10,6 +10,7 @@ import {
 
 import { Trip } from './trip.entity';
 import { User } from '../../users/entities/user.entity';
+import { Photo } from '../../storage/entities/photo.entity';
 
 /**
  * Предложение обложки похода (12.12.2026).
@@ -25,6 +26,7 @@ import { User } from '../../users/entities/user.entity';
  */
 @Entity('trip_cover_proposals')
 @Index('IDX_trip_cover_proposals_trip', ['tripId'])
+@Index('IDX_trip_cover_proposals_photo', ['photoId'])
 export class TripCoverProposal {
   @PrimaryColumn({ type: 'uuid' })
   id: string;
@@ -49,8 +51,16 @@ export class TripCoverProposal {
   })
   user: User;
 
-  @Column({ type: 'text' })
-  url: string;
+  /** Ссылка на общий фотосклад; URL живёт в `photos`. */
+  @Column({ name: 'photo_id', type: 'uuid' })
+  photoId: string;
+
+  @ManyToOne(() => Photo, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_trip_cover_proposals_photo',
+  })
+  photo: Photo;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

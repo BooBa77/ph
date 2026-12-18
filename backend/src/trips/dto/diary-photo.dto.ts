@@ -1,7 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
 
-import type { TripDiaryPhoto } from '../entities/trip-diary-photo.entity';
-
 /**
  * Фото дневника в ответе сервера (06.12.2026, переработано 07.12.2026).
  *
@@ -17,11 +15,11 @@ export class DiaryPhotoDto {
 
   @ApiProperty({
     description: 'Публичный URL файла',
-    example: '/api/uploads/photos/diary/1674/…/….webp',
+    example: '/api/uploads/photos/…webp',
   })
   url: string;
 
-  static from(photo: Pick<TripDiaryPhoto, 'id' | 'url'>): DiaryPhotoDto {
+  static from(photo: { id: string; url: string }): DiaryPhotoDto {
     return {
       id: photo.id,
       url: photo.url,

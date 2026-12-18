@@ -12,10 +12,10 @@ import { DataSource, type EntityManager } from 'typeorm';
 import sharp from 'sharp';
 
 import {
-  ALLOWED_IMAGE_MIME_TYPES,
   MAX_INPUT_PIXELS,
   MAX_UPLOAD_BYTES,
 } from '../config/uploads.config';
+import { PhotoService } from '../storage/photo.service';
 import { StorageService } from '../storage/storage.service';
 import { USER_GROUP, UserGroupsService } from '../users/user-groups.service';
 import { ConversationEventsService } from '../trips/conversation-events.service';
@@ -62,20 +62,8 @@ const REVIEW_SWEEP_MS = 5 * 60 * 1000;
 const GEO_MESSAGE_LIMIT = 200;
 const GEO_MESSAGE_MAX_LENGTH = 2000;
 
-/**
- * Предел фото у одного трека и параметры их обработки.
- *
- * С 16.12.2026 новые фото ужимаются до 400×225 (WebP q82) с сохранением
- * пропорций (`fit: inside`, без обрезки): фото тропы в карточке — превью,
- * а не полноразмерная фотография, и место в upload-хранилище дороже.
- */
+/** Предел фото у одного трека. */
 const MAX_GEO_PHOTOS = 10;
-const GEO_PHOTO_MAX_WIDTH = 400;
-const GEO_PHOTO_MAX_HEIGHT = 225;
-const GEO_PHOTO_QUALITY = 82;
-
-/** Тексты ошибок формата — как у фото походов, чтобы человек понял. */
-const ALLOWED_PHOTO_TITLES = 'JPEG, PNG, WebP';
 
 /** Код линейного типа «Лыжня»: к нему применяется сезонный фильтр. */
 export const SKI_TYPE_CODE = 'ski_track';
@@ -343,6 +331,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly dataSource: DataSource,
     private readonly storage: StorageService,
+    private readonly photoService: PhotoService,
     private readonly groups: UserGroupsService,
     private readonly notifications: NotificationsService,
     private readonly events: ConversationEventsService,
@@ -576,8 +565,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const processedPhotos = await Promise.all([
-      ...(kmzPhoto ? [this.processPhoto(this.kmzPhotoFile(kmzPhoto))] : []),
-      ...photoFiles.map((file) => this.processPhoto(file)),
+      ...(kmzPhoto
+        ? [this.photoService.processFile(this.kmzPhotoFile(kmzPhoto))]
+        : []),
+      ...photoFiles.map((file) => this.photoService.processFile(file)),
     ]);
 
     const authorName = await this.userName(this.dataSource.manager, userId);
@@ -609,12 +600,15 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
         let sortOrder = 0;
         for (const buffer of processedPhotos) {
-          const saved = await this.storage.saveGeoPhoto(createdId, buffer);
+          const saved = await this.photoService.saveProcessed(buffer, {
+            uploadedBy: userId,
+            manager,
+          });
           savedPhotoUrls.push(saved.url);
           await manager.query(
-            `INSERT INTO geo_object_photos (object_id, url, sort_order)
+            `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
              VALUES ($1, $2, $3)`,
-            [createdId, saved.url, sortOrder],
+            [createdId, saved.id, sortOrder],
           );
           sortOrder += 1;
         }
@@ -662,7 +656,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (error) {
       for (const url of savedPhotoUrls) {
-        await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
       }
       throw error;
     }
@@ -781,7 +775,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const processedPhotos = await Promise.all(
-      newPhotoFiles.map((file) => this.processPhoto(file)),
+      newPhotoFiles.map((file) => this.photoService.processFile(file)),
     );
 
     const actorName = await this.userName(this.dataSource.manager, userId);
@@ -804,9 +798,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
         if (removePhotoIds.length > 0) {
           const removed = await manager.query(
-            `DELETE FROM geo_object_photos
-              WHERE object_id = $1 AND id = ANY($2::bigint[])
-            RETURNING url`,
+            `WITH removed AS (
+               DELETE FROM geo_object_photos
+                WHERE object_id = $1 AND id = ANY($2::bigint[])
+               RETURNING photo_id
+             )
+             SELECT p.url
+               FROM removed
+               JOIN photos p ON p.id = removed.photo_id`,
             [id, removePhotoIds],
           );
           removedPhotoUrls.push(
@@ -849,12 +848,15 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           if (createdPhotoObjectId(id) === null) {
             throw new BadRequestException('Некорректный id трека');
           }
-          const saved = await this.storage.saveGeoPhoto(id, buffer);
+          const saved = await this.photoService.saveProcessed(buffer, {
+            uploadedBy: userId,
+            manager,
+          });
           savedPhotoUrls.push(saved.url);
           await manager.query(
-            `INSERT INTO geo_object_photos (object_id, url, sort_order)
+            `INSERT INTO geo_object_photos (object_id, photo_id, sort_order)
              VALUES ($1, $2, $3)`,
-            [id, saved.url, sortOrder],
+            [id, saved.id, sortOrder],
           );
           sortOrder += 1;
         }
@@ -911,13 +913,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (error) {
       for (const url of savedPhotoUrls) {
-        await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
       }
       throw error;
     }
 
     for (const url of removedPhotoUrls) {
-      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
 
     return this.getObject(id);
@@ -1072,7 +1074,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       }
 
       const photos = await manager.query(
-        `SELECT url FROM geo_object_photos WHERE object_id = $1`,
+        `SELECT p.url
+           FROM geo_object_photos g
+           JOIN photos p ON p.id = g.photo_id
+          WHERE g.object_id = $1`,
         [id],
       );
       photoUrls.push(...(photos as Array<{ url: string }>).map((p) => p.url));
@@ -1109,7 +1114,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     });
 
     for (const url of photoUrls) {
-      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
   }
@@ -1240,7 +1245,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     });
 
     for (const url of photoUrls) {
-      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
   }
@@ -1328,7 +1333,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     });
 
     for (const url of photoUrls) {
-      await this.storage.deletePhotoByUrl(url).catch(() => undefined);
+      await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
   }
@@ -1524,7 +1529,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     },
   ): Promise<string[]> {
     const photos = await manager.query(
-      `SELECT url FROM geo_object_photos WHERE object_id = $1`,
+      `SELECT p.url
+         FROM geo_object_photos g
+         JOIN photos p ON p.id = g.photo_id
+        WHERE g.object_id = $1`,
       [params.id],
     );
     params.photoUrls.push(
@@ -2038,11 +2046,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const ids = rows.map((row) => row.id);
     const photos = await this.dataSource.query<PhotoRow[]>(
       `
-      SELECT "id"::text AS "id", "object_id"::text AS "object_id",
-             "url", "sort_order"
-        FROM "geo_object_photos"
-       WHERE "object_id" = ANY($1::bigint[])
-       ORDER BY "object_id", "sort_order", "id"
+      SELECT "gop"."id"::text AS "id",
+             "gop"."object_id"::text AS "object_id",
+             "p"."url" AS "url",
+             "gop"."sort_order" AS "sort_order"
+        FROM "geo_object_photos" "gop"
+        JOIN "photos" "p" ON "p"."id" = "gop"."photo_id"
+       WHERE "gop"."object_id" = ANY($1::bigint[])
+       ORDER BY "gop"."object_id", "gop"."sort_order", "gop"."id"
     `,
       [ids],
     );
@@ -2339,41 +2350,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     } as Express.Multer.File;
   }
 
-
-  private async processPhoto(file: Express.Multer.File): Promise<Buffer> {
-    if (!file || !file.buffer) {
-      throw new BadRequestException('Файл фото не передан');
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      const megabytes = Math.round(MAX_UPLOAD_BYTES / (1024 * 1024));
-      throw new PayloadTooLargeException(
-        `Фото больше ${megabytes} МБ. Выберите файл поменьше.`,
-      );
-    }
-    const allowed = ALLOWED_IMAGE_MIME_TYPES as readonly string[];
-    if (!allowed.includes(file.mimetype)) {
-      throw new BadRequestException(
-        `Формат ${file.mimetype} не поддерживается. Допустимы ${ALLOWED_PHOTO_TITLES}.`,
-      );
-    }
-
-    try {
-      return await sharp(file.buffer, { limitInputPixels: MAX_INPUT_PIXELS })
-        .rotate()
-        .resize({
-          width: GEO_PHOTO_MAX_WIDTH,
-          height: GEO_PHOTO_MAX_HEIGHT,
-          fit: 'inside',
-          withoutEnlargement: true,
-        })
-        .webp({ quality: GEO_PHOTO_QUALITY })
-        .toBuffer();
-    } catch {
-      throw new BadRequestException(
-        `Не удалось прочитать изображение. Допустимы ${ALLOWED_PHOTO_TITLES}.`,
-      );
-    }
-  }
 
   /** До трёх случайных топографов, кроме автора трека. */
   private async pickAssignees(
