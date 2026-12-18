@@ -826,7 +826,7 @@ watch(
                 class="accent-primary"
                 data-test="tracks-add-source-file"
               />
-              GPX/KML-файл
+              GPX/KMZ-файл
             </label>
             <label class="inline-flex cursor-pointer items-center gap-1.5">
               <input
@@ -852,7 +852,7 @@ watch(
               data-test="tracks-add-gpx"
               @click="pickGpx"
             >
-              Выбрать GPX/KML-файл
+              Выбрать GPX/KMZ-файл
             </button>
             <input
               ref="gpxInput"

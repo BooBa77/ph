@@ -7,10 +7,9 @@ import {
   approveGeoObjectTrack,
   createGeoObjectTrack,
   downloadGeoGpx,
-  downloadGeoKml,
+  downloadGeoKmz,
   downloadGeoLayered,
   getGeoObject,
-  inspectGeoKmz,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
@@ -31,15 +30,43 @@ import {
   defaultSelectedTypeCodes,
 } from '@/utils/geo-tracks'
 import { toSquarePhoto } from '@/utils/photo'
+import {
+  buildTrackKml,
+  isZipFile,
+  parseKmlFile,
+  parseKmzFile,
+  type KmzPoint,
+  type ParsedLocalTrack,
+} from '@/utils/kmz'
 import type {
   GeoBbox,
   GeoFeature,
-  GeoKmzInspectPhoto,
   GeoMessage,
-  GeoPhotoItem,
   GeoSeason,
   GeoType,
 } from '@/types/geo'
+
+/** Кандидат в единственное фото объекта на форме. */
+interface PhotoCandidate {
+  key: string
+  kind: 'existing' | 'manual' | 'file'
+  name: string
+  src: string
+  /** Готовый квадрат (manual) или исходник из KMZ (file). */
+  file?: File
+  existingId?: string
+  /** Ручное фото уже приведено к 400×400 на клиенте. */
+  prepared: boolean
+  /** `src` — временный object URL, его надо освободить. */
+  revokeUrl: boolean
+}
+
+/** Геометрия, разобранная в браузере: на сервер уедет только она. */
+interface ParsedFileGeometry {
+  format: 'kmz' | 'kml'
+  segments: KmzPoint[][]
+  points: KmzPoint[]
+}
 
 /**
  * «Тропы» (15.12.2026; переименованы 16.12.2026) — карта и приёмка треков.
@@ -47,7 +74,7 @@ import type {
  * Страница под `requiresAuth`: карта Leaflet с объектами текущего bbox,
  * скрываемый фильтр (линейные типы, точечные типы, «опубликовано»:
  * «Мною» и выбранные люди), карточка по клику (фото — в модалке, у трека —
- * длина, чат и «обратить внимание»), экспорт под картой (один GPX/KML или
+ * длина, чат и «обратить внимание»), экспорт под картой (один GPX/KMZ или
  * послойный ZIP с чекбоксом «выгружать с фото»). Трек может добавить
  * любой участник и править его до утверждения; топограф утверждает трек,
  * отклоняет на проверке, правит семантику утверждённого и запрашивает его
@@ -192,17 +219,16 @@ const formDescription = ref('')
 const formSource = ref<'file' | 'link'>('file')
 const formLink = ref('')
 const formFile = ref<File | null>(null)
-const formPhotos = ref<File[]>([])
-const existingPhotos = ref<GeoPhotoItem[]>([])
-const removePhotoIds = ref<string[]>([])
+const parsedFileGeometry = ref<ParsedFileGeometry | null>(null)
+const photoCandidates = ref<PhotoCandidate[]>([])
+const selectedPhotoKey = ref<string | null>(null)
+const formFileParsing = ref(false)
+const formFileError = ref<string | null>(null)
+const formFileHasLine = ref(true)
 const formError = ref<string | null>(null)
 const formBusy = ref(false)
-const formKmzPhotos = ref<GeoKmzInspectPhoto[]>([])
-const formKmzPhoto = ref('')
-const formKmzInspecting = ref(false)
-const formKmzError = ref<string | null>(null)
-const formKmzHasLine = ref(true)
-let kmzSeq = 0
+let photoKeySeq = 0
+let localParseSeq = 0
 
 const mapView = ref<TracksMapView | null>(savedState?.view ?? null)
 let currentBbox: GeoBbox | null = savedState?.view?.bbox ?? null
@@ -321,7 +347,7 @@ function formatDateTime(iso: string): string {
   })
 }
 
-const exportFormat = computed(() => (exportWithPhotos.value ? 'kml' : 'gpx'))
+const exportFormat = computed(() => (exportWithPhotos.value ? 'kmz' : 'gpx'))
 
 function persistState(): void {
   try {
@@ -540,6 +566,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   document.body.style.overflow = previousBodyOverflow
+  clearAllPhotoCandidates()
 })
 
 watch(fullscreen, (value) => {
@@ -583,6 +610,12 @@ watch(
   },
 )
 
+// Фото из файла привязано к источнику: при смене файла/ссылки оно
+// очищается, а добавленные вручную фото остаются.
+watch(formSource, () => {
+  clearFileSource()
+})
+
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -622,8 +655,8 @@ async function exportSingle(): Promise<void> {
     const authors = [...selectedAuthors.value]
     const season = skiSeason.value
     if (exportWithPhotos.value) {
-      const blob = await downloadGeoKml(bbox, codes, authors, true, season)
-      triggerDownload(blob, 'peakhunter-geo-objects.kml')
+      const blob = await downloadGeoKmz(bbox, codes, authors, true, season)
+      triggerDownload(blob, 'peakhunter-geo-objects.kmz')
     } else {
       const blob = await downloadGeoGpx(bbox, codes, authors, season)
       triggerDownload(blob, 'peakhunter-geo-objects.gpx')
@@ -671,23 +704,74 @@ async function exportLayered(): Promise<void> {
   }
 }
 
+function addPhotoCandidate(candidate: Omit<PhotoCandidate, 'key'>): string {
+  const key = `photo-${++photoKeySeq}`
+  photoCandidates.value.push({ ...candidate, key })
+  return key
+}
+
+function releaseCandidateUrl(candidate: PhotoCandidate): void {
+  if (candidate.revokeUrl) URL.revokeObjectURL(candidate.src)
+}
+
+/** Освободить все временные превью и забыть кандидатов. */
+function clearAllPhotoCandidates(): void {
+  for (const candidate of photoCandidates.value) {
+    releaseCandidateUrl(candidate)
+  }
+  photoCandidates.value = []
+  selectedPhotoKey.value = null
+}
+
+/** Убрать только фото из файла; ручные и текущее фото остаются. */
+function clearFilePhotoCandidates(): void {
+  for (const candidate of photoCandidates.value) {
+    if (candidate.kind === 'file') releaseCandidateUrl(candidate)
+  }
+  photoCandidates.value = photoCandidates.value.filter(
+    (candidate) => candidate.kind !== 'file',
+  )
+  if (
+    selectedPhotoKey.value !== null &&
+    !photoCandidates.value.some(
+      (candidate) => candidate.key === selectedPhotoKey.value,
+    )
+  ) {
+    selectedPhotoKey.value = null
+  }
+}
+
+/** Сменить/очистить файл: фото из него уходят, ручные остаются. */
+function clearFileSource(): void {
+  localParseSeq += 1
+  clearFilePhotoCandidates()
+  formFile.value = null
+  parsedFileGeometry.value = null
+  formFileParsing.value = false
+  formFileError.value = null
+  formFileHasLine.value = true
+}
+
+function lineSegmentsOf(geometry: ParsedFileGeometry): KmzPoint[][] {
+  if (geometry.segments.length > 0) return geometry.segments
+  return geometry.points.length >= 2 ? [geometry.points] : []
+}
+
 function resetForm(): void {
+  localParseSeq += 1
+  clearFilePhotoCandidates()
+  clearAllPhotoCandidates()
   formTypeCode.value = lineTypes.value[0]?.code ?? ''
   formDescription.value = ''
   formSource.value = 'file'
   formLink.value = ''
   formFile.value = null
-  formPhotos.value = []
-  existingPhotos.value = []
-  removePhotoIds.value = []
+  parsedFileGeometry.value = null
+  formFileParsing.value = false
+  formFileError.value = null
+  formFileHasLine.value = true
   formError.value = null
   formSemanticOnly.value = false
-  formKmzPhotos.value = []
-  formKmzPhoto.value = ''
-  formKmzInspecting.value = false
-  formKmzError.value = null
-  formKmzHasLine.value = true
-  kmzSeq += 1
 }
 
 function openCreateForm(): void {
@@ -703,7 +787,18 @@ function openEditForm(feature: GeoFeature): void {
   resetForm()
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
-  existingPhotos.value = [...feature.properties.photoItems]
+  const photo = feature.properties.photoItems[0]
+  if (photo) {
+    const key = addPhotoCandidate({
+      kind: 'existing',
+      name: 'Текущее фото',
+      src: photo.url,
+      existingId: photo.id,
+      prepared: false,
+      revokeUrl: false,
+    })
+    selectedPhotoKey.value = key
+  }
   // Топограф правит утверждённый трек только семантикой: форму геометрии скрываем.
   formSemanticOnly.value =
     feature.properties.review?.approvedAt != null &&
@@ -714,80 +809,107 @@ function openEditForm(feature: GeoFeature): void {
 function closeForm(): void {
   formOpen.value = false
   formError.value = null
+  resetForm()
 }
 
-async function inspectKmzFile(file: File): Promise<void> {
-  const seq = ++kmzSeq
-  formKmzPhotos.value = []
-  formKmzPhoto.value = ''
-  formKmzError.value = null
-  formKmzHasLine.value = true
-  formKmzInspecting.value = true
-  try {
-    const result = await inspectGeoKmz(file)
-    if (seq !== kmzSeq) return
-    formKmzPhotos.value = result.photos
-    formKmzHasLine.value = result.hasLine
-    // Одно фото в KMZ — подставляем сразу; при нескольких ждём выбора.
-    if (result.photos.length === 1) formKmzPhoto.value = result.photos[0]!.name
-  } catch (error) {
-    if (seq !== kmzSeq) return
-    formKmzError.value =
-      error instanceof Error ? error.message : 'Не удалось прочитать KMZ'
-  } finally {
-    if (seq === kmzSeq) formKmzInspecting.value = false
-  }
+function onCandidateChange(candidate: PhotoCandidate, event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked) selectedPhotoKey.value = candidate.key
+  else if (selectedPhotoKey.value === candidate.key) selectedPhotoKey.value = null
 }
 
-function onFormFile(event: Event): void {
+async function onFormFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0] ?? null
-  formFile.value = file
+  input.value = ''
   if (!file) return
-  if (/\.kmz$/i.test(file.name) || file.type.includes('kmz')) {
-    void inspectKmzFile(file)
-  } else {
-    kmzSeq += 1
-    formKmzPhotos.value = []
-    formKmzPhoto.value = ''
-    formKmzError.value = null
-    formKmzInspecting.value = false
+
+  clearFileSource()
+  formFile.value = file
+  formFileParsing.value = true
+  const seq = ++localParseSeq
+  try {
+    let parsed: ParsedLocalTrack | null = null
+    if ((await isZipFile(file)) || /\.kmz$/i.test(file.name)) {
+      parsed = await parseKmzFile(file)
+    } else if (/\.kml$/i.test(file.name)) {
+      parsed = await parseKmlFile(file)
+    }
+    if (seq !== localParseSeq) return
+    if (!parsed) return // GPX: геометрию разберёт сервер
+
+    const geometry: ParsedFileGeometry = {
+      format: parsed.format,
+      segments: parsed.segments,
+      points: parsed.points,
+    }
+    parsedFileGeometry.value = geometry
+    formFileHasLine.value = lineSegmentsOf(geometry).length > 0
+
+    let lastKey: string | null = null
+    for (const photo of parsed.photos) {
+      const imageBytes = new Uint8Array(photo.data)
+      const imageFile = new File([imageBytes], photo.name, { type: photo.mime })
+      const preview = URL.createObjectURL(imageFile)
+      lastKey = addPhotoCandidate({
+        kind: 'file',
+        name: photo.name,
+        src: preview,
+        file: imageFile,
+        prepared: false,
+        revokeUrl: true,
+      })
+    }
+    // Одно фото в KMZ — как раньше, подставляем сразу; при нескольких
+    // ждём, пока человек отметит нужное.
+    if (parsed.photos.length === 1 && lastKey) {
+      selectedPhotoKey.value = lastKey
+    }
+  } catch (error) {
+    if (seq !== localParseSeq) return
+    parsedFileGeometry.value = null
+    formFileError.value =
+      error instanceof Error ? error.message : 'Не удалось прочитать KMZ'
+  } finally {
+    if (seq === localParseSeq) formFileParsing.value = false
   }
 }
 
 async function onFormPhotos(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = input.files ? [...input.files] : []
-  if (files.length === 0) {
-    formPhotos.value = []
-    return
-  }
+  input.value = ''
+  if (files.length === 0) return
+
+  // Общий формат фото — квадрат 400×400, как у походов и дневников:
+  // клиент режет и поворачивает по EXIF, сервер пережмёт в WebP.
+  const preparedFiles: File[] = []
   try {
-    // Общий формат фото — квадрат 400×400, как у походов и дневников:
-    // клиент режет и поворачивает по EXIF, сервер пережмёт в WebP.
-    const prepared = await Promise.all(
-      files.map(async (file) => {
-        const square = await toSquarePhoto(file)
-        return new File([square], file.name, { type: 'image/jpeg' })
-      }),
-    )
-    formPhotos.value = prepared
-    if (formError.value?.startsWith('Не удалось подготовить') || formError.value?.startsWith('Файл больше')) {
-      formError.value = null
+    for (const file of files) {
+      const square = await toSquarePhoto(file)
+      preparedFiles.push(new File([square], file.name, { type: 'image/jpeg' }))
     }
   } catch (error) {
-    formPhotos.value = []
     formError.value =
       error instanceof Error ? error.message : 'Не удалось подготовить фото'
+    return
   }
-}
 
-function toggleRemovePhoto(id: string): void {
-  if (removePhotoIds.value.includes(id)) {
-    removePhotoIds.value = removePhotoIds.value.filter((item) => item !== id)
-  } else {
-    removePhotoIds.value.push(id)
+  let firstKey: string | null = null
+  for (const file of preparedFiles) {
+    const preview = URL.createObjectURL(file)
+    const key = addPhotoCandidate({
+      kind: 'manual',
+      name: file.name,
+      src: preview,
+      file,
+      prepared: true,
+      revokeUrl: true,
+    })
+    if (!firstKey) firstKey = key
   }
+  // Новые фото — первый отмечен; остальные можно выбрать галочкой.
+  if (firstKey) selectedPhotoKey.value = firstKey
 }
 
 async function submitForm(): Promise<void> {
@@ -800,11 +922,24 @@ async function submitForm(): Promise<void> {
   }
   if (formMode.value === 'create' && !formSemanticOnly.value) {
     if (formSource.value === 'file' && !formFile.value) {
-      formError.value = 'Выберите GPX/KML-файл'
+      formError.value = 'Выберите GPX/KMZ-файл'
       return
     }
     if (formSource.value === 'link' && formLink.value.trim() === '') {
       formError.value = 'Вставьте ссылку nakarte'
+      return
+    }
+  }
+  if (!formSemanticOnly.value && formSource.value === 'file') {
+    if (formFileParsing.value) {
+      formError.value = 'Файл ещё читается — подожди немного'
+      return
+    }
+    if (
+      parsedFileGeometry.value !== null &&
+      lineSegmentsOf(parsedFileGeometry.value).length === 0
+    ) {
+      formError.value = 'В KMZ нет линии трека — нужны хотя бы две точки.'
       return
     }
   }
@@ -814,15 +949,53 @@ async function submitForm(): Promise<void> {
     description: formDescription.value,
   }
   if (!formSemanticOnly.value) {
-    if (formFile.value) payload.file = formFile.value
-    if (formSource.value === 'link' && formLink.value.trim() !== '') {
+    if (formSource.value === 'file') {
+      if (parsedFileGeometry.value !== null) {
+        // Геометрию уже разобрал браузер: на сервер едет только она.
+        const segments = lineSegmentsOf(parsedFileGeometry.value)
+        payload.file = new File(
+          [buildTrackKml(segments)],
+          'track.kml',
+          { type: 'application/vnd.google-earth.kml+xml' },
+        )
+        payload.sourceFormat = parsedFileGeometry.value.format
+      } else if (formFile.value) {
+        payload.file = formFile.value
+        if (/\.gpx$/i.test(formFile.value.name)) payload.sourceFormat = 'gpx'
+      }
+    } else if (formLink.value.trim() !== '') {
       payload.nakarteUrl = formLink.value
     }
-    if (formKmzPhoto.value !== '') payload.kmzPhoto = formKmzPhoto.value
   }
-  if (formPhotos.value.length > 0) payload.photos = [...formPhotos.value]
-  if (removePhotoIds.value.length > 0) {
-    payload.removePhotoIds = [...removePhotoIds.value]
+
+  const selected =
+    photoCandidates.value.find(
+      (candidate) => candidate.key === selectedPhotoKey.value,
+    ) ?? null
+  if (selected && selected.kind !== 'existing') {
+    try {
+      let uploadFile: File | null = null
+      if (selected.prepared && selected.file) {
+        uploadFile = selected.file
+      } else if (selected.file) {
+        const square = await toSquarePhoto(selected.file)
+        uploadFile = new File([square], selected.name, {
+          type: 'image/jpeg',
+        })
+      }
+      if (uploadFile) payload.photos = [uploadFile]
+    } catch (error) {
+      formError.value =
+        error instanceof Error ? error.message : 'Не удалось подготовить фото'
+      return
+    }
+  } else if (!selected) {
+    const existing = photoCandidates.value.find(
+      (candidate) => candidate.kind === 'existing',
+    )
+    if (existing?.existingId) {
+      payload.removePhotoIds = [existing.existingId]
+    }
   }
 
   formBusy.value = true
@@ -832,6 +1005,7 @@ async function submitForm(): Promise<void> {
         ? await createGeoObjectTrack(payload)
         : await updateGeoObjectTrack(editingId.value!, payload)
     formOpen.value = false
+    resetForm()
     selectedFeature.value = saved
     focusFeature.value = saved
     actionNotice.value = null
@@ -1002,7 +1176,7 @@ async function deleteSelected(): Promise<void> {
               value="file"
               data-test="geo-form-source-file"
             />
-            GPX/KML-файл
+            GPX/KMZ-файл
           </label>
           <label class="inline-flex items-center gap-1.5">
             <input
@@ -1027,7 +1201,7 @@ async function deleteSelected(): Promise<void> {
             data-test="geo-form-file"
             @change="onFormFile"
           />
-          Выбрать GPX/KML-файл
+          Выбрать GPX/KMZ-файл
         </label>
         <div v-else class="flex flex-wrap items-center gap-2">
           <input
@@ -1052,83 +1226,76 @@ async function deleteSelected(): Promise<void> {
         </span>
 
         <p
-          v-if="formKmzInspecting"
+          v-if="formFileParsing"
           class="text-xs text-muted"
-          data-test="geo-form-kmz-loading"
+          data-test="geo-form-file-loading"
         >
-          Смотрю KMZ…
+          Читаю файл…
         </p>
         <p
-          v-if="formKmzError"
+          v-if="formFileError"
           class="text-xs text-danger"
-          data-test="geo-form-kmz-error"
+          data-test="geo-form-file-error"
         >
-          {{ formKmzError }}
+          {{ formFileError }}
         </p>
         <p
-          v-if="!formKmzInspecting && !formKmzHasLine && formFile"
+          v-if="parsedFileGeometry && !formFileHasLine && formFile"
           class="text-xs text-danger"
-          data-test="geo-form-kmz-no-line"
+          data-test="geo-form-file-no-line"
         >
           В KMZ нет линии трека — нужны хотя бы две точки.
         </p>
-        <div
-          v-if="formKmzPhotos.length > 0"
-          class="flex flex-col gap-2 rounded-xl border border-border bg-bg/40 p-2"
-          data-test="geo-form-kmz-photos"
-        >
-          <span class="text-xs text-muted">
-            Фото из KMZ — выберите одно, остальные не прикрепляются:
-          </span>
-          <div class="flex flex-wrap gap-2">
-            <label
-              v-for="(photo, index) in formKmzPhotos"
-              :key="photo.name"
-              class="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border px-2 py-1 text-xs"
-              :class="
-                formKmzPhoto === photo.name
-                  ? 'border-primary bg-primary/5'
-                  : 'border-border'
-              "
-              :data-test="`geo-form-kmz-photo-${index}`"
-            >
-              <input
-                v-model="formKmzPhoto"
-                type="radio"
-                name="geo-kmz-photo"
-                :value="photo.name"
-                class="accent-primary"
-              />
-              <img
-                :src="photo.preview"
-                :alt="photo.name"
-                class="h-12 w-12 rounded object-cover"
-              />
-              <span class="min-w-0 break-all">{{ photo.name }}</span>
-            </label>
-          </div>
-        </div>
       </fieldset>
 
-      <div class="flex flex-col gap-2 text-sm">
+      <div class="flex flex-col gap-2 text-sm" data-test="geo-form-photos-block">
         <span class="text-muted">Фото</span>
+        <span class="text-xs text-muted">
+          Можно добавить несколько и выбрать одно — сохранится отмеченное
+          галочкой.
+        </span>
         <div
-          v-if="existingPhotos.length > 0"
+          v-if="photoCandidates.length > 0"
           class="flex flex-wrap gap-2"
-          data-test="geo-form-existing-photos"
+          data-test="geo-form-photo-candidates"
         >
           <label
-            v-for="photo in existingPhotos"
-            :key="photo.id"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs"
+            v-for="(photo, index) in photoCandidates"
+            :key="photo.key"
+            class="relative inline-flex max-w-full cursor-pointer flex-col items-center gap-1 rounded-xl border p-1.5"
+            :class="
+              selectedPhotoKey === photo.key
+                ? 'border-primary bg-primary/5'
+                : 'border-border'
+            "
+            :data-test="`geo-form-photo-candidate-${index}`"
           >
             <input
               type="checkbox"
-              :checked="removePhotoIds.includes(photo.id)"
-              :data-test="`geo-form-remove-photo-${photo.id}`"
-              @change="toggleRemovePhoto(photo.id)"
+              class="sr-only"
+              :checked="selectedPhotoKey === photo.key"
+              :data-test="`geo-form-photo-check-${index}`"
+              @change="onCandidateChange(photo, $event)"
             />
-            Убрать
+            <span
+              class="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border text-xs font-bold"
+              :class="
+                selectedPhotoKey === photo.key
+                  ? 'border-primary bg-primary text-white'
+                  : 'border-border bg-surface/90 text-transparent'
+              "
+              aria-hidden="true"
+            >
+              ✓
+            </span>
+            <img
+              :src="photo.src"
+              :alt="photo.name"
+              class="h-20 w-20 rounded object-cover"
+            />
+            <span class="max-w-24 break-all text-xs text-muted">
+              {{ photo.kind === 'file' ? `Из KMZ: ${photo.name}` : photo.name }}
+            </span>
           </label>
         </div>
         <label
@@ -1143,11 +1310,8 @@ async function deleteSelected(): Promise<void> {
             data-test="geo-form-photos"
             @change="onFormPhotos"
           />
-          Выбрать фото
+          Добавить фото
         </label>
-        <span v-if="formPhotos.length > 0" class="text-xs text-muted">
-          Новых фото: {{ formPhotos.length }}
-        </span>
       </div>
 
       <p
@@ -1163,7 +1327,7 @@ async function deleteSelected(): Promise<void> {
           type="button"
           class="rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           data-test="geo-form-submit"
-          :disabled="formBusy"
+          :disabled="formBusy || formFileParsing"
           @click="submitForm"
         >
           {{

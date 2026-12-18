@@ -93,14 +93,3 @@ export interface GeoFeatureCollection {
   type: 'FeatureCollection'
   features: GeoFeature[]
 }
-
-/** Ответ осмотра KMZ до загрузки: фото и наличие линии. */
-export interface GeoKmzInspectPhoto {
-  name: string
-  preview: string
-}
-
-export interface GeoKmzInspect {
-  photos: GeoKmzInspectPhoto[]
-  hasLine: boolean
-}

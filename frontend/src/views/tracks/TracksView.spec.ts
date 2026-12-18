@@ -9,10 +9,11 @@ import type { GeoFeature, GeoFeatureCollection, GeoType } from '@/types/geo'
  * Страница «Тропы» (15.12.2026; доработки 16.12.2026).
  *
  * Карта подменена заглушкой, API — моками. Проверяем: фильтр (ANY,
- * «Мною», выбор людей), экспорт под картой (GPX/KML, послойный ZIP),
+ * «Мною», выбор людей), экспорт под картой (GPX/KMZ, послойный ZIP),
  * полноэкранный режим с фильтром и карточкой, длину над датой, модалку
  * фото, чат и «обратить внимание», правку топографом только семантики,
- * пометку удаления без снятия публикации и выбор одного фото из KMZ.
+ * пометку удаления без снятия публикации, кандидатов фото и выбор одного,
+ * разбор KMZ в браузере и очистку фото при смене источника.
  */
 const testData = vi.hoisted(() => ({
   bbox: { minLon: 103, minLat: 51, maxLon: 110, maxLat: 56 },
@@ -69,10 +70,9 @@ vi.mock('@/api/geo', () => ({
   listGeoTypes: vi.fn(),
   listGeoObjects: vi.fn(),
   downloadGeoGpx: vi.fn(),
-  downloadGeoKml: vi.fn(),
+  downloadGeoKmz: vi.fn(),
   downloadGeoLayered: vi.fn(),
   getGeoObject: vi.fn(),
-  inspectGeoKmz: vi.fn(),
   createGeoObjectTrack: vi.fn(),
   updateGeoObjectTrack: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
@@ -81,6 +81,19 @@ vi.mock('@/api/geo', () => ({
   requestGeoAttention: vi.fn(),
   listGeoMessages: vi.fn(),
   addGeoMessage: vi.fn(),
+}))
+
+// KMZ разбирает браузер; в тестах подменяем разбор, чтобы не собирать
+// настоящий ZIP и не декодировать картинки.
+vi.mock('@/utils/kmz', () => ({
+  isZipFile: vi.fn(),
+  parseKmzFile: vi.fn(),
+  parseKmlFile: vi.fn(),
+  buildTrackKml: vi.fn(() => '<kml/>'),
+}))
+
+vi.mock('@/utils/photo', () => ({
+  toSquarePhoto: vi.fn(async () => new Blob(['square'], { type: 'image/jpeg' })),
 }))
 
 vi.mock('@/api/users', () => ({
@@ -93,10 +106,9 @@ import {
   approveGeoObjectTrack,
   createGeoObjectTrack,
   downloadGeoGpx,
-  downloadGeoKml,
+  downloadGeoKmz,
   downloadGeoLayered,
   getGeoObject,
-  inspectGeoKmz,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
@@ -106,6 +118,7 @@ import {
   updateGeoObjectTrack,
 } from '@/api/geo'
 import { listUsersByIds, searchUsers } from '@/api/users'
+import { buildTrackKml, isZipFile, parseKmzFile } from '@/utils/kmz'
 import TracksView from '@/views/tracks/TracksView.vue'
 
 const TYPES: GeoType[] = [
@@ -237,8 +250,20 @@ describe('TracksView', () => {
     vi.mocked(searchUsers).mockResolvedValue([])
     vi.mocked(listUsersByIds).mockResolvedValue([])
     vi.mocked(getGeoObject).mockRejectedValue(new Error('not found'))
-    vi.mocked(inspectGeoKmz).mockResolvedValue({ photos: [], hasLine: true })
+    vi.mocked(isZipFile).mockResolvedValue(false)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: [],
+      photos: [],
+    })
     vi.mocked(requestGeoAttention).mockResolvedValue({ recipients: 2 })
+    const urlApi = URL as unknown as {
+      createObjectURL: ReturnType<typeof vi.fn>
+      revokeObjectURL: ReturnType<typeof vi.fn>
+    }
+    urlApi.createObjectURL = vi.fn(() => 'blob:geo')
+    urlApi.revokeObjectURL = vi.fn()
     // Отмеченные типы показываются, снятые скрыты; пустой набор — ничего.
     vi.mocked(listGeoObjects).mockImplementation(
       async (_bbox, codes, authors = []) =>
@@ -448,11 +473,11 @@ describe('TracksView', () => {
     )
   })
 
-  it('экспорт под картой: GPX/KML и послойный ZIP с чекбоксом фото', async () => {
+  it('экспорт под картой: GPX/KMZ и послойный ZIP с чекбоксом фото', async () => {
     stubUrls()
     const download = stubAnchorClick()
     vi.mocked(downloadGeoGpx).mockResolvedValue(new Blob(['<gpx/>']))
-    vi.mocked(downloadGeoKml).mockResolvedValue(new Blob(['<kml/>']))
+    vi.mocked(downloadGeoKmz).mockResolvedValue(new Blob(['PK']))
     vi.mocked(downloadGeoLayered).mockResolvedValue(new Blob(['PK']))
 
     const wrapper = mountView()
@@ -479,20 +504,23 @@ describe('TracksView', () => {
     )
     expect(download.clicked()?.download).toBe('peakhunter-geo-objects.gpx')
 
+    expect(wrapper.find('[data-test="geo-export-block"]').text()).toContain(
+      'KMZ',
+    )
     await wrapper.find('[data-test="geo-export-photos"]').setValue(true)
     expect(wrapper.find('[data-test="geo-export"]').text()).toBe(
-      'Скачать KML одним файлом',
+      'Скачать KMZ одним файлом',
     )
     await wrapper.find('[data-test="geo-export"]').trigger('click')
     await flushPromises()
-    expect(downloadGeoKml).toHaveBeenCalledWith(
+    expect(downloadGeoKmz).toHaveBeenCalledWith(
       testData.bbox,
       ['hut', 'trail'],
       [],
       true,
       'current',
     )
-    expect(download.clicked()?.download).toBe('peakhunter-geo-objects.kml')
+    expect(download.clicked()?.download).toBe('peakhunter-geo-objects.kmz')
 
     await wrapper.find('[data-test="geo-export-layered"]').trigger('click')
     await flushPromises()
@@ -500,7 +528,7 @@ describe('TracksView', () => {
       testData.bbox,
       ['hut', 'trail'],
       [],
-      'kml',
+      'kmz',
       true,
       'current',
     )
@@ -722,13 +750,32 @@ describe('TracksView', () => {
     )
   })
 
-  it('KMZ: форма показывает фото и отправляет выбранное одно', async () => {
-    vi.mocked(inspectGeoKmz).mockResolvedValue({
-      photos: [
-        { name: 'one.jpg', preview: 'data:image/webp;base64,1' },
-        { name: 'two.jpg', preview: 'data:image/webp;base64,2' },
+  it('KMZ: браузер разбирает файл, фото среди кандидатов, сохраняется выбранное', async () => {
+    const segments = [
+      [
+        { lng: 60.1, lat: 10.1 },
+        { lng: 60.2, lat: 10.2 },
       ],
-      hasLine: true,
+    ]
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments,
+      points: [],
+      photos: [
+        {
+          name: 'one.jpg',
+          path: 'files/one.jpg',
+          mime: 'image/jpeg',
+          data: new Uint8Array([1]),
+        },
+        {
+          name: 'two.jpg',
+          path: 'files/two.jpg',
+          mime: 'image/jpeg',
+          data: new Uint8Array([2]),
+        },
+      ],
     })
     vi.mocked(createGeoObjectTrack).mockResolvedValue({
       ...LINE,
@@ -752,25 +799,121 @@ describe('TracksView', () => {
     await input.trigger('change')
     await flushPromises()
 
-    expect(inspectGeoKmz).toHaveBeenCalledWith(file)
-    expect(wrapper.find('[data-test="geo-form-kmz-photos"]').exists()).toBe(true)
-    const photos = wrapper.findAll('[data-test="geo-form-kmz-photos"] img')
-    expect(photos).toHaveLength(2)
+    expect(isZipFile).toHaveBeenCalledWith(file)
+    expect(parseKmzFile).toHaveBeenCalledWith(file)
+    expect(
+      wrapper.findAll('[data-test^="geo-form-photo-candidate-"]'),
+    ).toHaveLength(2)
 
-    await wrapper
-      .find('[data-test="geo-form-kmz-photo-1"] input')
-      .setValue(true)
+    await wrapper.find('[data-test="geo-form-photo-check-1"]').setValue(true)
     await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
     await flushPromises()
 
+    expect(buildTrackKml).toHaveBeenCalledWith(segments)
     expect(createGeoObjectTrack).toHaveBeenCalledWith(
       expect.objectContaining({
-        kmzPhoto: 'two.jpg',
-        file,
+        sourceFormat: 'kmz',
+        file: expect.any(File),
+        photos: [expect.any(File)],
       }),
     )
     const kmzPayload = vi.mocked(createGeoObjectTrack).mock.calls[0]?.[0]
+    expect(kmzPayload?.file?.name).toBe('track.kml')
+    expect(kmzPayload?.photos?.[0]?.name).toBe('two.jpg')
+    expect(kmzPayload).not.toHaveProperty('kmzPhoto')
     expect(kmzPayload).not.toHaveProperty('name')
+  })
+
+  it('фото: несколько кандидатов, одно отмечено; смена источника чистит файловые, ручные остаются', async () => {
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '91',
+      properties: { ...LINE.properties, id: '91', name: 'С фото' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+
+    const photosInput = wrapper.find('[data-test="geo-form-photos"]')
+    Object.defineProperty(photosInput.element, 'files', {
+      value: [
+        new File(['a'], 'a.jpg', { type: 'image/jpeg' }),
+        new File(['b'], 'b.jpg', { type: 'image/jpeg' }),
+      ],
+      configurable: true,
+    })
+    await photosInput.trigger('change')
+    await flushPromises()
+
+    expect(
+      wrapper.findAll('[data-test^="geo-form-photo-candidate-"]'),
+    ).toHaveLength(2)
+    expect(
+      (wrapper.find('[data-test="geo-form-photo-check-0"]').element as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+    await wrapper.find('[data-test="geo-form-photo-check-1"]').setValue(true)
+    expect(
+      (wrapper.find('[data-test="geo-form-photo-check-0"]').element as HTMLInputElement)
+        .checked,
+    ).toBe(false)
+
+    // Файл с одним фото: оно подставляется и становится выбранным.
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [],
+      photos: [
+        {
+          name: 'from-file.jpg',
+          path: 'files/from-file.jpg',
+          mime: 'image/jpeg',
+          data: new Uint8Array([3]),
+        },
+      ],
+    })
+    const fileInput = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [new File(['PK'], 'test.kmz', { type: 'application/vnd.google-earth.kmz' })],
+      configurable: true,
+    })
+    await fileInput.trigger('change')
+    await flushPromises()
+    expect(
+      wrapper.findAll('[data-test^="geo-form-photo-candidate-"]'),
+    ).toHaveLength(3)
+    expect(
+      (wrapper.find('[data-test="geo-form-photo-check-2"]').element as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+
+    // Переключились на ссылку: фото из KMZ исчезло, ручные остались.
+    await wrapper.find('[data-test="geo-form-source-link"]').setValue(true)
+    await flushPromises()
+    expect(
+      wrapper.findAll('[data-test^="geo-form-photo-candidate-"]'),
+    ).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('from-file.jpg')
+
+    await wrapper.find('[data-test="geo-form-photo-check-1"]').setValue(true)
+    await wrapper
+      .find('[data-test="geo-form-link"]')
+      .setValue('https://nakarte.me/#m=13/53/107&nktl=abc')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    const payload = vi.mocked(createGeoObjectTrack).mock.calls[0]?.[0]
+    expect(payload?.nakarteUrl).toBe('https://nakarte.me/#m=13/53/107&nktl=abc')
+    expect(payload?.file).toBeUndefined()
+    expect(payload?.photos).toHaveLength(1)
+    expect(payload?.photos?.[0]?.name).toBe('b.jpg')
   })
 
   it('участник без особой роли добавляет трек ссылкой nakarte', async () => {

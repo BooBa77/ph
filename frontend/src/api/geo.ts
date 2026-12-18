@@ -3,7 +3,6 @@ import type {
   GeoBbox,
   GeoFeature,
   GeoFeatureCollection,
-  GeoKmzInspect,
   GeoMessage,
   GeoSeason,
   GeoType,
@@ -13,7 +12,7 @@ import type {
  * Гео-слой «Тропы» (15.12.2026; переименован 16.12.2026).
  *
  * Справочник типов, объекты текущего окна карты (GeoJSON), экспорт
- * (один GPX/KML или послойный ZIP), чат трека и «обратить внимание».
+ * (один GPX/KMZ или послойный ZIP), чат трека и «обратить внимание».
  * Сборка файлов — на сервере, чтобы карта и экспорт не разошлись; здесь
  * только запрос и скачивание blob-ом.
  */
@@ -69,7 +68,7 @@ export function downloadGeoGpx(
   )
 }
 
-export function downloadGeoKml(
+export function downloadGeoKmz(
   bbox: GeoBbox,
   typeCodes: string[],
   authorIds: string[] = [],
@@ -77,7 +76,7 @@ export function downloadGeoKml(
   skiSeason: GeoSeason = 'all',
 ): Promise<Blob> {
   const query = geoQueryString(bbox, typeCodes, authorIds, skiSeason)
-  return apiDownload(`/geo/export.kml?${query}${withPhotos ? '&photos=1' : ''}`)
+  return apiDownload(`/geo/export.kmz?${query}${withPhotos ? '&photos=1' : ''}`)
 }
 
 /** Послойный экспорт: один ZIP с файлом на каждый непустой тип. */
@@ -85,7 +84,7 @@ export function downloadGeoLayered(
   bbox: GeoBbox,
   typeCodes: string[],
   authorIds: string[],
-  format: 'gpx' | 'kml',
+  format: 'gpx' | 'kmz',
   withPhotos: boolean,
   skiSeason: GeoSeason = 'all',
 ): Promise<Blob> {
@@ -100,16 +99,6 @@ export function getGeoObject(id: string): Promise<GeoFeature> {
   return apiFetch<GeoFeature>(`/geo/objects/${encodeURIComponent(id)}`)
 }
 
-/** Осмотреть KMZ: список фото (имя + превью) и есть ли линия. */
-export function inspectGeoKmz(file: File): Promise<GeoKmzInspect> {
-  const body = new FormData()
-  body.append('file', file)
-  return apiFetch<GeoKmzInspect>('/geo/kmz-inspect', {
-    method: 'POST',
-    body,
-  })
-}
-
 /**
  * Что приходит из формы трека (GPX/KML/KMZ, nakarte, фото).
  * Названия нет: сервер собирает его по типу и времени создания.
@@ -121,8 +110,11 @@ export interface GeoTrackPayload {
   file?: File | null
   photos?: File[]
   removePhotoIds?: string[]
-  /** Имя фото из KMZ, которое прикрепить (остальные не берутся). */
-  kmzPhoto?: string
+  /**
+   * Настоящий формат исходника, если геометрию разобрал браузер: сервер
+   * получает сгенерированный KML, а в историю пишется KMZ/KML/GPX.
+   */
+  sourceFormat?: 'gpx' | 'kml' | 'kmz'
 }
 
 function geoTrackForm(payload: GeoTrackPayload): FormData {
@@ -135,13 +127,13 @@ function geoTrackForm(payload: GeoTrackPayload): FormData {
   if (payload.nakarteUrl !== undefined && payload.nakarteUrl.trim() !== '') {
     body.append('nakarteUrl', payload.nakarteUrl.trim())
   }
+  if (payload.sourceFormat !== undefined) {
+    body.append('sourceFormat', payload.sourceFormat)
+  }
   if (payload.file) body.append('file', payload.file)
   for (const photo of payload.photos ?? []) body.append('photos', photo)
   if ((payload.removePhotoIds ?? []).length > 0) {
     body.append('removePhotoIds', (payload.removePhotoIds ?? []).join(','))
-  }
-  if (payload.kmzPhoto !== undefined && payload.kmzPhoto !== '') {
-    body.append('kmzPhoto', payload.kmzPhoto)
   }
 
   return body

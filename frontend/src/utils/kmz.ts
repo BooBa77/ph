@@ -1,0 +1,494 @@
+/**
+ * Разбор KMZ/KML в браузере (18.12.2026).
+ *
+ * Большие KMZ бывают из-за фото, аудио и видео. Загружать такой архив на
+ * сервер целиком нельзя: на сервер уходит только геометрия и одно
+ * выбранное фото. Поэтому ZIP читается здесь, по центральному каталогу,
+ * а распаковываются только `doc.kml` и нужные картинки — видео/аудио не
+ * читаются и никуда не едут.
+ *
+ * Формат определяем по содержимому: ZIP-сигнатура — KMZ, XML с `<kml>` —
+ * обычный KML (его поддерживаем молча, в интерфейсе пишем KMZ).
+ * Внешних библиотек нет: для deflate используем `DecompressionStream`,
+ * который есть во всех современных браузерах.
+ */
+
+export interface KmzPoint {
+  lat: number
+  lng: number
+}
+
+export interface KmzPhoto {
+  /** Имя файла внутри KMZ (для подписи и `File.name`). */
+  name: string
+  /** Нормализованный путь внутри архива. */
+  path: string
+  mime: string
+  data: Uint8Array
+}
+
+export interface ParsedLocalTrack {
+  format: 'kmz' | 'kml'
+  segments: KmzPoint[][]
+  points: KmzPoint[]
+  photos: KmzPhoto[]
+}
+
+/** Сколько фото из KMZ вообще рассматриваем — как на сервере. */
+export const MAX_KMZ_PHOTOS = 20
+
+/** Предел распаковки одной записи: фото бывают большими, но не безмерно. */
+const MAX_ENTRY_BYTES = 80 * 1024 * 1024
+const MAX_ENTRIES = 10_000
+
+const IMAGE_EXTENSION = /\.(jpe?g|png|webp)$/i
+
+interface ZipEntryMeta {
+  name: string
+  method: number
+  compressedSize: number
+  uncompressedSize: number
+  localOffset: number
+}
+
+interface ZipReader {
+  entries: ZipEntryMeta[]
+  readEntry(entry: ZipEntryMeta): Promise<Uint8Array>
+}
+
+function normalizeEntryName(raw: string): string | null {
+  const name = raw
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^\.\//, '')
+  if (name === '' || name.includes('\0')) return null
+  if (name.split('/').some((part) => part === '..' || part === '.')) {
+    return null
+  }
+  return name
+}
+
+async function readBlob(
+  blob: Blob,
+  start: number,
+  end: number,
+): Promise<Uint8Array> {
+  const buffer = await blob.slice(start, end).arrayBuffer()
+  return new Uint8Array(buffer)
+}
+
+/** Найти конец центрального каталога (EOCD) с конца файла. */
+async function findEndOfCentralDirectory(blob: Blob): Promise<number> {
+  if (blob.size < 22) throw new Error('Архив повреждён: файл слишком маленький')
+  const tailStart = Math.max(0, blob.size - 65557)
+  const tail = await readBlob(blob, tailStart, blob.size)
+  const view = new DataView(tail.buffer, tail.byteOffset, tail.byteLength)
+  for (let offset = tail.length - 22; offset >= 0; offset -= 1) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      return tailStart + offset
+    }
+  }
+  throw new Error('Архив повреждён: не найден конец ZIP')
+}
+
+async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error(
+      'Браузер не умеет распаковывать KMZ. Обнови браузер или загрузи GPX.',
+    )
+  }
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(data)
+      controller.close()
+    },
+  }).pipeThrough(
+    new DecompressionStream('deflate-raw') as unknown as TransformStream<
+      Uint8Array,
+      Uint8Array
+    >,
+  )
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value && value.length > 0) {
+      total += value.length
+      if (total > MAX_ENTRY_BYTES) {
+        await reader.cancel()
+        throw new Error('Файл в архиве слишком большой')
+      }
+      chunks.push(value)
+    }
+  }
+  const result = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    result.set(chunk, offset)
+    offset += chunk.length
+  }
+  return result
+}
+
+/** Открыть ZIP по центральному каталогу; записи читаются по требованию. */
+async function openZip(blob: Blob): Promise<ZipReader> {
+  const eocd = await findEndOfCentralDirectory(blob)
+  const header = await readBlob(blob, eocd, eocd + 22)
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength)
+  const totalEntries = view.getUint16(10, true)
+  const directorySize = view.getUint32(12, true)
+  const directoryOffset = view.getUint32(16, true)
+  if (totalEntries > MAX_ENTRIES) {
+    throw new Error('В архиве слишком много файлов')
+  }
+  if (directoryOffset + directorySize > blob.size) {
+    throw new Error('Архив повреждён: центральный каталог за пределами файла')
+  }
+
+  const directory = await readBlob(
+    blob,
+    directoryOffset,
+    directoryOffset + directorySize,
+  )
+  const dirView = new DataView(
+    directory.buffer,
+    directory.byteOffset,
+    directory.byteLength,
+  )
+  const decoder = new TextDecoder('utf-8')
+  const entries: ZipEntryMeta[] = []
+  let offset = 0
+
+  for (let index = 0; index < totalEntries; index += 1) {
+    if (offset + 46 > directory.length) {
+      throw new Error('Архив повреждён: каталог обрезан')
+    }
+    if (dirView.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error('Архив повреждён: запись каталога не найдена')
+    }
+    const flags = dirView.getUint16(offset + 8, true)
+    const method = dirView.getUint16(offset + 10, true)
+    const compressedSize = dirView.getUint32(offset + 20, true)
+    const uncompressedSize = dirView.getUint32(offset + 24, true)
+    const nameLength = dirView.getUint16(offset + 28, true)
+    const extraLength = dirView.getUint16(offset + 30, true)
+    const commentLength = dirView.getUint16(offset + 32, true)
+    const localOffset = dirView.getUint32(offset + 42, true)
+    const nameStart = offset + 46
+    const nameEnd = nameStart + nameLength
+    if (nameEnd > directory.length) {
+      throw new Error('Архив повреждён: имя файла обрезано')
+    }
+    const rawName = decoder.decode(directory.subarray(nameStart, nameEnd))
+    offset = nameEnd + extraLength + commentLength
+    if ((flags & 0x1) !== 0) {
+      throw new Error('Зашифрованные файлы в архиве не поддерживаются')
+    }
+    const name = normalizeEntryName(rawName)
+    if (name === null) continue
+    entries.push({
+      name,
+      method,
+      compressedSize,
+      uncompressedSize,
+      localOffset,
+    })
+  }
+
+  return {
+    entries,
+    async readEntry(entry: ZipEntryMeta): Promise<Uint8Array> {
+      if (entry.uncompressedSize > MAX_ENTRY_BYTES) {
+        throw new Error(`Файл «${entry.name}» в архиве слишком большой`)
+      }
+      const localHeader = await readBlob(
+        blob,
+        entry.localOffset,
+        entry.localOffset + 30,
+      )
+      const localView = new DataView(
+        localHeader.buffer,
+        localHeader.byteOffset,
+        localHeader.byteLength,
+      )
+      if (localView.getUint32(0, true) !== 0x04034b50) {
+        throw new Error('Архив повреждён: локальный заголовок не найден')
+      }
+      const localNameLength = localView.getUint16(26, true)
+      const localExtraLength = localView.getUint16(28, true)
+      const dataStart =
+        entry.localOffset + 30 + localNameLength + localExtraLength
+      const dataEnd = dataStart + entry.compressedSize
+      if (dataEnd > blob.size) {
+        throw new Error('Архив повреждён: данные обрезаны')
+      }
+      const compressed = await readBlob(blob, dataStart, dataEnd)
+      if (entry.method === 0) return compressed
+      if (entry.method === 8) return inflateRaw(compressed)
+      throw new Error('Сжатие файлов в архиве не поддерживается')
+    },
+  }
+}
+
+function decodeXml(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+}
+
+function parseCoordinates(text: string): KmzPoint[] {
+  const points: KmzPoint[] = []
+  for (const token of text.trim().split(/\s+/)) {
+    if (token === '') continue
+    const parts = token.split(',')
+    if (parts.length < 2) continue
+    const lng = Number(parts[0])
+    const lat = Number(parts[1])
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue
+    points.push({ lat, lng })
+  }
+  return points
+}
+
+/**
+ * KML -> сегменты, точки и ссылки на картинки.
+ *
+ * Геометрию берём тегами `LineString`/`LinearRing`/`Point`, как и сервер.
+ * Описание может быть в CDATA или экранированным — картинки ищем и в
+ * исходном, и в раскодированном тексте.
+ */
+function parseKml(xml: string): {
+  segments: KmzPoint[][]
+  points: KmzPoint[]
+  imagePaths: string[]
+  dataUriPhotos: KmzPhoto[]
+} {
+  const segments: KmzPoint[][] = []
+  const points: KmzPoint[] = []
+  const geometryPattern =
+    /<(LineString|LinearRing|Point)\b[^>]*>[\s\S]*?<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi
+  for (const match of xml.matchAll(geometryPattern)) {
+    const kind = (match[1] ?? '').toLowerCase()
+    const parsed = parseCoordinates(decodeXml(match[2] ?? ''))
+    if (parsed.length === 0) continue
+    if (kind === 'point') {
+      points.push(parsed[0]!)
+      continue
+    }
+    if (parsed.length >= 2) segments.push(parsed)
+  }
+
+  const decoded = decodeXml(xml)
+  const imagePaths: string[] = []
+  const addPath = (raw: string): void => {
+    const clean = decodeXml(raw.trim())
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/^\.\//, '')
+    if (!IMAGE_EXTENSION.test(clean)) return
+    if (!imagePaths.includes(clean)) imagePaths.push(clean)
+  }
+  for (const source of [xml, decoded]) {
+    for (const match of source.matchAll(
+      /<lc:attachment\b[^>]*>\s*([^<]+?)\s*<\/lc:attachment>/gi,
+    )) {
+      addPath(match[1] ?? '')
+    }
+    for (const match of source.matchAll(
+      /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi,
+    )) {
+      addPath(match[1] ?? '')
+    }
+    for (const match of source.matchAll(
+      /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi,
+    )) {
+      addPath(match[1] ?? '')
+    }
+  }
+
+  const dataUriPhotos: KmzPhoto[] = []
+  const seenData = new Set<string>()
+  for (const source of [xml, decoded]) {
+    const pattern =
+      /data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)/gi
+    for (const match of source.matchAll(pattern)) {
+      if (dataUriPhotos.length >= MAX_KMZ_PHOTOS) break
+      const format = (match[1] ?? 'jpeg').toLowerCase()
+      const base64 = (match[2] ?? '').replace(/\s+/g, '')
+      if (base64 === '' || seenData.has(base64)) continue
+      seenData.add(base64)
+      try {
+        const binary = atob(base64)
+        const data = new Uint8Array(binary.length)
+        for (let index = 0; index < binary.length; index += 1) {
+          data[index] = binary.charCodeAt(index)
+        }
+        const mime = format === 'jpg' ? 'image/jpeg' : `image/${format}`
+        const extension = format === 'jpg' ? 'jpg' : format
+        dataUriPhotos.push({
+          name: `photo-${dataUriPhotos.length + 1}.${extension}`,
+          path: '',
+          mime,
+          data,
+        })
+      } catch {
+        // Битая base64-строка — не фото.
+      }
+    }
+  }
+
+  return { segments, points, imagePaths, dataUriPhotos }
+}
+
+/** MIME картинки по сигнатуре; не картинка — `null`. */
+function imageMime(data: Uint8Array): string | null {
+  if (data.length < 12) return null
+  if (data[0] === 0xff && data[1] === 0xd8) return 'image/jpeg'
+  if (
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47
+  ) {
+    return 'image/png'
+  }
+  const ascii = (start: number, end: number): string =>
+    String.fromCharCode(...data.subarray(start, end))
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
+    return 'image/webp'
+  }
+  return null
+}
+
+function isZipSignature(head: Uint8Array): boolean {
+  return (
+    head.length >= 4 &&
+    head[0] === 0x50 &&
+    head[1] === 0x4b &&
+    (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07) &&
+    (head[3] === 0x04 || head[3] === 0x06 || head[3] === 0x08)
+  )
+}
+
+/** Похож ли файл на ZIP/KMZ (по первым байтам, а не по расширению). */
+export async function isZipFile(file: Blob): Promise<boolean> {
+  const head = await readBlob(file, 0, Math.min(4, file.size))
+  return isZipSignature(head)
+}
+
+/** Разобрать KMZ: геометрия и фото, видео/аудио не читаем. */
+export async function parseKmzFile(file: Blob): Promise<ParsedLocalTrack> {
+  const zip = await openZip(file)
+  const kmlEntry =
+    zip.entries.find((entry) => entry.name.toLowerCase() === 'doc.kml') ??
+    zip.entries.find((entry) => entry.name.toLowerCase().endsWith('.kml'))
+  if (!kmlEntry) throw new Error('В KMZ нет файла KML')
+
+  const xml = new TextDecoder('utf-8')
+    .decode(await zip.readEntry(kmlEntry))
+    .replace(/^\uFEFF/, '')
+  const parsed = parseKml(xml)
+
+  const entries = new Map<string, ZipEntryMeta>()
+  for (const entry of zip.entries) {
+    entries.set(entry.name.toLowerCase(), entry)
+  }
+  const kmlDirectory = kmlEntry.name.includes('/')
+    ? kmlEntry.name.slice(0, kmlEntry.name.lastIndexOf('/') + 1)
+    : ''
+
+  const photos: KmzPhoto[] = []
+  const seenPaths = new Set<string>()
+  for (const rawPath of parsed.imagePaths) {
+    if (photos.length >= MAX_KMZ_PHOTOS) break
+    const candidates = [
+      rawPath,
+      kmlDirectory !== '' ? `${kmlDirectory}${rawPath}` : rawPath,
+    ]
+    const entry = candidates
+      .map((candidate) => entries.get(candidate.toLowerCase()))
+      .find((candidate): candidate is ZipEntryMeta => candidate !== undefined)
+    if (!entry || seenPaths.has(entry.name.toLowerCase())) continue
+    seenPaths.add(entry.name.toLowerCase())
+    let data: Uint8Array
+    try {
+      data = await zip.readEntry(entry)
+    } catch {
+      continue
+    }
+    const mime = imageMime(data)
+    if (mime === null) continue
+    photos.push({
+      name: entry.name.split('/').pop() ?? entry.name,
+      path: entry.name,
+      mime,
+      data,
+    })
+  }
+  for (const photo of parsed.dataUriPhotos) {
+    if (photos.length >= MAX_KMZ_PHOTOS) break
+    photos.push(photo)
+  }
+
+  return {
+    format: 'kmz',
+    segments: parsed.segments,
+    points: parsed.points,
+    photos,
+  }
+}
+
+/** Разобрать обычный KML (без ZIP): геометрия и только data-URI фото. */
+export async function parseKmlFile(file: Blob): Promise<ParsedLocalTrack> {
+  const text = new TextDecoder('utf-8')
+    .decode(new Uint8Array(await file.arrayBuffer()))
+    .replace(/^\uFEFF/, '')
+  const parsed = parseKml(text)
+  return {
+    format: 'kml',
+    segments: parsed.segments,
+    points: parsed.points,
+    photos: parsed.dataUriPhotos,
+  }
+}
+
+/**
+ * Собрать минимальный KML из геометрии, разобранной в браузере.
+ *
+ * Координаты пишем без округления (`String(number)`), чтобы повторная
+ * загрузка того же файла давала те же точки и защита от дублей сработала.
+ * Медиа в этот KML не попадают — на сервер едет только геометрия.
+ */
+export function buildTrackKml(segments: KmzPoint[][]): string {
+  const lines = segments
+    .filter((segment) => segment.length >= 2)
+    .map((segment) =>
+      segment.map((point) => `${point.lng},${point.lat}`).join(' '),
+    )
+  const geometryXml =
+    lines.length === 1
+      ? `    <LineString><coordinates>${lines[0]}</coordinates></LineString>`
+      : lines.length > 1
+        ? `    <MultiGeometry>\n${lines
+            .map(
+              (line) =>
+                `      <LineString><coordinates>${line}</coordinates></LineString>`,
+            )
+            .join('\n')}\n    </MultiGeometry>`
+        : ''
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+${geometryXml}
+    </Placemark>
+  </Document>
+</kml>
+`
+}

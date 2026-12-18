@@ -2,11 +2,12 @@
 import { computed } from 'vue'
 
 /**
- * Экспорт видимой области «Троп» (17.12.2026).
+ * Экспорт видимой области «Троп» (17.12.2026; KMZ с 18.12.2026).
  *
  * Один блок на обычный и полноэкранный режим: заголовок «Скачать файлы»,
- * чекбокс «выгружать с фото», GPX/KML одним файлом и послойный ZIP.
- * Сборку файлов делает сервер, чтобы карта и экспорт не разошлись.
+ * чекбокс «выгружать с фото», GPX или KMZ (настоящий архив) одним файлом
+ * и послойный ZIP. В интерфейсе пишем KMZ; KML молча понимается при
+ * импорте. Сборку файлов делает сервер, чтобы карта и экспорт не разошлись.
  */
 const props = defineProps<{
   withPhotos: boolean
@@ -27,11 +28,11 @@ const photosModel = computed({
 
 const singleLabel = computed(() =>
   props.withPhotos
-    ? 'Скачать KML одним файлом'
+    ? 'Скачать KMZ одним файлом'
     : 'Скачать GPX одним файлом',
 )
 const layeredLabel = computed(() =>
-  props.withPhotos ? 'Скачать KML послойно' : 'Скачать GPX послойно',
+  props.withPhotos ? 'Скачать KMZ послойно' : 'Скачать GPX послойно',
 )
 </script>
 
@@ -51,7 +52,7 @@ const layeredLabel = computed(() =>
         class="accent-primary"
         data-test="geo-export-photos"
       />
-      выгружать с фото (KML; фото точечных объектов)
+      выгружать с фото (KMZ; фото точечных объектов)
     </label>
     <div class="flex flex-wrap gap-2">
       <button
