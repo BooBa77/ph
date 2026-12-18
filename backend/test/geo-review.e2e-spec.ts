@@ -266,7 +266,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     expect(files[0].count).toBe(1);
   });
 
-  it('назначенный топограф утверждает; автору уведомление, остальные запросы сняты', async () => {
+  it('топограф одобряет; автору уведомление, остальные запросы сняты', async () => {
     const created = await createTrack(researcherToken, 'e2e-гео-трек на утверждение');
     const id = String(created.body.id);
     createdTrackIds.push(id);
@@ -274,17 +274,10 @@ describe('Приёмка гео-треков (e2e)', () => {
     const assignees = created.body.properties.review.assignees as Array<{
       id: string;
     }>;
-    const approver = topographers.find((item) =>
-      assignees.some((assignee) => assignee.id === item.id),
-    )!;
-    const notAssigned = topographers.find(
+    // С 18.12.2026 утвердить может любой топограф, а не только назначенный.
+    const approver = topographers.find(
       (item) => !assignees.some((assignee) => assignee.id === item.id),
     )!;
-
-    await request(app.getHttpServer())
-      .post(`/api/geo/tracks/${id}/approve`)
-      .set('Authorization', `Bearer ${notAssigned.token}`)
-      .expect(403);
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/approve`)
@@ -517,20 +510,13 @@ describe('Приёмка гео-треков (e2e)', () => {
     ]);
   });
 
-  it('удаление утверждённого трека — запрос утвердившему топографу и его ответ', async () => {
+  it('удаление утверждённого трека — запрос трём топографам, подтверждает любой', async () => {
     const created = await createTrack(researcherToken, 'e2e-старый трек');
     const id = String(created.body.id);
     createdTrackIds.push(id);
 
-    const assignees = created.body.properties.review.assignees as Array<{
-      id: string;
-    }>;
-    const approver = topographers.find((item) =>
-      assignees.some((assignee) => assignee.id === item.id),
-    )!;
-    const requester = topographers.find(
-      (item) => !assignees.some((assignee) => assignee.id === item.id),
-    )!;
+    const approver = topographers[0]!;
+    const requester = topographers[1]!;
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/approve`)
@@ -547,12 +533,32 @@ describe('Приёмка гео-треков (e2e)', () => {
       .set('Authorization', `Bearer ${requester.token}`)
       .expect(204);
 
-    const approverCards = await request(app.getHttpServer())
+    const assignments = await dataSource.query(
+      `SELECT a.user_id
+         FROM geo_delete_request_assignments a
+         JOIN geo_delete_requests r ON r.id = a.request_id
+        WHERE r.geo_object_id = $1 AND r.status = 'pending'
+          AND a.round = r.round`,
+      [id],
+    );
+    const assignedIds = (assignments as Array<{ user_id: string }>).map(
+      (row) => row.user_id,
+    );
+    expect(assignedIds).toHaveLength(3);
+    expect(assignedIds).not.toContain(requester.id);
+    expect(assignedIds).not.toContain(researcherId);
+
+    const confirmer = topographers.find((item) =>
+      assignedIds.includes(item.id),
+    )!;
+    expect(confirmer).toBeDefined();
+
+    const reviewerCards = await request(app.getHttpServer())
       .get('/api/notifications')
-      .set('Authorization', `Bearer ${approver.token}`)
+      .set('Authorization', `Bearer ${confirmer.token}`)
       .expect(200);
     expect(
-      approverCards.body.geo.some(
+      reviewerCards.body.geo.some(
         (card: { kind: string; geoObjectId: string | null }) =>
           card.kind === 'geo_track_delete_request' && card.geoObjectId === id,
       ),
@@ -584,7 +590,7 @@ describe('Приёмка гео-треков (e2e)', () => {
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/delete-request/approve`)
-      .set('Authorization', `Bearer ${approver.token}`)
+      .set('Authorization', `Bearer ${confirmer.token}`)
       .expect(204);
 
     await request(app.getHttpServer())

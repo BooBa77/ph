@@ -73,6 +73,10 @@ export const NOTIFICATION_KINDS = [
   'geo_track_attention',
   // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
   'geo_riddle_solved',
+  // Флаг <!> на утверждённом объекте: сообщение топографам (18.12.2026).
+  'geo_track_mismatch',
+  // Порог 38 км: автор стал топографом, сообщение ему (18.12.2026).
+  'geo_topographer_promoted',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -139,7 +143,8 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
     'geo_track_rejected', 'geo_track_delete_request',
     'geo_track_delete_requested', 'geo_track_deleted',
     'geo_track_delete_declined', 'geo_track_delete_expired',
-    'geo_track_attention', 'geo_riddle_solved')`,
+    'geo_track_attention', 'geo_riddle_solved', 'geo_track_mismatch',
+    'geo_topographer_promoted')`,
 )
 @Check(
   'chk_notifications_archive',

@@ -627,17 +627,34 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     );
     expect(requests).toEqual([{ status: 'pending' }]);
 
+    const assignments = await dataSource.query(
+      `SELECT a.user_id
+         FROM geo_delete_request_assignments a
+         JOIN geo_delete_requests r ON r.id = a.request_id
+        WHERE r.geo_object_id = $1 AND r.status = 'pending'
+          AND a.round = r.round`,
+      [id],
+    );
+    const assignedIds = (assignments as Array<{ user_id: string }>).map(
+      (row) => row.user_id,
+    );
+    expect(assignedIds).toHaveLength(3);
+    const confirmer = topographers.find((item) =>
+      assignedIds.includes(item.id),
+    )!;
+    expect(confirmer).toBeDefined();
+
     const cards = await dataSource.query(
       `SELECT kind FROM notifications
         WHERE recipient_user_id = $1 AND geo_object_id = $2
           AND kind = 'geo_track_delete_request'`,
-      [approver.id, id],
+      [confirmer.id, id],
     );
     expect(cards.length).toBeGreaterThan(0);
 
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/delete-request/approve`)
-      .set('Authorization', `Bearer ${approver.token}`)
+      .set('Authorization', `Bearer ${confirmer.token}`)
       .expect(204);
 
     await request(app.getHttpServer())

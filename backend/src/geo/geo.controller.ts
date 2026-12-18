@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Res,
   UploadedFile,
   UploadedFiles,
@@ -20,7 +21,7 @@ import {
   FileInterceptor,
 } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import {
   ApiConsumes,
   ApiNoContentResponse,
@@ -35,7 +36,9 @@ import { MAX_UPLOAD_BYTES } from '../config/uploads.config';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
+import { GeoEventsService } from './geo-events.service';
 import { GeoService } from './geo.service';
+import { streamSse } from '../trips/trip-events-stream';
 import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
@@ -63,7 +66,10 @@ const TRACK_FILES_INTERCEPTOR = FileFieldsInterceptor(
 @ApiTags('geo')
 @Controller('geo')
 export class GeoController {
-  constructor(private readonly geo: GeoService) {}
+  constructor(
+    private readonly geo: GeoService,
+    private readonly geoEvents: GeoEventsService,
+  ) {}
 
   @Get('types')
   @ApiOperation({ summary: 'Типы гео-объектов' })
@@ -281,7 +287,7 @@ export class GeoController {
   @Post('tracks/:id/delete-request/approve')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
-    summary: 'Подтвердить удаление трека (утвердивший топограф)',
+    summary: 'Подтвердить удаление объекта (назначенный топограф)',
   })
   @ApiNoContentResponse({ description: 'Трек удалён' })
   async approveDeletion(
@@ -293,7 +299,7 @@ export class GeoController {
 
   @Post('tracks/:id/delete-request/decline')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Отклонить запрос удаления (утвердивший топограф)' })
+  @ApiOperation({ summary: 'Отклонить запрос удаления (назначенный топограф)' })
   @ApiNoContentResponse({ description: 'Запрос отклонён' })
   async declineDeletion(
     @CurrentUser() authUser: AuthUser,
@@ -303,6 +309,50 @@ export class GeoController {
   }
 
   /** Автор закрывает загадку: удаляется точка, чат, фото и уведомления. */
+  /**
+   * Автор удаляет свой ещё не утверждённый объект (линию или точку)
+   * без согласования (18.12.2026).
+   */
+  @Delete('objects/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Удалить свой непринятый объект (автор)' })
+  @ApiNoContentResponse({ description: 'Объект удалён' })
+  async deleteOwnObject(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+  ): Promise<void> {
+    return this.geo.deleteOwnObject(authUser.id, id);
+  }
+
+  /**
+   * SSE-поток объекта: новые сообщения чата и присутствие смотрящих.
+   *
+   * Подключение засчитывается как «человек открыл объект»: топограф,
+   * вошедший на утверждённый объект, снимает <!>-уведомления по нему;
+   * пока объект открыт у топографа, <!> новых карточек не создаёт.
+   */
+  @Get('objects/:id/events')
+  @ApiOperation({ summary: 'Поток чата гео-объекта (SSE)' })
+  @ApiOkResponse({
+    description:
+      'text/event-stream: кадры `event: geo`, данные — JSON {kind, actorId, at, message}',
+  })
+  async streamObject(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    await this.geo.enterObject(authUser.id, id);
+    streamSse(
+      { stream: (key) => this.geoEvents.stream(key) },
+      `${id}:${authUser.id}`,
+      'geo',
+      request,
+      response,
+    );
+  }
+
   @Post('objects/:id/riddle-solved')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Закрыть загадку (автор)' })

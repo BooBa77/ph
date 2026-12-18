@@ -78,6 +78,10 @@ export const NOTIFICATION_PRIORITY: Record<NotificationKind, number> = {
   geo_track_attention: 8,
   // Загадка разгадана (18.12.2026): спокойная карточка автору.
   geo_riddle_solved: 5,
+  // Флаг <!> (18.12.2026): сообщение топографам о несоответствии на объекте.
+  geo_track_mismatch: 9,
+  // Порог 38 км (18.12.2026): сообщение автору о переходе в «Топографы».
+  geo_topographer_promoted: 5,
 };
 
 /** Приоритет вида; незнакомый вид — 5 («средний»). */

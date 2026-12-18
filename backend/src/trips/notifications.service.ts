@@ -139,6 +139,26 @@ const GEO_TRACK_KINDS: readonly NotificationKind[] = [
   'geo_track_attention',
   // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
   'geo_riddle_solved',
+  // Флаг <!> на утверждённом объекте (18.12.2026).
+  'geo_track_mismatch',
+  // Автор достиг 38 км одобренных треков и стал топографом (18.12.2026).
+  'geo_topographer_promoted',
+];
+
+/**
+ * Виды, которые вместе с приёмкой образуют «активный комплект» по объекту.
+ *
+ * На объект одновременно допускается один такой комплект: пока по нему
+ * висят карточки приёмки, <!> или запроса удаления, новые не создаются.
+ * «Обратить внимание» тоже считается занятым комплектом — пользователь
+ * уже позвал топографов к этому объекту. Сюда же добавится вид предложения
+ * фото, когда появится в шаге 6.
+ */
+const GEO_ACTIVE_KIT_KINDS: readonly NotificationKind[] = [
+  'geo_track_review',
+  'geo_track_attention',
+  'geo_track_mismatch',
+  'geo_track_delete_request',
 ];
 
 function isGeoTrackKind(kind: NotificationKind): boolean {
@@ -1690,31 +1710,41 @@ export class NotificationsService {
     return rows.map((row) => row.recipient_user_id);
   }
 
-  /** Запрос на удаление утверждённого трека — утвердившему топографу. */
+  /**
+   * Запрос на удаление утверждённого объекта — трём случайным топографам.
+   *
+   * Ответ даёт любой из назначенных: достаточно подтверждения одного.
+   * Ключ содержит запрос, поэтому новый круг после недели молчания
+   * создаёт новые карточки; старые сервис снимает отдельно.
+   */
   async notifyGeoDeleteRequest(
     manager: EntityManager,
     params: {
       geoObjectId: string;
       trackName: string;
       requesterUserId: string;
-      approverUserId: string;
       requestId: string;
+      recipientIds: readonly string[];
     },
   ): Promise<string[]> {
-    await this.upsert(manager, {
-      recipientUserId: params.approverUserId,
-      kind: 'geo_track_delete_request',
-      title: 'Запрос на удаление трека',
-      announce: `Трек «${params.trackName}»: запрос на удаление`,
-      body:
-        `Просит удалить утверждённый трек «${params.trackName}». ` +
-        `На ответ — неделя.`,
-      dedupKey: `geo_track_delete_request:${params.geoObjectId}:${params.requestId}`,
-      geoObjectId: params.geoObjectId,
-      subjectUserId: params.requesterUserId,
-    });
+    const recipients = uniqueIds(params.recipientIds);
 
-    return [params.approverUserId];
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_delete_request',
+        title: 'Запрос на удаление объекта',
+        announce: `Объект «${params.trackName}»: запрос на удаление`,
+        body:
+          `Просит удалить утверждённый объект «${params.trackName}». ` +
+          `На ответ — неделя.`,
+        dedupKey: `geo_track_delete_request:${params.geoObjectId}:${params.requestId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.requesterUserId,
+      });
+    }
+
+    return recipients;
   }
 
   /** Автору: запрошено удаление его трека. */
@@ -1837,6 +1867,117 @@ export class NotificationsService {
     }
 
     return recipients;
+  }
+
+  /**
+   * Есть ли по объекту активный уведомительный комплект.
+   *
+   * Нужен, чтобы не плодить второй комплект поверх приёмки, <!>, запроса
+   * удаления или «обратить внимание»: пока хоть одна такая карточка
+   * активна, новые по этому объекту не создаются.
+   */
+  async hasActiveGeoNotifications(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<boolean> {
+    const rows = await manager.query(
+      `SELECT 1 FROM "notifications"
+        WHERE "geo_object_id" = $1
+          AND "archived_at" IS NULL
+          AND "kind" = ANY($2::text[])
+        LIMIT 1`,
+      [geoObjectId, GEO_ACTIVE_KIT_KINDS],
+    );
+
+    return rows.length > 0;
+  }
+
+  /** Снять все карточки топографов по объекту, вернуть получателей. */
+  async dropGeoTopographerCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "geo_object_id" = $1
+            AND "kind" IN (
+              'geo_track_review', 'geo_track_attention',
+              'geo_track_mismatch', 'geo_track_delete_request'
+            )
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /** Снять все <!>-уведомления по объекту (топограф открыл объект). */
+  async dropGeoMismatchCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" = 'geo_track_mismatch'
+            AND "geo_object_id" = $1
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /** Флаг <!> на утверждённом объекте — трём случайным топографам. */
+  async notifyGeoMismatch(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      trackName: string;
+      actorUserId: string;
+      actorName: string;
+      message: string;
+      recipientIds: readonly string[];
+    },
+  ): Promise<string[]> {
+    const recipients = uniqueIds(params.recipientIds);
+
+    for (const recipientId of recipients) {
+      await this.upsert(manager, {
+        recipientUserId: recipientId,
+        kind: 'geo_track_mismatch',
+        title: 'Сообщение о несоответствии',
+        announce: `${params.actorName}: ${params.message}`,
+        body:
+          `На объекте «${params.trackName}» отмечено несоответствие: ` +
+          `${params.message}`,
+        dedupKey: `geo_track_mismatch:${params.geoObjectId}:${recipientId}`,
+        geoObjectId: params.geoObjectId,
+        subjectUserId: params.actorUserId,
+      });
+    }
+
+    return recipients;
+  }
+
+  /** Автор достиг 38 км и стал топографом — одно сообщение ему. */
+  async notifyGeoTopographerPromoted(
+    manager: EntityManager,
+    params: { userId: string; text: string },
+  ): Promise<string[]> {
+    await this.upsert(manager, {
+      recipientUserId: params.userId,
+      kind: 'geo_topographer_promoted',
+      title: 'Ты теперь топограф',
+      announce: params.text,
+      body: params.text,
+      dedupKey: `geo_topographer_promoted:${params.userId}`,
+    });
+
+    return [params.userId];
   }
 
   /** Загадка разгадана: автору — «{user} разгадал твою загадку». */
