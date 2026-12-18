@@ -4,7 +4,7 @@ import { computed } from 'vue'
 /**
  * Экспорт видимой области «Троп» (17.12.2026; KMZ с 18.12.2026).
  *
- * Один блок на обычный и полноэкранный режим: заголовок «Скачать файлы»,
+ * Один блок на обычный и полноэкранный режим: заголовок «Скачать карту»,
  * чекбокс «выгружать с фото», GPX или KMZ (настоящий архив) одним файлом
  * и послойный ZIP. В интерфейсе пишем KMZ; KML молча понимается при
  * импорте. Сборку файлов делает сервер, чтобы карта и экспорт не разошлись.
@@ -41,9 +41,9 @@ const layeredLabel = computed(() =>
     class="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3"
     data-test="geo-export-block"
   >
-    <h2 class="text-base font-semibold text-text">Скачать файлы</h2>
+    <h2 class="text-base font-semibold text-text">Скачать карту</h2>
     <span class="text-xs text-muted">
-      Итог работы: экспорт видимой области с учётом фильтров.
+      Экспорт видимой области с учётом фильтров.
     </span>
     <label class="inline-flex items-center gap-2 text-sm text-text">
       <input

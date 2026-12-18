@@ -668,7 +668,7 @@ describe('TracksView', () => {
 
     expect(wrapper.find('[data-test="geo-export-block"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="geo-export-block"]').text()).toContain(
-      'Скачать файлы',
+      'Скачать карту',
     )
     expect(wrapper.find('[data-test="geo-export"]').text()).toBe(
       'Скачать GPX одним файлом',
@@ -760,7 +760,7 @@ describe('TracksView', () => {
     expect(panel.exists()).toBe(true)
     expect(panel.find('[data-test="geo-filter"]').exists()).toBe(true)
     expect(panel.find('[data-test="geo-export-block"]').text()).toContain(
-      'Скачать файлы',
+      'Скачать карту',
     )
     // По умолчанию секция фильтра раскрыта.
     expect(panel.find('[data-test="geo-types"]').exists()).toBe(true)
