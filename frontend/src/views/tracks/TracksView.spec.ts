@@ -79,6 +79,7 @@ vi.mock('@/api/geo', () => ({
   updateGeoObjectTrack: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
   rejectGeoObjectTrack: vi.fn(),
+  deleteGeoObjectOwn: vi.fn(),
   requestGeoDeletion: vi.fn(),
   requestGeoAttention: vi.fn(),
   closeGeoRiddle: vi.fn(),
@@ -99,6 +100,11 @@ vi.mock('@/utils/kmz', () => ({
   readKmzAttachment: vi.fn(),
 }))
 
+// Поток чата в тестах не открываем: проверяем UI, а не сеть.
+vi.mock('@/api/events', () => ({
+  subscribeGeoEvents: vi.fn(() => () => {}),
+}))
+
 vi.mock('@/utils/photo', () => ({
   toSquarePhoto: vi.fn(async () => new Blob(['square'], { type: 'image/jpeg' })),
 }))
@@ -115,6 +121,7 @@ import {
   closeGeoRiddle,
   createGeoObjectPoint,
   createGeoObjectTrack,
+  deleteGeoObjectOwn,
   downloadGeoGpx,
   downloadGeoKmz,
   downloadGeoLayered,
@@ -677,6 +684,82 @@ describe('TracksView', () => {
     expect(addGeoMessage).toHaveBeenCalledWith('2', 'Появился завал')
   })
 
+  it('флаг <!>: переключатель у поля, активное состояние и отправка', async () => {
+    vi.mocked(listGeoMessages).mockResolvedValue([])
+    vi.mocked(addGeoMessage).mockResolvedValue({
+      id: 'm4',
+      body: '<!> Завал',
+      kind: 'user',
+      createdAt: '2026-12-16T12:00:00.000Z',
+      author: { id: 'me', displayName: 'Я', avatarUrl: null },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+
+    const flag = wrapper.find('[data-test="geo-chat-flag"]')
+    expect(flag.exists()).toBe(true)
+    expect(flag.text()).toBe('<!>')
+    await flag.trigger('click')
+    expect(
+      wrapper.find('[data-test="geo-chat-flag-active"]').text(),
+    ).toBe('Несоответствие')
+
+    await wrapper.find('[data-test="geo-chat-input"]').setValue('Завал')
+    await wrapper.find('[data-test="geo-chat-send"]').trigger('click')
+    await flushPromises()
+    expect(addGeoMessage).toHaveBeenCalledWith('2', 'Завал', true)
+    expect(wrapper.find('[data-test="geo-chat-flag-active"]').exists()).toBe(
+      false,
+    )
+
+    const topographer = mountView(['topographers'])
+    await flushPromises()
+    topographer.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+    expect(
+      topographer.find('[data-test="geo-chat-flag"]').exists(),
+    ).toBe(false)
+  })
+
+  it('автор удаляет свой непринятый объект сразу', async () => {
+    const pending: GeoFeature = {
+      ...LINE,
+      id: '72',
+      properties: {
+        ...LINE.properties,
+        id: '72',
+        name: 'Свой непринятый',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: '2026-12-22T00:00:00.000Z',
+          approvedAt: null,
+          approvedBy: null,
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([pending]))
+    vi.mocked(deleteGeoObjectOwn).mockResolvedValue(undefined)
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', pending)
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-delete-own"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteGeoObjectOwn).toHaveBeenCalledWith('72')
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-action-notice"]').text()).toContain(
+      'Объект удалён',
+    )
+  })
+
   it('топограф правит утверждённый трек только семантикой', async () => {
     const approved: GeoFeature = {
       ...LINE,
@@ -1022,7 +1105,7 @@ describe('TracksView', () => {
     )
   })
 
-  it('назначенный топограф утверждает и отклоняет трек на проверке', async () => {
+  it('любой топограф утверждает и отклоняет объект на проверке', async () => {
     const pending: GeoFeature = {
       ...LINE,
       id: '30',
@@ -1036,7 +1119,9 @@ describe('TracksView', () => {
           dueAt: '2026-12-22T00:00:00.000Z',
           approvedAt: null,
           approvedBy: null,
-          assignees: [{ id: 'me', displayName: 'Топограф', avatarUrl: null }],
+          assignees: [
+            { id: 'other', displayName: 'Другой топограф', avatarUrl: null },
+          ],
         },
       },
     }

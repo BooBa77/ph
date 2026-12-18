@@ -204,7 +204,17 @@ export function rejectGeoObjectTrack(id: string): Promise<void> {
   })
 }
 
-/** Запросить удаление утверждённого трека у утвердившего топографа. */
+/** Автор удаляет свой ещё не утверждённый объект без согласования. */
+export function deleteGeoObjectOwn(id: string): Promise<void> {
+  return apiFetch<void>(`/geo/objects/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+/**
+ * Запросить удаление утверждённого объекта: запрос уходит трём случайным
+ * топографам, подтвердить может любой один из них.
+ */
 export function requestGeoDeletion(id: string): Promise<void> {
   return apiFetch<void>(
     `/geo/tracks/${encodeURIComponent(id)}/delete-request`,
@@ -235,10 +245,14 @@ export function listGeoMessages(objectId: string): Promise<GeoMessage[]> {
 export function addGeoMessage(
   objectId: string,
   body: string,
+  flagged = false,
 ): Promise<GeoMessage> {
   return apiFetch<GeoMessage>(
     `/geo/objects/${encodeURIComponent(objectId)}/messages`,
-    { method: 'POST', body: JSON.stringify({ body }) },
+    {
+      method: 'POST',
+      body: JSON.stringify(flagged ? { body, flagged: true } : { body }),
+    },
   )
 }
 

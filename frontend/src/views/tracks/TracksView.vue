@@ -9,6 +9,7 @@ import {
   closeGeoRiddle,
   createGeoObjectPoint,
   createGeoObjectTrack,
+  deleteGeoObjectOwn,
   downloadGeoGpx,
   downloadGeoKmz,
   downloadGeoLayered,
@@ -23,6 +24,7 @@ import {
   updateGeoObjectTrack,
   type GeoTrackPayload,
 } from '@/api/geo'
+import { subscribeGeoEvents } from '@/api/events'
 import GeoMap from '@/components/tracks/GeoMap.vue'
 import GeoFilterPanel from '@/components/tracks/GeoFilterPanel.vue'
 import GeoExportPanel from '@/components/tracks/GeoExportPanel.vue'
@@ -93,7 +95,7 @@ interface PointMediaItem {
  * послойный ZIP с чекбоксом «выгружать с фото»). Трек может добавить
  * любой участник и править его до утверждения; топограф утверждает трек,
  * отклоняет на проверке, правит семантику утверждённого и запрашивает его
- * удаление у утвердившего. В полноэкранном режиме те же инструменты —
+ * удаление троим случайным топографам. В полноэкранном режиме те же инструменты —
  * фильтр и карточка — доступны поверх карты и закрываются.
  *
  * **Данные — только по видимому окну.** Карта сообщает bbox при старте и
@@ -223,6 +225,8 @@ const messagesLoading = ref(false)
 const messagesError = ref<string | null>(null)
 const messageText = ref('')
 const messageBusy = ref(false)
+/** Флаг <!> следующего сообщения: топографам переключатель недоступен. */
+const messageFlag = ref(false)
 
 /** Форма добавления/правки трека или точки. */
 const formOpen = ref(false)
@@ -334,8 +338,7 @@ const canApproveSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
   const review = feature.properties.review
-  if (review === null || review.approvedAt !== null) return false
-  return review.assignees.some((assignee) => assignee.id === auth.user?.id)
+  return review !== null && review.approvedAt === null
 })
 
 /** Отклонить можно объект на проверке — и трек, и точку. */
@@ -346,13 +349,21 @@ const canRejectSelected = computed(() => {
   return review !== null && review.approvedAt === null
 })
 
-/** Утверждённый трек топограф помечает на удаление запросом утвердившему. */
+/** Утверждённый объект топограф помечает на удаление запросом троим. */
 const canDeleteSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature || !isTopographer.value) return false
-  if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   return review !== null && review.approvedAt !== null
+})
+
+/** Автор удаляет свой ещё не утверждённый объект без согласования. */
+const canDeleteOwnSelected = computed(() => {
+  const feature = selectedFeature.value
+  if (!feature) return false
+  if (feature.properties.author.id !== auth.user?.id) return false
+  const review = feature.properties.review
+  return review === null || review.approvedAt === null
 })
 
 const selectedApproved = computed(
@@ -424,16 +435,38 @@ function openLightbox(url: string, alt: string): void {
   lightboxAlt.value = alt
 }
 
+/** Добавить сообщение в открытый чат без дубля (API и SSE приносят одно). */
+function addChatMessage(message: GeoMessage): void {
+  if (messages.value.some((existing) => existing.id === message.id)) return
+  messages.value = [message, ...messages.value].sort(
+    (left, right) =>
+      Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
+      Number(right.id) - Number(left.id),
+  )
+}
+
 /** Загрузить чат выбранного трека; устаревший ответ отбрасываем. */
 async function loadMessages(objectId: string): Promise<void> {
   const seq = ++messagesSeq
+  const arrived = messages.value
   messages.value = []
   messagesError.value = null
   messagesLoading.value = true
   try {
     const list = await listGeoMessages(objectId)
     if (seq !== messagesSeq) return
-    messages.value = list
+    // Сообщения, пришедшие по SSE, пока грузился список, не теряем.
+    const merged = [...list]
+    for (const message of arrived) {
+      if (!merged.some((existing) => existing.id === message.id)) {
+        merged.push(message)
+      }
+    }
+    messages.value = merged.sort(
+      (left, right) =>
+        Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
+        Number(right.id) - Number(left.id),
+    )
   } catch (error) {
     if (seq !== messagesSeq) return
     messagesError.value =
@@ -451,10 +484,13 @@ async function sendMessage(): Promise<void> {
   messageBusy.value = true
   messagesError.value = null
   try {
-    const created = await addGeoMessage(feature.id, text)
+    const created = messageFlag.value
+      ? await addGeoMessage(feature.id, text, true)
+      : await addGeoMessage(feature.id, text)
     if (selectedFeature.value?.id === feature.id) {
-      messages.value = [created, ...messages.value]
+      addChatMessage(created)
       messageText.value = ''
+      messageFlag.value = false
     }
   } catch (error) {
     messagesError.value =
@@ -549,6 +585,8 @@ function closeCard(): void {
  */
 let presenceTimer: ReturnType<typeof setInterval> | null = null
 let presenceObjectId: string | null = null
+/** Поток чата открытого объекта: SSE и, для сервера, присутствие смотрящего. */
+let geoEventsStop: (() => void) | null = null
 
 function stopChatPresence(): void {
   if (presenceTimer !== null) {
@@ -573,10 +611,32 @@ function startChatPresence(id: string): void {
   }, 10_000)
 }
 
+function stopGeoEvents(): void {
+  if (geoEventsStop !== null) {
+    geoEventsStop()
+    geoEventsStop = null
+  }
+}
+
+function startGeoEvents(id: string): void {
+  stopGeoEvents()
+  geoEventsStop = subscribeGeoEvents(id, (event) => {
+    if (event.geoObjectId !== selectedFeature.value?.id) return
+    addChatMessage(event.message)
+  })
+}
+
 watch(
   () => selectedFeature.value,
   (feature) => {
     stopChatPresence()
+    stopGeoEvents()
+    messageFlag.value = false
+    if (feature) {
+      // Открытие карточки — это и есть «человек видит объект»: поток
+      // сообщает серверу присутствие и приносит чужие сообщения чата.
+      startGeoEvents(feature.id)
+    }
     if (
       feature &&
       feature.properties.type.code === 'riddle' &&
@@ -666,6 +726,7 @@ onBeforeUnmount(() => {
   document.body.style.overflow = previousBodyOverflow
   clearAllPhotoCandidates()
   stopChatPresence()
+  stopGeoEvents()
   clearPointMedia()
 })
 
@@ -1361,8 +1422,8 @@ async function rejectSelected(): Promise<void> {
 }
 
 /**
- * Пометить утверждённый трек на удаление: всегда создаётся запрос
- * утвердившему топографу, трек остаётся опубликованным до подтверждения.
+ * Пометить утверждённый объект на удаление: всегда создаётся запрос
+ * трём случайным топографам, объект остаётся опубликованным до подтверждения.
  */
 async function deleteSelected(): Promise<void> {
   const feature = selectedFeature.value
@@ -1374,11 +1435,36 @@ async function deleteSelected(): Promise<void> {
   try {
     await requestGeoDeletion(feature.id)
     actionNotice.value =
-      'Трек помечен на удаление. Он остаётся опубликованным, пока утвердивший топограф не подтвердит удаление.'
+      'Объект помечен на удаление. Он остаётся опубликованным, пока кто-либо из назначенных топографов не подтвердит удаление.'
     await loadObjects()
   } catch (error) {
     actionError.value =
       error instanceof Error ? error.message : 'Не удалось запросить удаление'
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+/** Автор удаляет свой непринятый объект сразу, без согласования. */
+async function deleteOwnSelected(): Promise<void> {
+  const feature = selectedFeature.value
+  if (!feature || !canDeleteOwnSelected.value || actionBusy.value) return
+
+  actionBusy.value = true
+  actionError.value = null
+  actionNotice.value = null
+  try {
+    await deleteGeoObjectOwn(feature.id)
+    selectedFeature.value = null
+    messagesSeq += 1
+    messages.value = []
+    messagesError.value = null
+    if (focusFeature.value?.id === feature.id) focusFeature.value = null
+    actionNotice.value = 'Объект удалён.'
+    await loadObjects()
+  } catch (error) {
+    actionError.value =
+      error instanceof Error ? error.message : 'Не удалось удалить объект'
   } finally {
     actionBusy.value = false
   }
@@ -2075,6 +2161,7 @@ async function closeRiddleSelected(): Promise<void> {
             canApproveSelected ||
             canRejectSelected ||
             canDeleteSelected ||
+            canDeleteOwnSelected ||
             canCloseRiddle
           "
           class="mt-3 flex flex-wrap gap-2"
@@ -2117,7 +2204,21 @@ async function closeRiddleSelected(): Promise<void> {
             :disabled="actionBusy"
             @click="deleteSelected"
           >
-            Удалить трек
+            {{
+              selectedFeature.geometry.type === 'Point'
+                ? 'Удалить точку'
+                : 'Удалить трек'
+            }}
+          </button>
+          <button
+            v-if="canDeleteOwnSelected"
+            type="button"
+            class="rounded-xl border border-danger px-3 py-1.5 text-sm text-danger disabled:opacity-50"
+            data-test="geo-delete-own"
+            :disabled="actionBusy"
+            @click="deleteOwnSelected"
+          >
+            Удалить
           </button>
           <button
             v-if="canCloseRiddle"
@@ -2176,6 +2277,33 @@ async function closeRiddleSelected(): Promise<void> {
               @keyup.enter="sendMessage"
             />
             <div class="flex flex-wrap items-center gap-2">
+              <button
+                v-if="!isTopographer"
+                type="button"
+                class="inline-flex items-center justify-center rounded-xl border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                :class="
+                  messageFlag
+                    ? 'border-danger bg-danger/10 text-danger'
+                    : 'border-border text-muted hover:text-text'
+                "
+                :aria-pressed="messageFlag"
+                :aria-label="
+                  messageFlag ? 'Флаг <!> включён' : 'Поставить флаг <!>'
+                "
+                title="Несоответствие"
+                data-test="geo-chat-flag"
+                :disabled="messageBusy"
+                @click="messageFlag = !messageFlag"
+              >
+                <span
+                  v-if="messageFlag"
+                  class="animate-pulse font-semibold"
+                  data-test="geo-chat-flag-active"
+                >
+                  Несоответствие
+                </span>
+                <span v-else aria-hidden="true">&lt;!&gt;</span>
+              </button>
               <button
                 type="button"
                 class="rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"

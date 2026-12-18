@@ -66,6 +66,10 @@ export type NotificationKind =
   | 'geo_track_attention'
   // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
   | 'geo_riddle_solved'
+  // Флаг <!> на утверждённом объекте (18.12.2026).
+  | 'geo_track_mismatch'
+  // Автор набрал 38 км одобренных треков и стал топографом (18.12.2026).
+  | 'geo_topographer_promoted'
 
 /** Одно сообщение в раскрытии карточки чата (1–3 штуки). */
 export interface NotificationPreview {

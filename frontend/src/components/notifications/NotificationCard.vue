@@ -102,7 +102,9 @@ const isGeoNotice = computed(
     item.value.kind === 'geo_track_delete_declined' ||
     item.value.kind === 'geo_track_delete_expired' ||
     item.value.kind === 'geo_track_attention' ||
-    item.value.kind === 'geo_riddle_solved',
+    item.value.kind === 'geo_riddle_solved' ||
+    item.value.kind === 'geo_track_mismatch' ||
+    item.value.kind === 'geo_topographer_promoted',
 )
 /** «Просит обратить внимание»: имя трека берём из текста карточки. */
 const isGeoAttention = computed(() => item.value.kind === 'geo_track_attention')
@@ -202,6 +204,8 @@ const genericTab = computed(() => {
     kind === 'geo_track_delete_expired' ||
     kind === 'geo_track_attention' ||
     kind === 'geo_riddle_solved' ||
+    kind === 'geo_track_mismatch' ||
+    kind === 'geo_topographer_promoted' ||
     /**
      * Отмена похода (26.11.2026, §3.3): у карточки только «ОК». Перехода
      * нет намеренно — поход отменён, и вести человека в закрытую правку
@@ -878,7 +882,7 @@ function openDirectChat(): void {
           :data-test="`${testPrefix}-geo-delete-approve`"
           @click="approveGeoDelete()"
         >
-          Удалить трек
+          Удалить объект
         </button>
 
         <button

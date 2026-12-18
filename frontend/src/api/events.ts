@@ -78,6 +78,31 @@ export interface AnnouncesEvent {
 }
 
 /**
+ * Событие гео-чата (18.12.2026): новое сообщение в открытом объекте.
+ *
+ * Кадр несёт готовое сообщение: оно одинаково для всех, кто смотрит
+ * карточку, поэтому перечитывать весь чат не нужно. Своё сообщение клиент
+ * уже поставил из ответа ручки, но и кадр с тем же id просто не дублируется.
+ */
+export interface GeoEvent {
+  kind: 'message'
+  geoObjectId: string
+  actorId: string
+  message: {
+    id: string
+    body: string
+    kind: 'user' | 'system'
+    createdAt: string
+    author: {
+      id: string
+      displayName: string
+      avatarUrl: string | null
+    }
+  }
+  at: string
+}
+
+/**
  * Что произошло в переписке: пришло сообщение, диалог прочитали,
  * сообщение переписали или удалили.
  *
@@ -236,6 +261,11 @@ export function parseAnnouncesFrame(frame: string): AnnouncesEvent | null {
   return parseFrame(frame, 'announces', isAnnouncesEvent)
 }
 
+/** Разобрать кадр потока гео-чата (`event: geo`). */
+export function parseGeoFrame(frame: string): GeoEvent | null {
+  return parseFrame(frame, 'geo', isGeoEvent)
+}
+
 /**
  * Известный ли это scope.
  *
@@ -324,6 +354,29 @@ function isAnnouncesEvent(value: unknown): value is AnnouncesEvent {
     event.kind === 'announces' &&
     typeof event.actorId === 'string' &&
     typeof event.at === 'string'
+  )
+}
+
+/** Кадр гео-чата: вид, объект, автор и само сообщение. */
+function isGeoEvent(value: unknown): value is GeoEvent {
+  if (typeof value !== 'object' || value === null) return false
+
+  const event = value as Partial<GeoEvent>
+  const message = event.message
+
+  return (
+    event.kind === 'message' &&
+    typeof event.geoObjectId === 'string' &&
+    typeof event.actorId === 'string' &&
+    typeof event.at === 'string' &&
+    typeof message === 'object' &&
+    message !== null &&
+    typeof message.id === 'string' &&
+    typeof message.body === 'string' &&
+    typeof message.createdAt === 'string' &&
+    typeof message.author === 'object' &&
+    message.author !== null &&
+    typeof message.author.id === 'string'
   )
 }
 
@@ -642,6 +695,19 @@ let announcesStream: AnnouncesEventStream | null = null
  * Соединение одно на приложение: если страницу откроют в двух местах,
  * второй `openSseStream` занял бы ещё один слот HTTP/1.1 из шести.
  */
+export function subscribeGeoEvents(
+  objectId: string,
+  onEvent: (event: GeoEvent) => void,
+): () => void {
+  const controller = { stop: (): void => undefined }
+  controller.stop = openSseStream({
+    url: `/api/geo/objects/${encodeURIComponent(objectId)}/events`,
+    parse: parseGeoFrame,
+    onEvent,
+  })
+  return () => controller.stop()
+}
+
 export function subscribeAnnouncesEvents(
   onEvent: (event: AnnouncesEvent) => void,
 ): () => void {
