@@ -2,7 +2,12 @@ import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 
 import { renderGeoKml } from './geo-kml';
-import { parseAuthorIds } from './geo.service';
+import {
+  buildAutoName,
+  parseAuthorIds,
+  parseSkiSeason,
+  skiSeasonRange,
+} from './geo.service';
 
 /**
  * Фильтр авторов и KML-экспорт «Троп» (16.12.2026).
@@ -21,6 +26,46 @@ describe('geo export helpers', () => {
     expect(parseAuthorIds(UUID)).toEqual([UUID]);
     expect(parseAuthorIds(`${UUID},${UUID}`)).toEqual([UUID]);
     expect(() => parseAuthorIds('not-a-uuid')).toThrow(BadRequestException);
+  });
+
+  it('сезон «Лыжни»: эта зима, прошлая и все; межсезонье — прошедшая зима', () => {
+    expect(parseSkiSeason(undefined)).toBe('all');
+    expect(parseSkiSeason('current')).toBe('current');
+    expect(parseSkiSeason('previous')).toBe('previous');
+    expect(parseSkiSeason('all')).toBe('all');
+    expect(() => parseSkiSeason('summer')).toThrow(BadRequestException);
+
+    // 17.12.2026 (зима 2026/27): «эта» — 08.11.2026–01.06.2027.
+    const winter = skiSeasonRange('current', new Date('2026-12-17T12:00:00+08:00'));
+    expect(winter?.start.toISOString()).toBe('2026-11-07T16:00:00.000Z');
+    expect(winter?.end.toISOString()).toBe('2027-05-31T16:00:00.000Z');
+
+    // 1 июня 2027 (межсезонье): последняя начавшаяся — зима 2026/27.
+    const offSeason = skiSeasonRange(
+      'current',
+      new Date('2027-06-01T12:00:00+08:00'),
+    );
+    expect(offSeason?.start.toISOString()).toBe('2026-11-07T16:00:00.000Z');
+    expect(offSeason?.end.toISOString()).toBe('2027-05-31T16:00:00.000Z');
+
+    // «Прошлая» от зимы 2026/27 — 08.11.2025–01.06.2026.
+    const previous = skiSeasonRange(
+      'previous',
+      new Date('2026-12-17T12:00:00+08:00'),
+    );
+    expect(previous?.start.toISOString()).toBe('2025-11-07T16:00:00.000Z');
+    expect(previous?.end.toISOString()).toBe('2026-05-31T16:00:00.000Z');
+
+    expect(skiSeasonRange('all', new Date())).toBeNull();
+  });
+
+  it('автоназвание: тип и время создания в Иркутске', () => {
+    expect(
+      buildAutoName('Тропа торная', new Date('2026-12-17T05:45:00Z')),
+    ).toBe('Тропа торная 202612171345');
+    expect(
+      buildAutoName('Лыжня', new Date('2026-12-31T16:30:00Z')),
+    ).toBe('Лыжня 202701010030');
   });
 
   it('KML: точка с фото получает data-URI, линия — LineString', () => {

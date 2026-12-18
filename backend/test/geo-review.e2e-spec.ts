@@ -206,7 +206,9 @@ describe('Приёмка гео-треков (e2e)', () => {
     const id = String(response.body.id);
     createdTrackIds.push(id);
 
-    expect(response.body.properties.name).toBe('e2e-гео-трек первый');
+    expect(response.body.properties.name).toMatch(
+      /^Дорога двухколейная \d{12}$/,
+    );
     expect(response.body.properties.photos).toHaveLength(1);
     expect(response.body.properties.photos[0]).toMatch(
       /^\/api\/uploads\/photos\/geo\//,
@@ -331,7 +333,7 @@ describe('Приёмка гео-треков (e2e)', () => {
       .attach('file', Buffer.from(gpx(54, 108)), 'new.gpx')
       .expect(200);
 
-    expect(updated.body.properties.name).toBe('e2e-гео-трек после правки');
+    expect(updated.body.properties.name).toBe(created.body.properties.name);
     expect(updated.body.properties.description).toBe('Новое описание');
     expect(updated.body.geometry.coordinates[0]).toEqual([108, 54]);
 
@@ -384,7 +386,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     );
     expect(history).toHaveLength(1);
     expect(history[0].geo_object_id).toBeNull();
-    expect(history[0].geo_object_name).toBe('e2e-гео-трек на отказ');
+    expect(history[0].geo_object_name).toBe(created.body.properties.name);
   });
 
   it('через неделю без решения круг переназначается, трек остаётся опубликованным', async () => {
@@ -451,7 +453,7 @@ describe('Приёмка гео-треков (e2e)', () => {
     createdTrackIds.push(String(created.body.id));
 
     expect(created.body.properties.name).toMatch(
-      /^Дорога двухколейная_[0-9a-f]{6}$/,
+      /^Дорога двухколейная \d{12}$/,
     );
 
     await request(app.getHttpServer())

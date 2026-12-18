@@ -57,6 +57,10 @@ export class GeoFeature {
   @Column({ type: 'varchar', length: 200 })
   name: string;
 
+  /** Имя собрано сервером (`<тип> YYYYMMDDHHmm`), а не введено человеком. */
+  @Column({ name: 'name_is_auto', type: 'boolean', default: false })
+  nameIsAuto: boolean;
+
   /**
    * Геометрия в WGS 84. TypeORM читает её как WKB-строку, но API берёт
    * готовый GeoJSON через `ST_AsGeoJSON`, поэтому наружу сырой WKB не уходит.

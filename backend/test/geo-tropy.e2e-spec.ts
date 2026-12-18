@@ -35,8 +35,10 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
   const allUserIds: string[] = [];
   const createdTrackIds: string[] = [];
   let lineCode: string;
+  let lineCode2: string;
   let pointCode: string;
   let lineTypeId: string;
+  let lineTypeId2: string;
   let pointTypeId: string;
   let pointId: string;
   let pointPhotoDir: string;
@@ -185,6 +187,15 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     );
     lineTypeId = String(lineType[0].id);
 
+    lineCode2 = `e2e-tropy-line2-${Date.now()}`;
+    const lineType2 = await dataSource.query(
+      `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+       VALUES ($1, 'Тропка e2e', 'line', 'route', '#b45309', 997)
+       RETURNING id`,
+      [lineCode2],
+    );
+    lineTypeId2 = String(lineType2[0].id);
+
     pointCode = `e2e-tropy-point-${Date.now()}`;
     const pointType = await dataSource.query(
       `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
@@ -233,11 +244,11 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       );
       await dataSource.query(
         'DELETE FROM geo_objects WHERE type_id = ANY($1::bigint[])',
-        [[lineTypeId, pointTypeId]],
+        [[lineTypeId, lineTypeId2, pointTypeId]],
       );
       await dataSource.query(
         'DELETE FROM geo_types WHERE id = ANY($1::bigint[])',
-        [[lineTypeId, pointTypeId]],
+        [[lineTypeId, lineTypeId2, pointTypeId]],
       );
       await dataSource.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
         allUserIds,
@@ -247,7 +258,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     await app?.close();
   });
 
-  it('ANY-фильтр: без типов и авторов возвращаются все; авторский фильтр работает', async () => {
+  it('фильтр типов: без параметра — все, пустой набор — ничего; авторский фильтр работает', async () => {
     const created = await createTrack(researcherToken, 'Линия для фильтра', {
       buffer: Buffer.from(LINE_KML),
       filename: 'line.kml',
@@ -262,11 +273,11 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     expect(ids).toContain(pointId);
     expect(ids).toContain(String(created.body.id));
 
-    const emptyFilters = await request(app.getHttpServer())
+    const emptyTypes = await request(app.getHttpServer())
       .get(`/api/geo/objects?bbox=${BBOX}&types=&authors=`)
       .set('Authorization', `Bearer ${researcherToken}`)
       .expect(200);
-    expect((emptyFilters.body.features as unknown[]).length).toBe(ids.length);
+    expect(emptyTypes.body.features).toEqual([]);
 
     const mine = await request(app.getHttpServer())
       .get(`/api/geo/objects?bbox=${BBOX}&authors=${researcherId}`)
@@ -512,10 +523,13 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .attach('file', Buffer.from(LINE_KML), 'line.kml')
       .expect(400);
 
+    const stamp = String(before.body.properties.name).slice(-12);
+    expect(before.body.properties.name).toMatch(/^Тропа e2e \d{12}$/);
+
     await request(app.getHttpServer())
       .patch(`/api/geo/tracks/${id}`)
       .set('Authorization', `Bearer ${editor.token}`)
-      .field('name', 'Новое имя e2e')
+      .field('typeCode', lineCode2)
       .field('description', 'завалена камнями после майского селя')
       .expect(200);
 
@@ -523,6 +537,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .get(`/api/geo/objects/${id}`)
       .set('Authorization', `Bearer ${researcherToken}`)
       .expect(200);
+    expect(after.body.properties.name).toBe(`Тропка e2e ${stamp}`);
     expect(after.body.properties.description).toBe(
       'завалена камнями после майского селя',
     );
@@ -540,7 +555,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     expect(system.map((message) => message.body)).toEqual(
       expect.arrayContaining([
         "изменил описание на 'завалена камнями после майского селя'",
-        "изменил название на 'Новое имя e2e'",
+        "изменил тип на 'Тропка e2e'",
       ]),
     );
     expect(system.every((message) => message.author.id === editor.id)).toBe(true);
@@ -556,7 +571,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       geometryChanged: false,
     });
     expect(history[0].details.changedFields).toEqual(
-      expect.arrayContaining(['name', 'description']),
+      expect.arrayContaining(['name', 'type', 'description']),
     );
   });
 

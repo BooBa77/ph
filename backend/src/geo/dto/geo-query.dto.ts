@@ -5,9 +5,11 @@ import { IsOptional, IsString, MaxLength } from 'class-validator';
  * Параметры выборки гео-объектов по видимому окну карты.
  *
  * `bbox` — `minLon,minLat,maxLon,maxLat` (WGS 84), обязателен по смыслу:
- * без него сервис отвечает 400. `types` — коды типов через запятую; не
- * передан или пуст — все типы. Формат выбран строкой, а не разбором в
- * DTO, чтобы ошибка была понятной русской фразой в одном месте.
+ * без него сервис отвечает 400. `types` — коды типов через запятую:
+ * отсутствие параметра — все типы, пустой `types=` — ни одного.
+ * `skiSeason` ограничивает только тип «Лыжня» по `created_at`.
+ * Формат выбран строкой, а не разбором в DTO, чтобы ошибка была понятной
+ * русской фразой в одном месте.
  */
 export class GeoQueryDto {
   @ApiPropertyOptional({
@@ -36,6 +38,16 @@ export class GeoQueryDto {
   @IsString()
   @MaxLength(2000)
   authors?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Сезон «Лыжни»: current — эта зима, previous — прошлая, all — без ограничения',
+    example: 'current',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  skiSeason?: string;
 
   @ApiPropertyOptional({
     description: 'Экспорт KML: `1` — встроить фото точечных объектов',

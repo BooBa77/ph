@@ -389,4 +389,62 @@ describe('Гео-объекты (e2e)', () => {
     expect(String(response.body.message)).toContain('501');
     expect(String(response.body.message)).toContain('предела');
   });
+
+  it('сезон Лыжни: эта зима и прошлая по created_at, другие типы не режутся', async () => {
+    const skiType = await dataSource.query(
+      `SELECT id FROM geo_types WHERE code = 'ski_track'`,
+    );
+    expect(skiType).toHaveLength(1);
+    const skiTypeId = String(skiType[0].id);
+
+    const inserted = await dataSource.query(
+      `INSERT INTO geo_objects
+         (type_id, name, geom, author_user_id, created_at, updated_at)
+       VALUES
+         ($1, 'Лыжня этой зимы', ST_GeomFromText('POINT(120.5 60.5)', 4326),
+          $2, '2026-12-17T05:00:00Z', '2026-12-17T05:00:00Z'),
+         ($1, 'Лыжня прошлой зимы', ST_GeomFromText('POINT(120.5 60.5)', 4326),
+          $2, '2025-12-17T05:00:00Z', '2025-12-17T05:00:00Z')
+       RETURNING id`,
+      [skiTypeId, userId],
+    );
+    const [currentId, previousId] = inserted.map((row: { id: string }) =>
+      String(row.id),
+    );
+
+    try {
+      const current = await request(app.getHttpServer())
+        .get(
+          `/api/geo/objects?bbox=120,60,121,61&types=ski_track&skiSeason=current`,
+        )
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(current.body.features.map((f: { id: string }) => f.id)).toEqual([
+        currentId,
+      ]);
+
+      const previous = await request(app.getHttpServer())
+        .get(
+          `/api/geo/objects?bbox=120,60,121,61&types=ski_track&skiSeason=previous`,
+        )
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(previous.body.features.map((f: { id: string }) => f.id)).toEqual([
+        previousId,
+      ]);
+
+      const all = await request(app.getHttpServer())
+        .get(`/api/geo/objects?bbox=120,60,121,61&types=ski_track&skiSeason=all`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(all.body.features.map((f: { id: string }) => f.id).sort()).toEqual(
+        [currentId, previousId].sort(),
+      );
+    } finally {
+      await dataSource.query(
+        'DELETE FROM geo_objects WHERE id = ANY($1::bigint[])',
+        [[currentId, previousId]],
+      );
+    }
+  });
 });

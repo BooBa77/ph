@@ -8,7 +8,6 @@ import {
   OnModuleInit,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import { randomBytes } from 'node:crypto';
 import { DataSource, type EntityManager } from 'typeorm';
 import sharp from 'sharp';
 
@@ -77,6 +76,15 @@ const GEO_PHOTO_QUALITY = 82;
 
 /** Тексты ошибок формата — как у фото походов, чтобы человек понял. */
 const ALLOWED_PHOTO_TITLES = 'JPEG, PNG, WebP';
+
+/** Код линейного типа «Лыжня»: к нему применяется сезонный фильтр. */
+export const SKI_TYPE_CODE = 'ski_track';
+
+/** Линейные типы, которые приходят из других разделов и не создаются треком. */
+export const NON_CREATABLE_LINE_TYPES = ['route', 'trip'];
+
+/** Сезон «Лыжни»: эта зима, прошлая или без ограничения. */
+export type SkiSeason = 'current' | 'previous' | 'all';
 
 /** Границы окна в WGS 84. */
 export interface GeoBbox {
@@ -193,9 +201,13 @@ export function parseBbox(raw: string | undefined): GeoBbox {
 }
 
 /**
- * Разобрать коды типов через запятую. `null` — фильтра нет (все типы).
- * Пустая строка или только запятые трактуются как «все»: фронт в этом
- * случае сам ничего не запрашивает, а ручной вызов не должен получать 500.
+ * Разобрать коды типов через запятую (17.12.2026).
+ *
+ * `undefined` — фильтра нет (все типы). Параметр передан, но пуст
+ * (`types=` или только запятые) — выбран ноль типов, то есть не
+ * показывать ничего. Раньше пустая строка означала «все»; теперь фронт
+ * всегда передаёт `types=`, в том числе пустой, и API обязан различать
+ * «фильтр не задан» и «выбрано ноль типов».
  */
 export function parseTypeCodes(raw: string | undefined): string[] | null {
   if (raw === undefined) return null;
@@ -203,8 +215,83 @@ export function parseTypeCodes(raw: string | undefined): string[] | null {
     .split(',')
     .map((code) => code.trim())
     .filter((code) => code.length > 0);
-  if (codes.length === 0) return null;
   return [...new Set(codes)];
+}
+
+/** Разобрать сезонный фильтр «Лыжни»; без параметра — без ограничения. */
+export function parseSkiSeason(raw: string | undefined): SkiSeason {
+  const value = (raw ?? '').trim();
+  if (value === '') return 'all';
+  if (value === 'current' || value === 'previous' || value === 'all') {
+    return value;
+  }
+  throw new BadRequestException('Неизвестный сезон «Лыжни»');
+}
+
+/** Дата в Иркутске: Иркутская область живёт в UTC+8 без перевода часов. */
+function irkutskYmd(date: Date): { year: number; month: number; day: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Irkutsk',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes): number => {
+    const part = parts.find((item) => item.type === type)?.value ?? '0';
+    return Number(part);
+  };
+  return {
+    year: value('year'),
+    month: value('month'),
+    day: value('day'),
+  };
+}
+
+/**
+ * Границы зимнего сезона «Лыжни» (Asia/Irkutsk).
+ *
+ * Зима — с 8 ноября по 31 мая включительно. «Эта зима» — последняя
+ * начавшаяся: в межсезонье 1 июня — 7 ноября это прошедшая зима.
+ * Возвращает `null` для «все» — возраст не ограничивается.
+ */
+export function skiSeasonRange(
+  season: SkiSeason,
+  now: Date = new Date(),
+): { start: Date; end: Date } | null {
+  if (season === 'all') return null;
+  const { year, month, day } = irkutskYmd(now);
+  const currentStartYear =
+    month > 11 || (month === 11 && day >= 8) ? year : year - 1;
+  const startYear = season === 'current' ? currentStartYear : currentStartYear - 1;
+  const start = new Date(`${startYear}-11-08T00:00:00+08:00`);
+  const end = new Date(`${startYear + 1}-06-01T00:00:00+08:00`);
+  return { start, end };
+}
+
+/** Метка `YYYYMMDDHHmm` в Иркутске для автоназвания геообъекта. */
+export function formatIrkutskStamp(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(value);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Irkutsk',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((item) => item.type === type)?.value ?? '00';
+  return (
+    `${pick('year')}${pick('month')}${pick('day')}` +
+    `${pick('hour')}${pick('minute')}`
+  );
+}
+
+/** Автоназвание: «<название типа> YYYYMMDDHHmm» по времени создания. */
+export function buildAutoName(typeName: string, createdAt: Date | string): string {
+  const base = typeName.trim() || 'Трек';
+  return `${base} ${formatIrkutskStamp(createdAt)}`.slice(0, 200).trimEnd();
 }
 
 /**
@@ -303,7 +390,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const bbox = parseBbox(query.bbox);
     const typeCodes = parseTypeCodes(query.types);
     const authorIds = parseAuthorIds(query.authors);
-    const features = await this.selectFeatures(bbox, typeCodes, authorIds);
+    const skiSeason = parseSkiSeason(query.skiSeason);
+    const features = await this.selectFeatures(
+      bbox,
+      typeCodes,
+      authorIds,
+      skiSeason,
+    );
 
     return { type: 'FeatureCollection', features };
   }
@@ -413,7 +506,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const bbox = parseBbox(query.bbox);
     const typeCodes = parseTypeCodes(query.types);
     const authorIds = parseAuthorIds(query.authors);
-    const features = await this.selectFeatures(bbox, typeCodes, authorIds);
+    const skiSeason = parseSkiSeason(query.skiSeason);
+    const features = await this.selectFeatures(
+      bbox,
+      typeCodes,
+      authorIds,
+      skiSeason,
+    );
 
     if (features.length > MAX_EXPORT_OBJECTS) {
       throw new PayloadTooLargeException(
@@ -460,7 +559,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     },
   ): Promise<GeoFeatureDto> {
     const type = await this.assertLineType(dto.typeCode);
-    const name = this.normalizeName(dto.name, type.name);
     const description = this.normalizeDescriptionForCreate(dto.description);
     const resolved = await this.resolveTrackSource(
       dto.nakarteUrl,
@@ -485,20 +583,29 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const authorName = await this.userName(this.dataSource.manager, userId);
     const savedPhotoUrls: string[] = [];
     let createdId: string | null = null;
+    let createdName = '';
     let notified: string[] = [];
 
     try {
       await this.dataSource.transaction(async (manager) => {
+        // Имя формирует сервер по типу и времени создания в Иркутске.
+        // Временную пустую строку сразу заменяем после RETURNING created_at,
+        // чтобы не зависеть от часов приложения.
         const inserted = await manager.query(
           `INSERT INTO geo_objects
              (type_id, name, geom, description, author_user_id,
               review_round, review_due_at)
-           VALUES ($1, $2, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $4, $5,
+           VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
                    1, now() + interval '7 days')
-           RETURNING id`,
-          [type.id, name, JSON.stringify(geometry), description, userId],
+           RETURNING id, created_at`,
+          [type.id, JSON.stringify(geometry), description, userId],
         );
         createdId = String(inserted[0].id);
+        createdName = buildAutoName(type.name, inserted[0].created_at);
+        await manager.query(
+          `UPDATE geo_objects SET name = $2, name_is_auto = true WHERE id = $1`,
+          [createdId, createdName],
+        );
 
         let sortOrder = 0;
         for (const buffer of processedPhotos) {
@@ -526,7 +633,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           actorUserId: userId,
           actorName: authorName,
           geoObjectId: createdId,
-          geoObjectName: name,
+          geoObjectName: createdName,
           details: {
             typeCode: type.code,
             source: resolved.source,
@@ -535,7 +642,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         await this.writeReviewAssigned(
           manager,
           createdId,
-          name,
+          createdName,
           userId,
           authorName,
           1,
@@ -546,7 +653,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           notified = await this.notifications.notifyGeoReview(manager, {
             geoObjectId: createdId,
             round: 1,
-            trackName: name,
+            trackName: createdName,
             authorUserId: userId,
             authorName,
             recipientIds: assignees.map((assignee) => assignee.id),
@@ -598,10 +705,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         type_id: string;
         geometry_kind: GeoGeometryKind;
         type_name: string;
+        created_at: Date | string;
+        name_is_auto: boolean;
       }>
     >(
       `SELECT g.id, g.name, g.description, g.author_user_id, g.approved_at,
-              g.review_round, g.type_id, t.geometry_kind, t.name AS type_name
+              g.review_round, g.type_id, t.geometry_kind, t.name AS type_name,
+              g.created_at, g.name_is_auto
          FROM geo_objects g
          JOIN geo_types t ON t.id = g.type_id
         WHERE g.id = $1`,
@@ -645,9 +755,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       dto.typeCode !== undefined
         ? await this.assertLineType(dto.typeCode)
         : await this.typeById(String(current.type_id));
+    const typeChanged = type.id !== String(current.type_id);
+    // Имя вручную не вводится и не меняется. У объекта с автоименем при
+    // смене типа пересобираем его с новым названием типа и тем же временем
+    // исходного создания; старые ручные имена не трогаем.
     const name =
-      dto.name !== undefined
-        ? this.normalizeName(dto.name, type.name)
+      typeChanged && current.name_is_auto
+        ? buildAutoName(type.name, current.created_at)
         : current.name;
     const description =
       dto.description !== undefined
@@ -756,11 +870,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
         if (semanticOnly) {
           const lines: string[] = [];
-          if (changedFields.includes('name')) {
-            lines.push(`изменил название на '${name}'`);
-          }
           if (changedFields.includes('type')) {
             lines.push(`изменил тип на '${type.name}'`);
+          } else if (changedFields.includes('name')) {
+            lines.push(`изменил название на '${name}'`);
           }
           if (changedFields.includes('description')) {
             lines.push(`изменил описание на '${description ?? ''}'`);
@@ -1834,6 +1947,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     bbox: GeoBbox,
     typeCodes: string[] | null,
     authorIds: string[] | null,
+    skiSeason: SkiSeason = 'all',
   ): Promise<GeoFeatureDto[]> {
     const params: unknown[] = [
       bbox.minLon,
@@ -1849,6 +1963,18 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (authorIds !== null) {
       params.push(authorIds);
       filters.push(`"g"."author_user_id" = ANY($${params.length}::uuid[])`);
+    }
+    const seasonRange = skiSeasonRange(skiSeason);
+    if (seasonRange !== null) {
+      params.push(SKI_TYPE_CODE, seasonRange.start, seasonRange.end);
+      const codeParam = params.length - 2;
+      const startParam = params.length - 1;
+      const endParam = params.length;
+      filters.push(
+        `("t"."code" <> $${codeParam}::text OR (` +
+          `"g"."created_at" >= $${startParam}::timestamptz AND ` +
+          `"g"."created_at" < $${endParam}::timestamptz))`,
+      );
     }
     const extra = filters.length > 0 ? ` AND ${filters.join(' AND ')}` : '';
 
@@ -2037,6 +2163,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (row.geometry_kind !== 'line') {
       throw new BadRequestException('Трек должен быть линейного типа');
     }
+    if (NON_CREATABLE_LINE_TYPES.includes(row.code)) {
+      throw new BadRequestException(
+        'Трек этого типа создаётся в другом разделе',
+      );
+    }
 
     return { id: row.id, code: row.code, name: row.name };
   }
@@ -2054,25 +2185,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const row = rows[0];
     if (!row) throw new BadRequestException('Тип трека не найден');
     return row;
-  }
-
-  /**
-   * Название трека (15.12.2026): пустое поле не ошибка, а повод дать имя
-   * автоматически — «тип_псевдослучайность». Тип берём из справочника,
-   * чтобы не зависеть от того, что человек успел вписать в форму.
-   */
-  private normalizeName(raw: string | undefined, typeName: string): string {
-    const name = (raw ?? '').trim();
-    if (name === '') {
-      const suffix = randomBytes(3).toString('hex');
-      const base =
-        typeName.trim().slice(0, 200 - suffix.length - 1) || 'Трек';
-      return `${base}_${suffix}`;
-    }
-    if (name.length > 200) {
-      throw new BadRequestException('Имя трека — не длиннее 200 символов');
-    }
-    return name;
   }
 
   private normalizeDescriptionForCreate(

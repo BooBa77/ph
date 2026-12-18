@@ -6,9 +6,9 @@
  * при `NODE_ENV=production` скрипт сразу отказывается работать.
  *
  * Что создаёт:
- * - справочник `geo_types`: линейные — тропа, лыжня, маршрут, дорога
- *   двухколейная; точечные — изба, стоянка, родник, брод, мост
- *   (лоции не включаем);
+ * - справочник `geo_types`: линейные — дорога, дорога заросшая, тропа
+ *   торная, тропка, экотропа, лыжня, маршрут, поход; точечные — стоянка,
+ *   мост, брод, изба, источник, кордон, загадка (как в миграции 140);
  * - три демо-автора (`users`) с фиксированными UUID;
  * - тестовые объекты в районе Байкала с разными авторами, датами и
  *   описаниями;
@@ -53,17 +53,28 @@ const AUTHORS = [
   { id: 'a0000000-0000-4000-8000-000000000003', displayName: 'Ольга Кедрова' },
 ];
 
-/** Типы для демо с порядком показа и стилем. */
+/**
+ * Типы для демо с порядком показа и стилем.
+ *
+ * Список совпадает с миграцией 140: справочник заказной, лишние демо-типы
+ * убраны. Сид только обновляет эти записи и не возвращает старые.
+ */
 const TYPES = [
-  { code: 'trail', name: 'Тропа', geometryKind: 'line', icon: 'route', color: '#b45309', sortOrder: 10 },
-  { code: 'ski_track', name: 'Лыжня', geometryKind: 'line', icon: 'snowflake', color: '#0284c7', sortOrder: 20 },
-  { code: 'route', name: 'Маршрут', geometryKind: 'line', icon: 'map-2', color: '#7c3aed', sortOrder: 30 },
-  { code: 'double_track', name: 'Дорога двухколейная', geometryKind: 'line', icon: 'road', color: '#8b5a2b', sortOrder: 35 },
-  { code: 'hut', name: 'Изба', geometryKind: 'point', icon: 'home', color: '#92400e', sortOrder: 40 },
-  { code: 'camp', name: 'Стоянка', geometryKind: 'point', icon: 'tent', color: '#15803d', sortOrder: 50 },
-  { code: 'spring', name: 'Родник', geometryKind: 'point', icon: 'droplet', color: '#0369a1', sortOrder: 60 },
-  { code: 'ford', name: 'Брод', geometryKind: 'point', icon: 'waves', color: '#0f766e', sortOrder: 70 },
-  { code: 'bridge', name: 'Мост', geometryKind: 'point', icon: 'bridge', color: '#475569', sortOrder: 80 },
+  { code: 'road', name: 'Дорога', geometryKind: 'line', icon: 'road', color: '#78716c', sortOrder: 10 },
+  { code: 'overgrown_road', name: 'Дорога заросшая', geometryKind: 'line', icon: 'road', color: '#4d7c0f', sortOrder: 20 },
+  { code: 'packed_trail', name: 'Тропа торная', geometryKind: 'line', icon: 'route', color: '#b45309', sortOrder: 30 },
+  { code: 'trail', name: 'Тропка', geometryKind: 'line', icon: 'route', color: '#b45309', sortOrder: 40 },
+  { code: 'ecotrail', name: 'Экотропа', geometryKind: 'line', icon: 'leaf', color: '#15803d', sortOrder: 50 },
+  { code: 'ski_track', name: 'Лыжня', geometryKind: 'line', icon: 'snowflake', color: '#0284c7', sortOrder: 60 },
+  { code: 'route', name: 'Маршрут', geometryKind: 'line', icon: 'map-2', color: '#7c3aed', sortOrder: 70 },
+  { code: 'trip', name: 'Поход', geometryKind: 'line', icon: 'backpack', color: '#0d9488', sortOrder: 80 },
+  { code: 'camp', name: 'Стоянка', geometryKind: 'point', icon: 'tent', color: '#15803d', sortOrder: 100 },
+  { code: 'bridge', name: 'Мост', geometryKind: 'point', icon: 'bridge', color: '#475569', sortOrder: 110 },
+  { code: 'ford', name: 'Брод', geometryKind: 'point', icon: 'waves', color: '#0f766e', sortOrder: 120 },
+  { code: 'hut', name: 'Изба', geometryKind: 'point', icon: 'home', color: '#92400e', sortOrder: 130 },
+  { code: 'spring', name: 'Источник', geometryKind: 'point', icon: 'bottle', color: '#0369a1', sortOrder: 140 },
+  { code: 'cordon', name: 'Кордон', geometryKind: 'point', icon: 'barrier', color: '#be123c', sortOrder: 150 },
+  { code: 'riddle', name: 'Загадка', geometryKind: 'point', icon: 'question', color: '#a21caf', sortOrder: 160 },
 ];
 
 /**

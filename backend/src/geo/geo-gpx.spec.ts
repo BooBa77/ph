@@ -100,9 +100,10 @@ describe('parseBbox', () => {
 });
 
 describe('parseTypeCodes', () => {
-  it('пусто — все типы, дубли убираются', () => {
+  it('без параметра — все типы, пустой параметр — ни одного, дубли убираются', () => {
     expect(parseTypeCodes(undefined)).toBeNull();
-    expect(parseTypeCodes('')).toBeNull();
+    expect(parseTypeCodes('')).toEqual([]);
+    expect(parseTypeCodes(' , ')).toEqual([]);
     expect(parseTypeCodes('trail, hut, trail')).toEqual(['trail', 'hut']);
   });
 });
