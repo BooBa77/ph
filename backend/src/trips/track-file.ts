@@ -40,6 +40,8 @@ export interface TrackFilePhoto {
 
 export interface ParsedTrackFile {
   segments: NakartePoint[][];
+  /** Отдельные точки `<Point>` — для импорта точки в «Тропы» (18.12.2026). */
+  points: NakartePoint[];
   photos: TrackFilePhoto[];
   format: 'gpx' | 'kml' | 'kmz';
 }
@@ -404,6 +406,7 @@ export function parseTrackFile(buffer: Buffer, fileName = ''): ParsedTrackFile {
     const { segments, points } = parseKml(xml);
     return {
       segments: segments.length > 0 ? segments : points.length >= 2 ? [points] : [],
+      points,
       photos: collectKmzPhotos(xml, map),
       format: 'kmz',
     };
@@ -411,12 +414,13 @@ export function parseTrackFile(buffer: Buffer, fileName = ''): ParsedTrackFile {
 
   const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
   if (/<gpx[\s>]/i.test(text)) {
-    return { segments: parseUploadedGpx(text), photos: [], format: 'gpx' };
+    return { segments: parseUploadedGpx(text), points: [], photos: [], format: 'gpx' };
   }
   if (/<kml[\s>]/i.test(text) || /<Placemark[\s>]/i.test(text)) {
     const { segments, points } = parseKml(text);
     return {
       segments: segments.length > 0 ? segments : points.length >= 2 ? [points] : [],
+      points,
       photos: [],
       format: 'kml',
     };

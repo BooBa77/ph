@@ -71,6 +71,8 @@ export const NOTIFICATION_KINDS = [
   // «Обратить внимание» в чате трека (16.12.2026): карточка в общей секции
   // geo, обновляется по ключу получатель+трек, а не плодит дубли.
   'geo_track_attention',
+  // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
+  'geo_riddle_solved',
 ] as const;
 
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
@@ -136,7 +138,8 @@ export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
     'trip_chat', 'direct_chat', 'geo_track_review', 'geo_track_approved',
     'geo_track_rejected', 'geo_track_delete_request',
     'geo_track_delete_requested', 'geo_track_deleted',
-    'geo_track_delete_declined', 'geo_track_delete_expired')`,
+    'geo_track_delete_declined', 'geo_track_delete_expired',
+    'geo_track_attention', 'geo_riddle_solved')`,
 )
 @Check(
   'chk_notifications_archive',

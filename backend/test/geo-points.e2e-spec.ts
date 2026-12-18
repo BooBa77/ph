@@ -1,0 +1,478 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Test, TestingModule } from '@nestjs/testing';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import request from 'supertest';
+import sharp from 'sharp';
+import { DataSource } from 'typeorm';
+
+import { AppModule } from './../src/app.module';
+import { configureApp } from './../src/app.setup';
+import { EmailCodeService } from './../src/email/services/email-code.service';
+import { SmtpService } from './../src/email/services/smtp.service';
+
+/**
+ * «Тропы»: точки и загадки (18.12.2026, e2e на живой БД).
+ *
+ * Проверяем: точку создают только KMZ/KML с одной точкой или ссылкой
+ * nakarte с одной `nktp`; линия без точек и сложная ссылка — отказ; дубль
+ * координат — 409; имя серверное, фото одно; чат загадки уведомляет автора
+ * «разгадал» ровно одной карточкой, не себе и молчит, пока автор смотрит
+ * чат; «Загадка разгадана» удаляет объект, чат, фото и уведомления.
+ */
+describe('Тропы: точки и загадки (e2e)', () => {
+  let app: NestExpressApplication;
+  let dataSource: DataSource;
+  let authorId: string;
+  let authorToken: string;
+  let solverId: string;
+  let solverToken: string;
+  let solverName: string;
+  const topographers: Array<{ id: string; token: string }> = [];
+  const allUserIds: string[] = [];
+  const typeIds: string[] = [];
+  const createdIds: string[] = [];
+  let pointCode: string;
+  let riddleCode: string;
+  let pointTypeName: string;
+  let lastCode: string | null = null;
+
+  async function login(mail: string): Promise<{ token: string; id: string }> {
+    await request(app.getHttpServer())
+      .post('/api/auth/request-code')
+      .send({ email: mail })
+      .expect(200);
+    const verified = await request(app.getHttpServer())
+      .post('/api/auth/verify-code')
+      .send({ email: mail, code: lastCode })
+      .expect(200);
+    return {
+      token: verified.body.accessToken as string,
+      id: verified.body.user.id as string,
+    };
+  }
+
+  async function makeJpeg(): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 320,
+        height: 240,
+        channels: 3,
+        background: '#227744',
+      },
+    })
+      .jpeg()
+      .toBuffer();
+  }
+
+  function pointKml(lng: number, lat: number, name = 'Точка'): Buffer {
+    return Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>${name}</name>
+    <Point><coordinates>${lng},${lat}</coordinates></Point>
+  </Placemark>
+</Document></kml>`,
+    );
+  }
+
+  const LINE_ONLY_KML = Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>Линия</name>
+    <LineString><coordinates>60.1,10.1 60.2,10.2</coordinates></LineString>
+  </Placemark>
+</Document></kml>`,
+  );
+
+  const MULTI_POINT_KML = Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>Первая</name><Point><coordinates>61.1,11.1</coordinates></Point></Placemark>
+  <Placemark><name>Вторая</name><Point><coordinates>61.2,11.2</coordinates></Point></Placemark>
+</Document></kml>`,
+  );
+
+  function createPoint(
+    token: string,
+    typeCode: string,
+    file: { buffer: Buffer; filename: string },
+    extra: {
+      description?: string;
+      link?: string;
+      photo?: Buffer;
+    } = {},
+  ) {
+    const builder = request(app.getHttpServer())
+      .post('/api/geo/points')
+      .set('Authorization', `Bearer ${token}`)
+      .field('typeCode', typeCode)
+      .field('description', extra.description ?? 'Описание точки e2e');
+    if (extra.link !== undefined) builder.field('nakarteUrl', extra.link);
+    else builder.attach('file', file.buffer, file.filename);
+    if (extra.photo !== undefined) {
+      builder.attach('photos', extra.photo, 'photo.jpg');
+    }
+    return builder;
+  }
+
+  async function createRiddle(lng: number, lat: number): Promise<string> {
+    const created = await createPoint(
+      authorToken,
+      riddleCode,
+      { buffer: pointKml(lng, lat, 'Загадка e2e'), filename: 'riddle.kml' },
+    ).expect(201);
+    const id = String(created.body.id);
+    createdIds.push(id);
+    return id;
+  }
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(SmtpService)
+      .useValue({ sendEmail: vi.fn().mockResolvedValue(undefined) })
+      .compile();
+
+    app = moduleFixture.createNestApplication<NestExpressApplication>();
+    configureApp(app);
+    await app.init();
+    dataSource = moduleFixture.get(DataSource);
+
+    const emailCodeService = moduleFixture.get(EmailCodeService);
+    const realCreateCode = emailCodeService.createCode.bind(emailCodeService);
+    vi.spyOn(emailCodeService, 'createCode').mockImplementation((mail) => {
+      lastCode = realCreateCode(mail);
+      return lastCode;
+    });
+
+    const author = await login(`geo-points-author-${Date.now()}@example.com`);
+    authorId = author.id;
+    authorToken = author.token;
+
+    const solver = await login(`geo-points-solver-${Date.now()}@example.com`);
+    solverId = solver.id;
+    solverToken = solver.token;
+
+    for (let i = 0; i < 4; i += 1) {
+      const topographer = await login(
+        `geo-points-topographer-${i}-${Date.now()}@example.com`,
+      );
+      topographers.push(topographer);
+      await dataSource.query(
+        `INSERT INTO user_group_members (group_code, user_id)
+         VALUES ('topographers', $1) ON CONFLICT DO NOTHING`,
+        [topographer.id],
+      );
+    }
+
+    allUserIds.push(
+      authorId,
+      solverId,
+      ...topographers.map((item) => item.id),
+    );
+
+    const authorRows = await dataSource.query(
+      `SELECT display_name FROM users WHERE id = $1`,
+      [authorId],
+    );
+    expect(authorRows).toHaveLength(1);
+    const solverRows = await dataSource.query(
+      `SELECT display_name FROM users WHERE id = $1`,
+      [solverId],
+    );
+    solverName = String(solverRows[0]?.display_name ?? '');
+
+    pointCode = `e2e-points-point-${Date.now()}`;
+    pointTypeName = `Точка e2e ${Date.now()}`;
+    const pointType = await dataSource.query(
+      `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+       VALUES ($1, $2, 'point', 'home', '#92400e', 996)
+       RETURNING id`,
+      [pointCode, pointTypeName],
+    );
+    typeIds.push(String(pointType[0].id));
+
+    // «Загадка» — штатный тип из миграции 140; свой не заводим, чтобы
+    // проверять именно тот код, по которому сервер узнаёт загадку.
+    riddleCode = 'riddle';
+    const riddleType = await dataSource.query(
+      `SELECT id FROM geo_types WHERE code = $1`,
+      [riddleCode],
+    );
+    if (riddleType.length === 0) {
+      const inserted = await dataSource.query(
+        `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+         VALUES ($1, 'Загадка e2e', 'point', 'question', '#a21caf', 995)
+         RETURNING id`,
+        [riddleCode],
+      );
+      typeIds.push(String(inserted[0].id));
+    }
+  });
+
+  afterAll(async () => {
+    if (dataSource?.isInitialized) {
+      await dataSource.query(
+        `DELETE FROM notifications
+          WHERE recipient_user_id = ANY($1::uuid[])
+             OR subject_user_id = ANY($1::uuid[])`,
+        [allUserIds],
+      );
+      await dataSource.query(
+        `DELETE FROM project_history
+          WHERE geo_object_id = ANY($1::bigint[])
+             OR actor_user_id = ANY($2::uuid[])`,
+        [createdIds, allUserIds],
+      );
+      await dataSource.query(
+        `DELETE FROM geo_objects
+          WHERE id = ANY($1::bigint[])
+             OR type_id = ANY($2::bigint[])`,
+        [createdIds, typeIds],
+      );
+      await dataSource.query(
+        'DELETE FROM geo_types WHERE id = ANY($1::bigint[])',
+        [typeIds],
+      );
+      await dataSource.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+        allUserIds,
+      ]);
+    }
+    await app?.close();
+  });
+
+  it('точка из KML: серверное имя, фото 400×400, проверка и дубль координат', async () => {
+    const created = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: pointKml(0.1234567, 0.7654321, 'Изба'), filename: 'point.kml' },
+      { photo: await makeJpeg(), description: 'Изба из KML' },
+    ).expect(201);
+    const id = String(created.body.id);
+    createdIds.push(id);
+
+    expect(created.body.geometry).toEqual({
+      type: 'Point',
+      coordinates: [0.1234567, 0.7654321],
+    });
+    expect(created.body.properties.type.code).toBe(pointCode);
+    expect(created.body.properties.name).toMatch(
+      new RegExp(`^${pointTypeName} \\d{12}$`),
+    );
+    expect(created.body.properties.description).toBe('Изба из KML');
+    expect(created.body.properties.lengthMeters).toBeNull();
+    expect(created.body.properties.photos).toHaveLength(1);
+    expect(created.body.properties.photos[0]).toMatch(
+      /^\/api\/uploads\/photos\/[0-9a-f-]{36}\.webp$/,
+    );
+    expect(created.body.properties.review.assignees).toHaveLength(3);
+
+    const duplicate = await createPoint(
+      solverToken,
+      pointCode,
+      { buffer: pointKml(0.1234567, 0.7654321), filename: 'point.kml' },
+    ).expect(409);
+    expect(duplicate.body.message).toContain('координатами');
+  });
+
+  it('точка из nakarte: ровно одна nktp; линия и сложная ссылка — отказ', async () => {
+    const created = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      { link: 'https://nakarte.me/#m=14/51.5/103.6&nktp=51.75/103.85' },
+    ).expect(201);
+    createdIds.push(String(created.body.id));
+    expect(created.body.geometry).toEqual({
+      type: 'Point',
+      coordinates: [103.85, 51.75],
+    });
+
+    const noPoint = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: LINE_ONLY_KML, filename: 'line.kml' },
+    ).expect(400);
+    expect(noPoint.body.message).toContain('нет точки');
+
+    const multiplePoints = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: MULTI_POINT_KML, filename: 'points.kml' },
+    ).expect(400);
+    expect(multiplePoints.body.message).toContain('несколько точек');
+
+    const complex = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      {
+        link: 'https://nakarte.me/#m=14/51.5/103.6&nktp=51.5/103.6&nktp=51.6/103.7',
+      },
+    ).expect(400);
+    expect(complex.body.message).toBe('Ошибка, это сложный объект, а не точка');
+
+    const trackLink = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      { link: 'https://nakarte.me/#m=14/51.5/103.6&nktl=abc' },
+    ).expect(400);
+    expect(trackLink.body.message).toBe('Ошибка, это сложный объект, а не точка');
+  });
+
+  it('загадка: чат уведомляет автора «разгадал», не себе и один раз', async () => {
+    const id = await createRiddle(62.1, 12.1);
+
+    // Своё сообщение автору карточку не создаёт.
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .send({ body: 'Подсказка в описании' })
+      .expect(201);
+    let cards = await dataSource.query(
+      `SELECT id FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(0);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Разгадал!' })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Второе сообщение' })
+      .expect(201);
+
+    cards = await dataSource.query(
+      `SELECT recipient_user_id, body, geo_object_id::text AS geo_object_id
+         FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0].recipient_user_id).toBe(authorId);
+    expect(cards[0].body).toBe(`${solverName} разгадал твою загадку`);
+    expect(cards[0].geo_object_id).toBe(id);
+
+    const list = await request(app.getHttpServer())
+      .get('/api/notifications')
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(200);
+    const card = (list.body.geo as Array<{ kind: string; geoObjectId: string | null }>).find(
+      (item) => item.kind === 'geo_riddle_solved' && item.geoObjectId === id,
+    );
+    expect(card).toBeDefined();
+  });
+
+  it('загадка: пока автор смотрит чат, карточка снимается и не создаётся', async () => {
+    const id = await createRiddle(62.2, 12.2);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Первый разгадал' })
+      .expect(201);
+    let cards = await dataSource.query(
+      `SELECT id FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(1);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/presence`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(200);
+    cards = await dataSource.query(
+      `SELECT id FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(0);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Второй разгадал' })
+      .expect(201);
+    cards = await dataSource.query(
+      `SELECT id FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(0);
+
+    // Ушёл со страницы — следующее сообщение снова даёт карточку.
+    await request(app.getHttpServer())
+      .delete(`/api/geo/objects/${id}/presence`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(204);
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Третий разгадал' })
+      .expect(201);
+    cards = await dataSource.query(
+      `SELECT id FROM notifications
+        WHERE kind = 'geo_riddle_solved' AND geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(1);
+  });
+
+  it('«Загадка разгадана»: автор удаляет всё без согласования, чужой — 403', async () => {
+    const photo = await makeJpeg();
+    const created = await createPoint(
+      authorToken,
+      riddleCode,
+      { buffer: pointKml(62.3, 12.3, 'Закрываемая'), filename: 'riddle.kml' },
+      { photo },
+    ).expect(201);
+    const id = String(created.body.id);
+    createdIds.push(id);
+    const photoUrl = created.body.properties.photos[0] as string;
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/messages`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .send({ body: 'Разгадано' })
+      .expect(201);
+
+    const denied = await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/riddle-solved`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .expect(403);
+    expect(denied.body.message).toContain('автор');
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/riddle-solved`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .get(`/api/geo/objects/${id}`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(404);
+    const messages = await dataSource.query(
+      `SELECT 1 FROM geo_object_messages WHERE geo_object_id = $1`,
+      [id],
+    );
+    expect(messages).toHaveLength(0);
+    const cards = await dataSource.query(
+      `SELECT 1 FROM notifications WHERE geo_object_id = $1`,
+      [id],
+    );
+    expect(cards).toHaveLength(0);
+    const photos = await dataSource.query(
+      `SELECT 1 FROM photos WHERE url = $1`,
+      [photoUrl],
+    );
+    expect(photos).toHaveLength(0);
+  });
+});

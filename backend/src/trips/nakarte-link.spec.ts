@@ -41,6 +41,11 @@ describe('parseNakarteLink', () => {
     expect(errors).toEqual([]);
     expect(link?.pointCount).toBe(1);
     expect(link?.name).toBe('Пик Черского');
+    expect(link?.point).toEqual({
+      lat: 51.51881,
+      lng: 103.6336,
+      name: 'Пик Черского',
+    });
   });
 
   it('несколько точек — это не имя, а повод попросить оставить одну', () => {

@@ -22,6 +22,8 @@ export interface NakarteLink {
   zoom: number | null;
   /** Подпись единственной путевой точки `nktp`, если она есть. */
   name: string | null;
+  /** Первая путевая точка `nktp` с координатами; `null`, если точек нет. */
+  point: { lat: number; lng: number; name: string | null } | null;
   /** Сколько путевых точек `nktp` было в ссылке. */
   pointCount: number;
   /**
@@ -107,6 +109,7 @@ export function parseNakarteLink(
     lng,
     zoom: Number.isInteger(zoom) && zoom >= 1 && zoom <= 19 ? zoom : null,
     name: points.length === 1 ? points[0].name : null,
+    point: points[0] ?? null,
     pointCount: points.length,
     trackId: parseTrackId(parts),
   };

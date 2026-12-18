@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -199,6 +200,20 @@ export class GeoController {
     return this.geo.requestAttention(authUser.id, id);
   }
 
+  @Post('points')
+  @UseInterceptors(TRACK_FILES_INTERCEPTOR)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Опубликовать точку из KMZ/KML или nakarte' })
+  @ApiOkResponse({ description: 'Созданная точка' })
+  async createPoint(
+    @CurrentUser() authUser: AuthUser,
+    @Body() dto: GeoTrackInputDto,
+    @UploadedFiles()
+    files: { file?: Express.Multer.File[]; photos?: Express.Multer.File[] },
+  ): Promise<GeoFeatureDto> {
+    return this.geo.createPoint(authUser.id, dto, files ?? {});
+  }
+
   @Post('tracks')
   @UseInterceptors(TRACK_FILES_INTERCEPTOR)
   @ApiConsumes('multipart/form-data')
@@ -285,6 +300,41 @@ export class GeoController {
     @Param('id') id: string,
   ): Promise<void> {
     return this.geo.declineDeletion(authUser.id, id);
+  }
+
+  /** Автор закрывает загадку: удаляется точка, чат, фото и уведомления. */
+  @Post('objects/:id/riddle-solved')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Закрыть загадку (автор)' })
+  @ApiNoContentResponse({ description: 'Загадка удалена' })
+  async closeRiddle(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+  ): Promise<void> {
+    return this.geo.closeRiddle(authUser.id, id);
+  }
+
+  /** Автор держит чат загадки открытым: карточка «разгадал» не нужна. */
+  @Post('objects/:id/presence')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Отметить, что чат объекта открыт' })
+  @ApiOkResponse({ description: 'Присутствие отмечено' })
+  async markChatPresence(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+  ): Promise<{ active: boolean }> {
+    return this.geo.markChatPresence(authUser.id, id);
+  }
+
+  @Delete('objects/:id/presence')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Снять отметку открытого чата объекта' })
+  @ApiNoContentResponse({ description: 'Присутствие снято' })
+  async clearChatPresence(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+  ): Promise<void> {
+    return this.geo.clearChatPresence(authUser.id, id);
   }
 
   @Get('objects/:id/messages')

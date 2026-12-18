@@ -137,6 +137,8 @@ const GEO_TRACK_KINDS: readonly NotificationKind[] = [
   'geo_track_delete_declined',
   'geo_track_delete_expired',
   'geo_track_attention',
+  // Загадка разгадана: первое сообщение в чате загадки (18.12.2026).
+  'geo_riddle_solved',
 ];
 
 function isGeoTrackKind(kind: NotificationKind): boolean {
@@ -1835,6 +1837,73 @@ export class NotificationsService {
     }
 
     return recipients;
+  }
+
+  /** Загадка разгадана: автору — «{user} разгадал твою загадку». */
+  async notifyGeoRiddleSolved(
+    manager: EntityManager,
+    params: {
+      geoObjectId: string;
+      authorUserId: string;
+      solverUserId: string;
+      solverName: string;
+    },
+  ): Promise<string[]> {
+    const text = `${params.solverName} разгадал твою загадку`;
+    await this.upsert(manager, {
+      recipientUserId: params.authorUserId,
+      kind: 'geo_riddle_solved',
+      title: 'Загадка разгадана',
+      announce: text,
+      body: text,
+      dedupKey: `geo_riddle_solved:${params.geoObjectId}`,
+      geoObjectId: params.geoObjectId,
+      subjectUserId: params.solverUserId,
+    });
+
+    return [params.authorUserId];
+  }
+
+  /** Снять карточку «разгадана» по объекту; при желании — только у одного получателя. */
+  async dropGeoRiddleCards(
+    manager: EntityManager,
+    geoObjectId: string,
+    recipientUserId?: string,
+  ): Promise<string[]> {
+    const params: unknown[] = [geoObjectId];
+    let recipientSql = '';
+    if (recipientUserId !== undefined) {
+      params.push(recipientUserId);
+      recipientSql = ` AND "recipient_user_id" = $${params.length}`;
+    }
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" = 'geo_riddle_solved'
+            AND "geo_object_id" = $1${recipientSql}
+        RETURNING "recipient_user_id"`,
+        params,
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /** Снять все карточки гео-объекта (загадку закрыли — объекта больше нет). */
+  async dropGeoObjectCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "geo_object_id" = $1
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
   }
 
   /** Неделя на ответ прошла — запрос истёк, трек остался. */

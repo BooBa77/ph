@@ -52,6 +52,7 @@ describe('track-file', () => {
     const file = parseTrackFile(Buffer.from(KML), 'track.kml');
     expect(file.format).toBe('kml');
     expect(file.segments[0]).toHaveLength(3);
+    expect(file.points).toEqual([{ lat: 52.2, lng: 104.2 }]);
     expect(file.photos).toEqual([]);
   });
 

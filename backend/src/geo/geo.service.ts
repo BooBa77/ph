@@ -23,6 +23,7 @@ import { NotificationsService } from '../trips/notifications.service';
 import { NakarteTrackService } from '../trips/nakarte-track';
 import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
+import { parseNakarteLink } from '../trips/nakarte-link';
 import {
   isKmzBuffer,
   parseTrackFile,
@@ -77,6 +78,12 @@ export const SKI_TYPE_CODE = 'ski_track';
 
 /** Линейные типы, которые приходят из других разделов и не создаются треком. */
 export const NON_CREATABLE_LINE_TYPES = ['route', 'trip'];
+
+/** Код точки-загадки: её чат шлёт автору уведомление «разгадал». */
+export const RIDDLE_TYPE_CODE = 'riddle';
+
+/** Сколько живёт отметка «автор открыл чат» без обновления (мс). */
+const CHAT_PRESENCE_MS = 30_000;
 
 /** Сезон «Лыжни»: эта зима, прошлая или без ограничения. */
 export type SkiSeason = 'current' | 'previous' | 'all';
@@ -329,6 +336,14 @@ function exportStamp(now: Date): string {
 @Injectable()
 export class GeoService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer: NodeJS.Timeout | null = null;
+
+  /**
+   * Кто сейчас держит открытым чат объекта: `objectId -> userId -> до какого
+   * времени`. Нужно, чтобы первое сообщение в загадке не показывалось автору,
+   * который и так смотрит её чат. Память процесса — как у SSE-каналов;
+   * отметка живёт `CHAT_PRESENCE_MS` и продлевается клиентом.
+   */
+  private readonly chatViewers = new Map<string, Map<string, number>>();
 
   constructor(
     private readonly dataSource: DataSource,
@@ -701,6 +716,137 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Создать точку (18.12.2026): только из KMZ/KML или ссылки nakarte.
+   *
+   * Клик по карте точку не ставит — заказчик просил импорт. Геометрию,
+   * название и описание точки из файла переносит клиент (на сервер едет
+   * сгенерированный KML с одной точкой и описание), а тело запроса проверяет
+   * сервер: ровно одна точка, тип точечный, координаты не совпадают полностью
+   * ни с одной существующей точкой. Проверка, чат и фото — как у линий.
+   */
+  async createPoint(
+    userId: string,
+    dto: GeoTrackInputDto,
+    files: {
+      file?: Express.Multer.File[];
+      photos?: Express.Multer.File[];
+    },
+  ): Promise<GeoFeatureDto> {
+    const type = await this.assertPointType(dto.typeCode);
+    const description = this.normalizeDescriptionForCreate(dto.description);
+    const resolved = await this.resolvePointSource(
+      dto.nakarteUrl,
+      files.file?.[0],
+      dto.sourceFormat,
+    );
+    const geometry = resolved.geometry;
+    const photoFiles = files.photos ?? [];
+    const kmzPhoto =
+      resolved.source === 'kmz'
+        ? this.pickKmzPhoto(resolved.photos, dto.kmzPhoto)
+        : null;
+    if (photoFiles.length + (kmzPhoto ? 1 : 0) > 1) {
+      throw new BadRequestException('У объекта может быть только одно фото');
+    }
+    const photoBuffer = photoFiles[0]
+      ? await this.photoService.processFile(photoFiles[0])
+      : kmzPhoto
+        ? await this.photoService.processFile(this.kmzPhotoFile(kmzPhoto))
+        : null;
+
+    const authorName = await this.userName(this.dataSource.manager, userId);
+    const savedPhotoUrls: string[] = [];
+    let createdId: string | null = null;
+    let createdName = '';
+    let notified: string[] = [];
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        await this.assertNoDuplicatePoint(manager, geometry.coordinates);
+
+        const savedPhoto = photoBuffer
+          ? await this.photoService.saveProcessed(photoBuffer, {
+              uploadedBy: userId,
+              manager,
+            })
+          : null;
+        if (savedPhoto) savedPhotoUrls.push(savedPhoto.url);
+
+        const inserted = await manager.query(
+          `INSERT INTO geo_objects
+             (type_id, name, geom, description, author_user_id, photo_id,
+              review_round, review_due_at)
+           VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
+                   $5, 1, now() + interval '7 days')
+           RETURNING id, created_at`,
+          [
+            type.id,
+            JSON.stringify(geometry),
+            description,
+            userId,
+            savedPhoto?.id ?? null,
+          ],
+        );
+        createdId = String(inserted[0].id);
+        createdName = buildAutoName(type.name, inserted[0].created_at);
+        await manager.query(
+          `UPDATE geo_objects SET name = $2, name_is_auto = true WHERE id = $1`,
+          [createdId, createdName],
+        );
+
+        const assignees = await this.pickAssignees(manager, userId);
+        for (const assignee of assignees) {
+          await manager.query(
+            `INSERT INTO geo_review_assignments (geo_object_id, round, user_id)
+             VALUES ($1, 1, $2)`,
+            [createdId, assignee.id],
+          );
+        }
+
+        await this.writeHistory(manager, {
+          event: 'geo_point_created',
+          actorUserId: userId,
+          actorName: authorName,
+          geoObjectId: createdId,
+          geoObjectName: createdName,
+          details: {
+            typeCode: type.code,
+            source: resolved.source,
+          },
+        });
+        await this.writeReviewAssigned(
+          manager,
+          createdId,
+          createdName,
+          userId,
+          authorName,
+          1,
+          assignees,
+        );
+
+        if (assignees.length > 0) {
+          notified = await this.notifications.notifyGeoReview(manager, {
+            geoObjectId: createdId,
+            round: 1,
+            trackName: createdName,
+            authorUserId: userId,
+            authorName,
+            recipientIds: assignees.map((assignee) => assignee.id),
+          });
+        }
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    return this.getObject(createdId!);
+  }
+
+  /**
    * Правка трека (16.12.2026).
    *
    * Автор правит свой трек только до утверждения и может менять всё,
@@ -996,9 +1142,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           }
         | undefined;
       if (!row) throw new NotFoundException('Трек не найден');
-      if (row.geometry_kind !== 'line') {
-        throw new BadRequestException('Утверждать можно только трек');
-      }
       if (row.review_round <= 0) {
         throw new ConflictException('Трек не находится на проверке');
       }
@@ -1098,9 +1241,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           }
         | undefined;
       if (!row) throw new NotFoundException('Трек не найден');
-      if (row.geometry_kind !== 'line') {
-        throw new BadRequestException('Снимать можно только трек');
-      }
       if (row.approved_at !== null) {
         throw new ConflictException(
           'Утверждённый трек удаляется по запросу топографу, который его утвердил',
@@ -1643,9 +1783,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     );
     const track = rows[0];
     if (!track) throw new NotFoundException('Трек не найден');
-    if (track.geometry_kind !== 'line') {
-      throw new BadRequestException('Обратить внимание можно только у трека');
-    }
 
     let recipientRows: Array<{ id: string }>;
     if (track.approved_at === null) {
@@ -1717,6 +1854,185 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     if (notified.length > 0) this.events.emitNotifications(notified);
     return { recipients: notified.length };
+  }
+
+  /**
+   * Закрыть загадку (18.12.2026): «Загадка разгадана» в карточке автора.
+   *
+   * Автор закрывает загадку в любой момент — согласование Топографов не
+   * нужно. Удаляется всё: точка (каскадом чат, назначения и запросы
+   * удаления), фото, уведомления по объекту. История проекта остаётся с
+   * названием загадки.
+   */
+  async closeRiddle(userId: string, id: string): Promise<void> {
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id загадки');
+    }
+
+    const actorName = await this.userName(this.dataSource.manager, userId);
+    let photoUrl: string | null = null;
+    let notified: string[] = [];
+
+    await this.dataSource.transaction(async (manager) => {
+      const rows = await manager.query(
+        `SELECT g.id, g.name, g.author_user_id, g.review_round,
+                g.approved_at, p.url AS photo_url, t.code AS type_code
+           FROM geo_objects g
+           JOIN geo_types t ON t.id = g.type_id
+           LEFT JOIN photos p ON p.id = g.photo_id
+          WHERE g.id = $1
+          FOR UPDATE OF g`,
+        [id],
+      );
+      const row = rows[0] as
+        | {
+            id: string;
+            name: string;
+            author_user_id: string;
+            review_round: number;
+            approved_at: Date | null;
+            photo_url: string | null;
+            type_code: string;
+          }
+        | undefined;
+      if (!row) throw new NotFoundException('Загадка не найдена');
+      if (row.type_code !== RIDDLE_TYPE_CODE) {
+        throw new BadRequestException('Закрыть можно только загадку');
+      }
+      if (row.author_user_id !== userId) {
+        throw new ForbiddenException('Закрыть загадку может только её автор');
+      }
+
+      photoUrl = row.photo_url;
+      notified = await this.notifications.dropGeoObjectCards(manager, id);
+      await this.writeHistory(manager, {
+        event: 'geo_riddle_solved',
+        actorUserId: userId,
+        actorName,
+        geoObjectId: id,
+        geoObjectName: row.name,
+        details: {
+          geoObjectId: id,
+          round: row.review_round,
+          approved: row.approved_at !== null,
+        },
+      });
+      await manager.query('DELETE FROM geo_objects WHERE id = $1', [id]);
+      this.chatViewers.delete(id);
+    });
+
+    if (photoUrl !== null) {
+      await this.deletePhotoWithRetries(photoUrl);
+    }
+    if (notified.length > 0) this.events.emitNotifications(notified);
+  }
+
+  /**
+   * Удалить фото с повторами: на Windows файл, который ещё читает браузер
+   * (например, карточка загадки только что открылась), может быть занят.
+   * Строка склада уже удалена первым вызовом, а файл добьём следующими.
+   */
+  private async deletePhotoWithRetries(url: string): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await this.photoService.deleteByUrl(url);
+        return;
+      } catch {
+        if (attempt === 2) break;
+        await new Promise((resolve) =>
+          setTimeout(resolve, 150 * (attempt + 1)),
+        );
+      }
+    }
+
+    // Файл всё ещё занят (например, статика ещё отдаёт картинку в браузер).
+    // Не держим ответ пользователя: строка склада уже удалена, а файл добьём
+    // в фоне — обработчик живёт столько же, сколько процесс бэкенда.
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      void this.photoService
+        .deleteByUrl(url)
+        .then(() => clearInterval(timer))
+        .catch(() => {
+          if (attempts >= 40) clearInterval(timer);
+        });
+    }, 500);
+    timer.unref?.();
+  }
+
+  /**
+   * Автор открыл чат объекта и держит его на экране (18.12.2026).
+   *
+   * Пока загадка открыта у автора, уведомление «разгадал» ему не создаётся,
+   * а уже существующее удаляется. Отметка живёт короткое время и продлевается
+   * повтором запроса; при закрытии карточки клиент её снимает. В шаге 5
+   * присутствие Топографов для подавления уведомлений переедет на SSE, а этот
+   * механизм останется запасным для автора загадки.
+   */
+  async markChatPresence(
+    userId: string,
+    id: string,
+  ): Promise<{ active: boolean }> {
+    if (!/^\d{1,18}$/.test(id)) {
+      throw new BadRequestException('Некорректный id объекта');
+    }
+    const rows = await this.dataSource.query<
+      Array<{
+        author_user_id: string;
+        type_code: string;
+      }>
+    >(
+      `SELECT g.author_user_id, t.code AS type_code
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [id],
+    );
+    const row = rows[0];
+    if (!row) throw new NotFoundException('Трек не найден');
+
+    const expiresAt = Date.now() + CHAT_PRESENCE_MS;
+    const viewers = this.chatViewers.get(id) ?? new Map<string, number>();
+    viewers.set(userId, expiresAt);
+    this.chatViewers.set(id, viewers);
+
+    if (row.type_code === RIDDLE_TYPE_CODE && row.author_user_id === userId) {
+      let notified: string[] = [];
+      await this.dataSource.transaction(async (manager) => {
+        notified = await this.notifications.dropGeoRiddleCards(
+          manager,
+          id,
+          userId,
+        );
+      });
+      if (notified.length > 0) this.events.emitNotifications(notified);
+    }
+
+    return { active: true };
+  }
+
+  /** Автор закрыл карточку/увёл страницу — чат больше не смотрится. */
+  async clearChatPresence(userId: string, id: string): Promise<void> {
+    if (!/^\d{1,18}$/.test(id)) return;
+    const viewers = this.chatViewers.get(id);
+    if (!viewers) return;
+    viewers.delete(userId);
+    if (viewers.size === 0) this.chatViewers.delete(id);
+  }
+
+  /** Смотрит ли этот человек чат объекта прямо сейчас (по отметке присутствия). */
+  private isChatPresent(objectId: string, userId: string): boolean {
+    const viewers = this.chatViewers.get(objectId);
+    if (!viewers) return false;
+    const expiresAt = viewers.get(userId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      viewers.delete(userId);
+      if (viewers.size === 0) this.chatViewers.delete(objectId);
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -1817,7 +2133,22 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    await this.assertObjectExists(this.dataSource.manager, objectId);
+    const objectRows = await this.dataSource.query<
+      Array<{
+        author_user_id: string;
+        name: string;
+        type_code: string;
+      }>
+    >(
+      `SELECT g.author_user_id, g.name, t.code AS type_code
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [objectId],
+    );
+    const objectRow = objectRows[0];
+    if (!objectRow) throw new NotFoundException('Трек не найден');
+
     const inserted = await this.dataSource.query<
       Array<{ id: string; created_at: Date | string }>
     >(
@@ -1847,6 +2178,39 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       author_name: author[0]?.author_name ?? 'Неизвестный',
       author_avatar_url: author[0]?.author_avatar_url ?? null,
     };
+
+    // Сообщение в чужой загадке — автору одна карточка «разгадал». Себе
+    // не создаём; если автор сейчас держит этот чат открытым, карточка,
+    // наоборот, снимается. Дедупликация — ключом чата, поэтому карточка
+    // всегда одна.
+    if (
+      objectRow.type_code === RIDDLE_TYPE_CODE &&
+      objectRow.author_user_id !== userId
+    ) {
+      let notified: string[] = [];
+      const watchingAuthor = this.isChatPresent(
+        objectId,
+        objectRow.author_user_id,
+      );
+      await this.dataSource.transaction(async (manager) => {
+        if (watchingAuthor) {
+          notified = await this.notifications.dropGeoRiddleCards(
+            manager,
+            objectId,
+            objectRow.author_user_id,
+          );
+          return;
+        }
+        notified = await this.notifications.notifyGeoRiddleSolved(manager, {
+          geoObjectId: objectId,
+          authorUserId: objectRow.author_user_id,
+          solverUserId: userId,
+          solverName: row.author_name,
+        });
+      });
+      if (notified.length > 0) this.events.emitNotifications(notified);
+    }
+
     return this.toMessageDto(row);
   }
 
@@ -1904,7 +2268,6 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
               AND g.approved_at IS NULL
               AND g.review_due_at IS NOT NULL
               AND g.review_due_at <= $2
-              AND t.geometry_kind = 'line'
             FOR UPDATE OF g`,
           [due.id, now],
         );
@@ -2202,6 +2565,28 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     return { id: row.id, code: row.code, name: row.name };
   }
 
+  /** Точечный тип по коду; линии и неизвестные коды — понятная ошибка. */
+  private async assertPointType(
+    raw: string | undefined,
+  ): Promise<{ id: string; code: string; name: string }> {
+    const code = (raw ?? '').trim();
+    if (code === '') throw new BadRequestException('Укажите тип точки');
+
+    const rows = await this.dataSource.query<
+      Array<{ id: string; code: string; name: string; geometry_kind: string }>
+    >(
+      `SELECT id::text AS id, code, name, geometry_kind
+         FROM geo_types WHERE code = $1`,
+      [code],
+    );
+    const row = rows[0];
+    if (!row) throw new BadRequestException(`Неизвестный тип точки: ${code}`);
+    if (row.geometry_kind !== 'point') {
+      throw new BadRequestException('Точка должна быть точечного типа');
+    }
+    return { id: row.id, code: row.code, name: row.name };
+  }
+
   /** Тип трека по id — для правки, когда typeCode не передан. */
   private async typeById(
     id: string,
@@ -2291,6 +2676,134 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       `Трек совпадает с вашей линией «${match.name}» на ${percent}% ` +
         `(${match.matched} из ${match.total} точек) — дублировать свои треки нельзя`,
     );
+  }
+
+  /**
+   * Не дать создать точку с теми же координатами, что уже есть (18.12.2026).
+   *
+   * Сравниваем точные числа `ST_X`/`ST_Y`, а не расстояние и не округление:
+   * заказчик сказал «полное совпадение координат». Проверяем все точки,
+   * независимо от автора и типа.
+   */
+  private async assertNoDuplicatePoint(
+    manager: EntityManager,
+    coordinates: [number, number],
+    excludeId?: string,
+  ): Promise<void> {
+    const [lon, lat] = coordinates;
+    const params: unknown[] = [lon, lat];
+    let excludeSql = '';
+    if (excludeId !== undefined) {
+      params.push(excludeId);
+      excludeSql = ` AND g.id <> $${params.length}::bigint`;
+    }
+    const rows = (await manager.query(
+      `SELECT g.id::text AS id, g.name
+         FROM geo_objects g
+        WHERE GeometryType(g.geom) = 'POINT'
+          AND ST_X(g.geom) = $1
+          AND ST_Y(g.geom) = $2${excludeSql}
+        LIMIT 1`,
+      params,
+    )) as Array<{ id: string; name: string }>;
+    if (rows[0]) {
+      throw new ConflictException(
+        `Точка с такими координатами уже есть: «${rows[0].name}»`,
+      );
+    }
+  }
+
+  /**
+   * Прочитать источник точки (18.12.2026): KMZ/KML с ровно одной точкой
+   * или ссылку nakarte ровно с одной путевой точкой.
+   *
+   * Настоящий KMZ разбирает браузер и присылает сгенерированный KML с
+   * выбранной точкой; сервер только проверяет, что точка одна. Ссылка
+   * nakarte — `nktp=широта/долгота/подпись`; трек (`nktl`) и несколько
+   * точек — «сложный объект», а не точка.
+   */
+  private async resolvePointSource(
+    nakarteUrl: string | undefined,
+    file: Express.Multer.File | undefined,
+    sourceFormat?: 'gpx' | 'kml' | 'kmz',
+  ): Promise<{
+    geometry: { type: 'Point'; coordinates: [number, number] };
+    photos: TrackFilePhoto[];
+    source: 'nakarte' | 'kml' | 'kmz';
+  }> {
+    const hasFile = file !== undefined && file.size > 0;
+    const link = (nakarteUrl ?? '').trim();
+    const hasLink = link !== '';
+
+    if (hasFile && hasLink) {
+      throw new BadRequestException(
+        'Выберите один источник точки: KMZ/KML-файл или ссылку nakarte',
+      );
+    }
+    if (!hasFile && !hasLink) {
+      throw new BadRequestException(
+        'Приложите KMZ/KML-файл или ссылку nakarte',
+      );
+    }
+
+    if (hasFile) {
+      if (file!.size > MAX_UPLOAD_BYTES) {
+        throw new PayloadTooLargeException('Файл точки слишком большой');
+      }
+      let parsed;
+      try {
+        parsed = parseTrackFile(file!.buffer, file!.originalname ?? '');
+      } catch (error) {
+        throw new BadRequestException(
+          error instanceof Error
+            ? error.message
+            : 'Не удалось прочитать файл точки',
+        );
+      }
+      if (parsed.points.length === 0) {
+        throw new BadRequestException(
+          parsed.segments.length > 0
+            ? 'В файле нет точки — это линия, а не точка'
+            : 'В файле нет точки',
+        );
+      }
+      if (parsed.points.length > 1) {
+        throw new BadRequestException(
+          'В файле несколько точек — выберите одну',
+        );
+      }
+      const point = parsed.points[0]!;
+      return {
+        geometry: { type: 'Point', coordinates: [point.lng, point.lat] },
+        photos: parsed.photos,
+        source: sourceFormat === 'kmz' || sourceFormat === 'kml'
+          ? sourceFormat
+          : parsed.format === 'kmz'
+            ? 'kmz'
+            : 'kml',
+      };
+    }
+
+    const errors: string[] = [];
+    const parsedLink = parseNakarteLink(link, errors);
+    if (
+      parsedLink === null ||
+      parsedLink.pointCount !== 1 ||
+      parsedLink.point === null ||
+      parsedLink.trackId !== null
+    ) {
+      throw new BadRequestException(
+        'Ошибка, это сложный объект, а не точка',
+      );
+    }
+    return {
+      geometry: {
+        type: 'Point',
+        coordinates: [parsedLink.point.lng, parsedLink.point.lat],
+      },
+      photos: [],
+      source: 'nakarte',
+    };
   }
 
   /**
