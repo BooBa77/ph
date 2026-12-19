@@ -37,8 +37,16 @@ const props = withDefaults(
     fullscreen?: boolean
     /** Восстановленный центр и зум из состояния «Троп». */
     initialView?: { center: [number, number]; zoom: number } | null
+    /** Выбранный объект: карточка открыта, на карте он красный и мигает. */
+    selected?: GeoFeature | null
   }>(),
-  { focus: null, focusPoint: null, fullscreen: false, initialView: null },
+  {
+    focus: null,
+    focusPoint: null,
+    fullscreen: false,
+    initialView: null,
+    selected: null,
+  },
 )
 
 const emit = defineEmits<{
@@ -124,6 +132,59 @@ function focusOnPoint(point: { lat: number; lng: number } | null | undefined): v
   map.setView([point.lat, point.lng], Math.max(map.getZoom(), 14))
 }
 
+/**
+ * Красная мигающая подсветка выбранного объекта (19.12.2026).
+ *
+ * Рисуется поверх обычного слоя и не перехватывает клики: клик по самой
+ * подсветке должен доходить до объекта под ней. Мигание — CSS-анимация
+ * классов `geo-selected-pulse` (точка) и `geo-selected-line` (линия).
+ */
+function drawSelectedHighlight(feature: GeoFeature): void {
+  if (!featureLayer) return
+
+  if (feature.geometry.type === 'Point') {
+    const [lon, lat] = feature.geometry.coordinates
+    const icon = geoPointIconHtml(
+      feature.properties.type.icon,
+      feature.properties.type.color || '#2563eb',
+    )
+    const ring = L.circleMarker([lat, lon], {
+      radius: icon === null ? 13 : 19,
+      color: '#ef4444',
+      weight: 3,
+      fill: true,
+      fillColor: '#ef4444',
+      fillOpacity: 0.2,
+      className: 'geo-selected-pulse',
+      interactive: false,
+    })
+    ring.addTo(featureLayer)
+    return
+  }
+
+  const lineStyle = geoLineStyle(feature.properties.type.code)
+  const weight =
+    Math.max(lineStyle.casing?.weight ?? 0, lineStyle.weight) + 4
+  const segments =
+    feature.geometry.type === 'LineString'
+      ? [feature.geometry.coordinates]
+      : feature.geometry.coordinates
+
+  for (const segment of segments) {
+    const points: [number, number][] = segment.map(([lon, lat]) => [lat, lon])
+    const highlight = L.polyline(points, {
+      color: '#ef4444',
+      weight,
+      opacity: 0.9,
+      lineCap: 'round',
+      lineJoin: 'round',
+      className: 'geo-selected-line',
+      interactive: false,
+    })
+    highlight.addTo(featureLayer)
+  }
+}
+
 function drawFeatures(): void {
   if (!map || !featureLayer) return
 
@@ -201,6 +262,8 @@ function drawFeatures(): void {
       line.addTo(featureLayer)
     }
   }
+
+  if (props.selected) drawSelectedHighlight(props.selected)
 }
 
 onMounted(() => {
@@ -264,6 +327,11 @@ watch(
 )
 
 watch(
+  () => props.selected,
+  () => drawFeatures(),
+)
+
+watch(
   () => props.focus,
   (feature) => focusOn(feature),
 )
@@ -301,3 +369,29 @@ watch(
     </button>
   </div>
 </template>
+
+<style>
+/* Выбранный объект: красная мигающая подсветка поверх карты (19.12.2026). */
+.geo-selected-pulse,
+.geo-selected-line {
+  animation: geo-selected-blink 0.9s ease-in-out infinite;
+}
+
+@keyframes geo-selected-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geo-selected-pulse,
+  .geo-selected-line {
+    animation: none;
+    opacity: 1;
+  }
+}
+</style>

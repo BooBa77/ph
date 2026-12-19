@@ -2297,6 +2297,7 @@ async function closeRiddleSelected(): Promise<void> {
           :focus-point="pointFocus"
           :fullscreen="fullscreen"
           :initial-view="initialView"
+          :selected="selectedFeature"
           @bbox-change="onBboxChange"
           @view-change="onViewChange"
           @select="onSelect"

@@ -411,6 +411,74 @@ describe('GeoMap', () => {
     )
   })
 
+  it('выбранный объект — красная мигающая подсветка, снимается при сбросе выбора', async () => {
+    const point = feature()
+    const line = feature({
+      id: '2',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [105.07, 51.87],
+          [105.25, 51.88],
+        ],
+      },
+      properties: {
+        ...feature().properties,
+        id: '2',
+        name: 'Тропка',
+        type: {
+          code: 'trail',
+          name: 'Тропка',
+          geometryKind: 'line',
+          icon: 'route',
+          color: '#7c4a21',
+          sortOrder: 10,
+        },
+        lengthMeters: 1000,
+      },
+    })
+
+    const wrapper = mount(GeoMap, {
+      props: { features: [point, line], selected: line },
+    })
+
+    const lineCalls = leaflet.polyline.mock.calls as Array<
+      [unknown, Record<string, unknown>]
+    >
+    const highlightLine = lineCalls.find(
+      (call) => call[1].color === '#ef4444',
+    )
+    expect(highlightLine?.[1]).toMatchObject({
+      className: 'geo-selected-line',
+      interactive: false,
+      weight: 8,
+    })
+    expect(
+      (leaflet.circleMarker.mock.calls as Array<
+        [unknown, Record<string, unknown>]
+      >).some((call) => call[1].className === 'geo-selected-pulse'),
+    ).toBe(false)
+
+    await wrapper.setProps({ selected: point })
+    const ring = (leaflet.circleMarker.mock.calls as Array<
+      [unknown, Record<string, unknown>]
+    >).find((call) => call[1].className === 'geo-selected-pulse')
+    expect(ring?.[0]).toEqual([53.05, 106.9])
+    expect(ring?.[1]).toMatchObject({
+      color: '#ef4444',
+      interactive: false,
+    })
+
+    const pulseCount = () =>
+      (leaflet.circleMarker.mock.calls as Array<
+        [unknown, Record<string, unknown>]
+      >).filter((call) => call[1].className === 'geo-selected-pulse').length
+    expect(pulseCount()).toBe(1)
+
+    await wrapper.setProps({ selected: null })
+    expect(pulseCount()).toBe(1)
+  })
+
   it('при смене features перерисовывает слой', async () => {
     const wrapper = mount(GeoMap, { props: { features: [] } })
     const clearBefore = leaflet.layerGroup.clearLayers.mock.calls.length

@@ -46,6 +46,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         focusPoint: { type: Object, default: null },
         fullscreen: { type: Boolean, default: false },
         initialView: { type: Object, default: null },
+        selected: { type: Object, default: null },
       },
       emits: ['bbox-change', 'view-change', 'select', 'toggle-fullscreen'],
       setup(props, { emit }) {
@@ -430,6 +431,20 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="photo-lightbox-image"]').attributes('src'),
     ).toBe('/api/uploads/photos/geo/hut-1.webp')
+  })
+
+  it('выбранный объект уходит в карту для красной подсветки, после закрытия — снимается', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const map = wrapper.findComponent({ name: 'GeoMap' })
+
+    expect(map.props('selected')).toBeNull()
+    map.vm.$emit('select', POINT)
+    await flushPromises()
+    expect(map.props('selected')).toEqual(POINT)
+
+    await wrapper.find('[data-test="geo-card-close"]').trigger('click')
+    expect(map.props('selected')).toBeNull()
   })
 
   it('«Поход» — read-only карточка: обложка, даты, состав, альманах, без чата и правок', async () => {
