@@ -375,11 +375,11 @@ const canEditSelected = computed(() => {
   const feature = selectedFeature.value
   if (!feature) return false
   if (feature.properties.trip) return false
-  if (feature.geometry.type === 'Point') return false
   const review = feature.properties.review
   if (review === null) return false
-  // Автор — только до утверждения. Топограф правит поля и фото
-  // шестерёнками карточки (18.12.2026, шаг 6), а не общей формой.
+  // Автор — только до утверждения; это касается и трека, и точки.
+  // Топограф правит поля и фото шестерёнками карточки (18.12.2026,
+  // шаг 6), а не общей формой.
   return (
     review.approvedAt === null &&
     feature.properties.author.id === auth.user?.id
@@ -1233,7 +1233,7 @@ function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
   objectSectionOpen.value = true
-  resetForm('track')
+  resetForm(feature.geometry.type === 'Point' ? 'point' : 'track')
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
   const photo = feature.properties.photoItems[0]
@@ -1498,17 +1498,21 @@ async function submitForm(): Promise<void> {
       return
     }
     if (isPointForm) {
-      if (parsedPointEntries.value.length === 0) {
-        formError.value =
-          parsedFileGeometry.value !== null &&
-          lineSegmentsOf(parsedFileGeometry.value).length > 0
-            ? 'В файле нет точки — это линия, а не точка'
-            : 'В файле нет точки'
-        return
-      }
-      if (selectedPointEntry.value === null) {
-        formError.value = 'Выберите одну точку из файла'
-        return
+      // При правке точки новый файл не обязателен: без него меняются
+      // только тип, описание и фото, геометрия остаётся прежней.
+      if (formFile.value !== null) {
+        if (parsedPointEntries.value.length === 0) {
+          formError.value =
+            parsedFileGeometry.value !== null &&
+            lineSegmentsOf(parsedFileGeometry.value).length > 0
+              ? 'В файле нет точки — это линия, а не точка'
+              : 'В файле нет точки'
+          return
+        }
+        if (selectedPointEntry.value === null) {
+          formError.value = 'Выберите одну точку из файла'
+          return
+        }
       }
     } else if (
       parsedFileGeometry.value !== null &&
@@ -1843,10 +1847,12 @@ async function closeRiddleSelected(): Promise<void> {
           >
       <h2 class="text-lg font-semibold text-text">
         {{
-          formKind === 'point'
-            ? 'Новая точка'
-            : formMode === 'create'
-              ? 'Новый трек'
+          formMode === 'create'
+            ? formKind === 'point'
+              ? 'Новая точка'
+              : 'Новый трек'
+            : formKind === 'point'
+              ? 'Правка точки'
               : 'Правка трека'
         }}
       </h2>
@@ -1856,7 +1862,7 @@ async function closeRiddleSelected(): Promise<void> {
         class="rounded-xl border border-amber-400/60 bg-amber-50 p-2 text-xs text-amber-900"
         data-test="geo-form-semantic-hint"
       >
-        Трек утверждён: доступны тип, описание и фото. Геометрия не
+        Объект утверждён: доступны тип, описание и фото. Геометрия не
         меняется, имя меняется вместе с типом.
       </p>
 
@@ -1898,11 +1904,11 @@ async function closeRiddleSelected(): Promise<void> {
       >
         <legend class="text-muted">
           {{
-            formKind === 'point'
-              ? 'Источник точки'
-              : formMode === 'create'
-                ? 'Источник трека'
-                : 'Заменить геометрию (необязательно)'
+            formMode === 'edit'
+              ? 'Заменить геометрию (необязательно)'
+              : formKind === 'point'
+                ? 'Источник точки'
+                : 'Источник трека'
           }}
         </legend>
         <div class="flex flex-wrap gap-4">

@@ -1415,6 +1415,88 @@ describe('TracksView', () => {
     )
   })
 
+  it('автор правит свою точку до утверждения', async () => {
+    const editable: GeoFeature = {
+      ...POINT,
+      id: '40',
+      properties: {
+        ...POINT.properties,
+        id: '40',
+        name: 'Изба до правки',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: '2026-12-22T00:00:00.000Z',
+          approvedAt: null,
+          approvedBy: null,
+          assignees: [{ id: 'top1', displayName: 'Топограф', avatarUrl: null }],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([editable]))
+    vi.mocked(updateGeoObjectTrack).mockResolvedValue({
+      ...editable,
+      properties: { ...editable.properties, description: 'Правка точки' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', editable)
+    await wrapper.vm.$nextTick()
+
+    const edit = wrapper.find('[data-test="geo-edit"]')
+    expect(edit.exists()).toBe(true)
+    await edit.trigger('click')
+    expect(wrapper.find('[data-test="geo-track-form"] h2').text()).toBe(
+      'Правка точки',
+    )
+    await wrapper
+      .find('[data-test="geo-form-description"]')
+      .setValue('Правка точки')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(updateGeoObjectTrack).toHaveBeenCalledWith(
+      '40',
+      expect.objectContaining({
+        typeCode: 'hut',
+        description: 'Правка точки',
+      }),
+    )
+    const payload = vi.mocked(updateGeoObjectTrack).mock.calls[0]?.[1]
+    // Новый файл не выбирали — геометрия не отправляется.
+    expect(payload).not.toHaveProperty('file')
+    expect(payload).not.toHaveProperty('nakarteUrl')
+  })
+
+  it('автор не правит утверждённую точку', async () => {
+    const approved: GeoFeature = {
+      ...POINT,
+      id: '41',
+      properties: {
+        ...POINT.properties,
+        id: '41',
+        name: 'Изба утверждённая',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: '2026-12-22T00:00:00.000Z',
+          approvedAt: '2026-12-19T10:00:00.000Z',
+          approvedBy: { id: 'top1', displayName: 'Топограф', avatarUrl: null },
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([approved]))
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', approved)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-edit"]').exists()).toBe(false)
+  })
+
   it('любой топограф утверждает и отклоняет объект на проверке', async () => {
     const pending: GeoFeature = {
       ...LINE,
