@@ -144,7 +144,7 @@ import {
   requestGeoDeletion,
   updateGeoObjectTrack,
 } from '@/api/geo'
-import { subscribeGeoEvents } from '@/api/events'
+import { subscribeGeoEvents, type GeoEvent } from '@/api/events'
 import { listUsersByIds, searchUsers } from '@/api/users'
 import {
   buildPointKml,
@@ -878,9 +878,25 @@ describe('TracksView', () => {
       false,
     )
     await edit.trigger('click')
+    await flushPromises()
     expect(wrapper.find('[data-test="geo-object-section-body"]').exists()).toBe(
       true,
     )
+    // При открытии правки фильтр и экспорт свернуты, секция правки мигает.
+    expect(
+      wrapper
+        .find('[data-test="geo-fullscreen-filter-panel"] [data-test="geo-types"]')
+        .exists(),
+    ).toBe(false)
+    expect(
+      wrapper
+        .find('[data-test="geo-fullscreen-export-panel"] [data-test="geo-export-body"]')
+        .exists(),
+    ).toBe(false)
+    const section = wrapper.find('[data-test="geo-object-section"]')
+    expect(section.classes()).toContain('geo-attention-blink')
+    await section.trigger('mouseenter')
+    expect(section.classes()).not.toContain('geo-attention-blink')
     const form = wrapper.find(
       '[data-test="geo-fullscreen-object-host"] [data-test="geo-track-form"]',
     )
@@ -892,6 +908,65 @@ describe('TracksView', () => {
       '21',
       expect.objectContaining({ description: 'Правка' }),
     )
+  })
+
+  it('утверждение по SSE скрывает «Редактировать» и закрывает форму правки', async () => {
+    const pending: GeoFeature = {
+      ...LINE,
+      id: '24',
+      properties: {
+        ...LINE.properties,
+        id: '24',
+        name: 'Трек на проверке',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: '2026-12-22T00:00:00.000Z',
+          approvedAt: null,
+          approvedBy: null,
+          assignees: [],
+        },
+      },
+    }
+    const approved: GeoFeature = {
+      ...pending,
+      properties: {
+        ...pending.properties,
+        review: {
+          ...pending.properties.review!,
+          approvedAt: '2026-12-19T10:00:00.000Z',
+          approvedBy: { id: 'top1', displayName: 'Иван', avatarUrl: null },
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([pending]))
+    vi.mocked(getGeoObject).mockResolvedValue(approved)
+    let pushEvent: ((event: GeoEvent) => void) | null = null
+    vi.mocked(subscribeGeoEvents).mockImplementationOnce((_id, onEvent) => {
+      pushEvent = onEvent
+      return () => {}
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', pending)
+    await flushPromises()
+    await wrapper.find('[data-test="geo-edit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(true)
+
+    expect(pushEvent).not.toBeNull()
+    pushEvent!({
+      kind: 'object',
+      geoObjectId: '24',
+      actorId: 'top1',
+      at: '2026-12-19T10:00:00.000Z',
+    })
+    await flushPromises()
+
+    expect(getGeoObject).toHaveBeenCalledWith('24')
+    expect(wrapper.find('[data-test="geo-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(false)
   })
 
   it('чат: сообщение отправляется без флага, системное сообщение отличимо', async () => {
@@ -1091,9 +1166,20 @@ describe('TracksView', () => {
     await topographer
       .find('[data-test="geo-edit-description"]')
       .trigger('click')
-    expect(topographer.find('[data-test="geo-field-editor"]').exists()).toBe(
-      true,
+    await flushPromises()
+    // Шестерёнка открывает редактор ниже карточки: фильтр и экспорт
+    // свернуты, редактор подсвечен до наведения.
+    expect(
+      topographer.find('[data-test="geo-filter"] [data-test="geo-types"]').exists(),
+    ).toBe(false)
+    expect(topographer.find('[data-test="geo-export-body"]').exists()).toBe(
+      false,
     )
+    const fieldEditor = topographer.find('[data-test="geo-field-editor"]')
+    expect(fieldEditor.exists()).toBe(true)
+    expect(fieldEditor.classes()).toContain('geo-attention-blink')
+    await fieldEditor.trigger('mouseenter')
+    expect(fieldEditor.classes()).not.toContain('geo-attention-blink')
     await topographer
       .find('[data-test="geo-edit-description-input"]')
       .setValue('Новое описание')

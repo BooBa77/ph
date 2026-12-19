@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
 /**
  * Экспорт видимой области «Троп» (17.12.2026; KMZ с 18.12.2026;
@@ -29,8 +29,11 @@ const photosModel = computed({
   set: (value: boolean) => emit('update:withPhotos', value),
 })
 
-/** Секция «Скачать карту» сворачивается; по умолчанию раскрыта. */
-const open = ref(true)
+/**
+ * Секция «Скачать карту» сворачивается; по умолчанию раскрыта.
+ * Снаружи её сворачивают при открытии правки «Тропы» (19.12.2026).
+ */
+const open = defineModel<boolean>('open', { default: true })
 
 const singleLabel = computed(() =>
   props.withPhotos

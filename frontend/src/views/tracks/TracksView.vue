@@ -255,6 +255,14 @@ const formOpen = ref(false)
 const objectSectionOpen = ref(true)
 /** Секция формы: при открытии правки подкручиваем её в видимую область. */
 const formSectionRef = ref<HTMLElement | null>(null)
+/** Редактор поля карточки: к нему тоже привлекаем внимание при открытии. */
+const fieldEditorRef = ref<HTMLElement | null>(null)
+/** Секции фильтра и экспорта: при правке сворачиваем, чтобы не мешали. */
+const filterOpen = ref(true)
+const exportOpen = ref(true)
+/** Подсветка открытой формы/редактора до первого наведения или фокуса. */
+const formHighlighted = ref(false)
+const fieldHighlighted = ref(false)
 const formKind = ref<'track' | 'point'>('track')
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
@@ -583,14 +591,18 @@ function openFieldEditor(field: 'type' | 'description' | 'photo'): void {
   }
   fieldEditor.value = field
   editError.value = null
+  filterOpen.value = false
+  exportOpen.value = false
   if (field === 'type') editTypeCode.value = feature.properties.type.code
   if (field === 'description') {
     editDescription.value = feature.properties.description ?? ''
   }
+  revealFieldEditor()
 }
 
 function closeFieldEditor(): void {
   fieldEditor.value = null
+  fieldHighlighted.value = false
   editError.value = null
 }
 
@@ -858,6 +870,24 @@ watch(
     }
   },
 )
+
+/**
+ * Автор потерял право правки (объект утвердили) — «Редактировать»
+ * исчезает, а открытая форма правки закрывается. Объект приходит по SSE
+ * из `startGeoEvents` (19.12.2026).
+ */
+watch(canEditSelected, (canEdit) => {
+  if (canEdit) return
+  if (
+    !formOpen.value ||
+    formMode.value !== 'edit' ||
+    editingId.value === null ||
+    editingId.value !== selectedFeature.value?.id
+  ) {
+    return
+  }
+  closeForm()
+})
 
 function toggleFullscreen(): void {
   fullscreen.value = !fullscreen.value
@@ -1202,9 +1232,20 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
 }
 
 /** Показать открытую секцию формы: в полном экране — прокрутить левую панель. */
-function revealFormSection(): void {
+function revealFormSection(highlight = false): void {
+  if (highlight) formHighlighted.value = false
   void nextTick(() => {
     formSectionRef.value?.scrollIntoView?.({ block: 'nearest' })
+    if (highlight) formHighlighted.value = true
+  })
+}
+
+/** Подсветить редактор поля и подкрутить карточку к нему. */
+function revealFieldEditor(): void {
+  fieldHighlighted.value = false
+  void nextTick(() => {
+    fieldEditorRef.value?.scrollIntoView?.({ block: 'nearest' })
+    fieldHighlighted.value = true
   })
 }
 
@@ -1233,6 +1274,10 @@ function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
   objectSectionOpen.value = true
+  // Секция правки в полном экране открывается в левой колонке: фильтр и
+  // экспорт сверху только отвлекают, поэтому сворачиваем их.
+  filterOpen.value = false
+  exportOpen.value = false
   resetForm(feature.geometry.type === 'Point' ? 'point' : 'track')
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
@@ -1253,11 +1298,12 @@ function openEditForm(feature: GeoFeature): void {
     feature.properties.review?.approvedAt != null &&
     feature.properties.author.id !== auth.user?.id
   formOpen.value = true
-  revealFormSection()
+  revealFormSection(true)
 }
 
 function closeForm(): void {
   formOpen.value = false
+  formHighlighted.value = false
   formError.value = null
   resetForm()
 }
@@ -1795,8 +1841,14 @@ async function closeRiddleSelected(): Promise<void> {
         v-show="fullscreen || formOpen"
         ref="formSectionRef"
         class="flex flex-col gap-3 rounded-2xl border border-border bg-surface"
-        :class="fullscreen ? 'p-3' : 'p-4'"
+        :class="[
+          fullscreen ? 'p-3' : 'p-4',
+          { 'geo-attention-blink': formHighlighted },
+        ]"
         data-test="geo-object-section"
+        @mouseenter="formHighlighted = false"
+        @focusin="formHighlighted = false"
+        @animationend.self="formHighlighted = false"
       >
         <div
           v-if="fullscreen"
@@ -2285,6 +2337,7 @@ async function closeRiddleSelected(): Promise<void> {
       v-model="selectedTypes"
       v-model:authors="selectedAuthors"
       v-model:skiSeason="skiSeason"
+      v-model:open="filterOpen"
       :types="types"
       :current-user="currentUser"
     />
@@ -2339,6 +2392,7 @@ async function closeRiddleSelected(): Promise<void> {
               v-model="selectedTypes"
               v-model:authors="selectedAuthors"
               v-model:skiSeason="skiSeason"
+              v-model:open="filterOpen"
               :types="types"
               :current-user="currentUser"
             />
@@ -2356,6 +2410,7 @@ async function closeRiddleSelected(): Promise<void> {
             <GeoExportPanel
               v-if="typesLoaded"
               v-model:withPhotos="exportWithPhotos"
+              v-model:open="exportOpen"
               :exporting="exporting"
               :too-many="tooMany"
               @export-single="exportSingle"
@@ -2368,6 +2423,7 @@ async function closeRiddleSelected(): Promise<void> {
           v-if="!fullscreen && typesLoaded"
           class="mt-2"
           v-model:with-photos="exportWithPhotos"
+          v-model:open="exportOpen"
           :exporting="exporting"
           :too-many="tooMany"
           @export-single="exportSingle"
@@ -2779,8 +2835,13 @@ async function closeRiddleSelected(): Promise<void> {
 
         <div
           v-if="fieldEditor"
+          ref="fieldEditorRef"
           class="mt-3 flex flex-col gap-2 rounded-xl border border-border bg-field/40 p-2"
+          :class="{ 'geo-attention-blink': fieldHighlighted }"
           data-test="geo-field-editor"
+          @mouseenter="fieldHighlighted = false"
+          @focusin="fieldHighlighted = false"
+          @animationend.self="fieldHighlighted = false"
         >
           <template v-if="fieldEditor === 'type'">
             <label class="flex flex-col gap-1 text-sm text-muted">
@@ -3149,3 +3210,33 @@ async function closeRiddleSelected(): Promise<void> {
 
   </main>
 </template>
+
+<style scoped>
+/* Открытая правка/редактор поля: короткая мигающая обводка, пока к секции
+   не перейдёт курсор или фокус (19.12.2026). */
+.geo-attention-blink {
+  animation: geo-attention-blink 0.55s ease-in-out 4;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+
+@keyframes geo-attention-blink {
+  0%,
+  100% {
+    border-color: var(--color-border);
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 35%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geo-attention-blink {
+    animation: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 25%, transparent);
+  }
+}
+</style>
