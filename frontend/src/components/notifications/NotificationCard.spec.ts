@@ -808,6 +808,33 @@ describe('NotificationCard', () => {
     expect(geoApi.rejectGeoObjectTrack).toHaveBeenCalledWith('6', 'scoundrel')
   })
 
+  it('«просит обратить внимание» без кнопок: объект — ссылка в тексте, «ОК» нет', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'geo-attention',
+        kind: 'geo_track_attention',
+        title: 'Просят обратить внимание',
+        announce: 'Трек «Дорога»: просят обратить внимание',
+        body: 'Сергей просит обратить внимание на «Дорога».',
+        conversationId: null,
+        tripId: null,
+        geoObjectId: '9',
+        subjectUserId: 'sergey',
+        subjectName: 'Сергей',
+        compensationId: null,
+      }),
+    )
+
+    expect(wrapper.find('[data-test="rail-geo-open"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="rail-geo-attention-text"]').text()).toContain(
+      'просит обратить внимание',
+    )
+    const link = wrapper.getComponent('[data-test="rail-geo-attention-track"]')
+    const to = (link as unknown as { props: (key: string) => unknown }).props('to')
+    expect(to).toEqual({ path: '/tracks', query: { object: '9' } })
+  })
+
   it('карточка «загадка разгадана» ведёт на точку и не дублирует имя', async () => {
     const wrapper = mountCard(
       notification({

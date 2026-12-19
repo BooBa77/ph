@@ -124,7 +124,12 @@ const isGeo = computed(
   () => isGeoReview.value || isGeoDeleteRequest.value || isGeoNotice.value,
 )
 const canOpenGeo = computed(
-  () => isGeo.value && item.value.geoObjectId !== null,
+  () =>
+    isGeo.value &&
+    item.value.geoObjectId !== null &&
+    // У «обратить внимание» имя объекта уже кликабельно в тексте, а
+    // отдельная кнопка «Открыть трек» только дублирует ссылку.
+    !isGeoAttention.value,
 )
 const canGeoReply = computed(
   () => isGeoReview.value && item.value.subjectUserId !== null,
@@ -252,6 +257,9 @@ const canMarkOk = computed(
     !isGeoReview.value &&
     // Запрос на удаление закрывается только решением утвердившего топографа.
     !isGeoDeleteRequest.value &&
+    // «Просит обратить внимание» уходит само, когда топограф откроет
+    // объект: «ОК» закрыл бы замечание, не показав его.
+    !isGeoAttention.value &&
     // Приглашение не архивируется «ОК» (09.12.2026): у карточки одно
     // действие — «Посмотреть», закрытие — двойной галочкой секции.
     !isTripInvite.value,
