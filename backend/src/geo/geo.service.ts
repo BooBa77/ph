@@ -20,7 +20,10 @@ import { StorageService } from '../storage/storage.service';
 import { USER_GROUP, UserGroupsService } from '../users/user-groups.service';
 import { ConversationEventsService } from '../trips/conversation-events.service';
 import { NotificationsService } from '../trips/notifications.service';
-import { NakarteTrackService } from '../trips/nakarte-track';
+import {
+  NakarteTrackService,
+  singleTrackPoint,
+} from '../trips/nakarte-track';
 import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
 import { tripVisibleToViewerSql } from '../trips/trip-visibility';
@@ -3961,12 +3964,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Прочитать источник точки (18.12.2026): KMZ/KML с ровно одной точкой
-   * или ссылку nakarte ровно с одной путевой точкой.
+   * или ссылку nakarte ровно с одной точкой.
    *
    * Настоящий KMZ разбирает браузер и присылает сгенерированный KML с
    * выбранной точкой; сервер только проверяет, что точка одна. Ссылка
-   * nakarte — `nktp=широта/долгота/подпись`; трек (`nktl`) и несколько
-   * точек — «сложный объект», а не точка.
+   * nakarte — либо `nktp=широта/долгота/подпись`, либо `nktl` с треком,
+   * в котором ровно одна точка (19.12.2026: на nakarte точку нередко
+   * сохраняют «треком» из одной путевой точки, а ссылка при этом содержит
+   * только `nktl`). Несколько точек и линия — «сложный объект», а не точка.
    */
   private async resolvePointSource(
     nakarteUrl: string | undefined,
@@ -4032,20 +4037,48 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     const errors: string[] = [];
     const parsedLink = parseNakarteLink(link, errors);
-    if (
-      parsedLink === null ||
-      parsedLink.pointCount !== 1 ||
-      parsedLink.point === null ||
-      parsedLink.trackId !== null
-    ) {
+    if (parsedLink === null) {
       throw new BadRequestException(
         'Ошибка, это сложный объект, а не точка',
       );
     }
+
+    let coordinates: { lat: number; lng: number } | null = null;
+
+    if (
+      parsedLink.pointCount === 1 &&
+      parsedLink.point !== null &&
+      parsedLink.trackId === null
+    ) {
+      coordinates = {
+        lat: parsedLink.point.lat,
+        lng: parsedLink.point.lng,
+      };
+    } else if (parsedLink.pointCount === 0 && parsedLink.trackId !== null) {
+      // Точка на nakarte может быть сохранена треком (`nktl`): один
+      // фрагмент с одной путевой точкой и без линии. Ходим за ним тем же
+      // сервисом, что и за треками походов.
+      const tracks = await this.nakarteTracks.resolveGeometry(
+        parsedLink.trackId,
+      );
+      if (tracks === null) {
+        throw new BadRequestException(
+          'Не удалось получить точку из nakarte — попробуйте ещё раз или загрузите KMZ/KML',
+        );
+      }
+      coordinates = singleTrackPoint(tracks);
+    }
+
+    if (coordinates === null) {
+      throw new BadRequestException(
+        'Ошибка, это сложный объект, а не точка',
+      );
+    }
+
     return {
       geometry: {
         type: 'Point',
-        coordinates: [parsedLink.point.lng, parsedLink.point.lat],
+        coordinates: [coordinates.lng, coordinates.lat],
       },
       photos: [],
       source: 'nakarte',

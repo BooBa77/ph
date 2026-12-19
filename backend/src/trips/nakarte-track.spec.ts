@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NakarteTrackService,
   parseNakarteTrackPayload,
+  parseNakarteTracksPayload,
+  singleTrackPoint,
   stripTrackSuffix,
 } from './nakarte-track';
 
@@ -48,6 +50,73 @@ describe('parseNakarteTrackPayload', () => {
     expect(parseNakarteTrackPayload('')).toBeNull();
     expect(parseNakarteTrackPayload('AAAA')).toBeNull();
     expect(parseNakarteTrackPayload('%%%')).toBeNull();
+  });
+});
+
+/**
+ * Точка, сохранённая на nakarte треком: ключ из ссылки пользователя
+ * 19.12.2026 (`New track`, одна путевая точка «001», сегментов нет).
+ */
+const SINGLE_POINT_TRACK = 'RAoECAEQARIeCglOZXcgdHJhY2saEQiAhqUCEOSD0AQaBRoDMDAx';
+
+describe('singleTrackPoint', () => {
+  it('одна путевая точка без сегментов — это точка', () => {
+    const tracks = parseNakarteTracksPayload(SINGLE_POINT_TRACK);
+
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]?.segments).toEqual([]);
+    expect(tracks[0]?.waypoints).toHaveLength(1);
+
+    const point = singleTrackPoint(tracks);
+    expect(point?.lat).toBeCloseTo(51.512149, 5);
+    expect(point?.lng).toBeCloseTo(104.067699, 5);
+  });
+
+  it('линия, несколько точек и несколько треков — не точка', () => {
+    const line = {
+      trackName: 'Линия',
+      pointName: null,
+      segments: [
+        [
+          { lat: 51.5, lng: 103.5 },
+          { lat: 51.6, lng: 103.6 },
+        ],
+      ],
+      waypoints: [],
+    };
+    const twoWaypoints = {
+      trackName: null,
+      pointName: null,
+      segments: [],
+      waypoints: [
+        { lat: 51.5, lng: 103.5, name: 'Первая' },
+        { lat: 51.6, lng: 103.6, name: 'Вторая' },
+      ],
+    };
+
+    expect(singleTrackPoint([line])).toBeNull();
+    expect(singleTrackPoint([twoWaypoints])).toBeNull();
+    expect(singleTrackPoint(null)).toBeNull();
+    expect(singleTrackPoint([])).toBeNull();
+    expect(
+      singleTrackPoint([
+        ...parseNakarteTracksPayload(SINGLE_POINT_TRACK),
+        ...parseNakarteTracksPayload(SINGLE_POINT_TRACK),
+      ]),
+    ).toBeNull();
+  });
+
+  it('единственный пункт сегмента без путевых точек — тоже точка', () => {
+    expect(
+      singleTrackPoint([
+        {
+          trackName: null,
+          pointName: null,
+          segments: [[{ lat: 51.5, lng: 103.5 }]],
+          waypoints: [],
+        },
+      ]),
+    ).toEqual({ lat: 51.5, lng: 103.5 });
   });
 });
 

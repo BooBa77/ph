@@ -47,6 +47,42 @@ export interface NakarteTrackGeometry {
   waypoints: NakarteWaypoint[];
 }
 
+/**
+ * Одна точка, сохранённая на nakarte треком (`nktl`).
+ *
+ * Nakarte умеет держать точку не только путевой точкой в ссылке (`nktp`),
+ * но и «треком» без линии: один `nktl` с одной путевой точкой и пустыми
+ * сегментами. Пользователь видит на карте одну точку и копирует ссылку
+ * с `nktl`, поэтому для создания точки такой ключ надо принимать.
+ *
+ * Возвращаем координаты только для ровно одного трека, у которого либо
+ * одна путевая точка без сегментов, либо один-единственный пункт сегмента
+ * без путевых точек. Всё остальное — линия или сложный объект.
+ */
+export function singleTrackPoint(
+  tracks: NakarteTrackGeometry[] | null,
+): NakartePoint | null {
+  if (tracks === null || tracks.length !== 1) return null;
+
+  const track = tracks[0]!;
+  const segmentPoints = track.segments.reduce(
+    (count, segment) => count + segment.length,
+    0,
+  );
+
+  if (track.waypoints.length === 1 && segmentPoints === 0) {
+    const waypoint = track.waypoints[0]!;
+    return { lat: waypoint.lat, lng: waypoint.lng };
+  }
+
+  if (track.waypoints.length === 0 && segmentPoints === 1) {
+    const point = track.segments[0]![0]!;
+    return { lat: point.lat, lng: point.lng };
+  }
+
+  return null;
+}
+
 export interface NakarteTrackInfo {
   /** Имя объекта: подпись путевой точки, иначе имя трека без « ТРЕК». */
   name: string | null;

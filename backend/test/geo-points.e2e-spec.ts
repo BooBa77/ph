@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
@@ -9,15 +10,20 @@ import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
+import {
+  NakarteTrackService,
+  parseNakarteTracksPayload,
+} from './../src/trips/nakarte-track';
 
 /**
  * «Тропы»: точки и загадки (18.12.2026, e2e на живой БД).
  *
  * Проверяем: точку создают только KMZ/KML с одной точкой или ссылкой
- * nakarte с одной `nktp`; линия без точек и сложная ссылка — отказ; дубль
- * координат — 409; имя серверное, фото одно; чат загадки уведомляет автора
- * «разгадал» ровно одной карточкой, не себе и молчит, пока автор смотрит
- * чат; «Загадка разгадана» удаляет объект, чат, фото и уведомления.
+ * nakarte с одной точкой (`nktp` или `nktl`-трек из одной точки); линия
+ * без точек, линия-трек и сложная ссылка — отказ; дубль координат — 409;
+ * имя серверное, фото одно; чат загадки уведомляет автора «разгадал»
+ * ровно одной карточкой, не себе и молчит, пока автор смотрит чат;
+ * «Загадка разгадана» удаляет объект, чат, фото и уведомления.
  */
 describe('Тропы: точки и загадки (e2e)', () => {
   let app: NestExpressApplication;
@@ -35,6 +41,10 @@ describe('Тропы: точки и загадки (e2e)', () => {
   let riddleCode: string;
   let pointTypeName: string;
   let lastCode: string | null = null;
+  /** Сеть в e2e не нужна: ответ tracks.nakarte.me подменяем разобранным треком. */
+  let resolveNakarteGeometry: MockInstance<
+    NakarteTrackService['resolveGeometry']
+  >;
 
   async function login(mail: string): Promise<{ token: string; id: string }> {
     await request(app.getHttpServer())
@@ -127,6 +137,10 @@ describe('Тропы: точки и загадки (e2e)', () => {
   }
 
   beforeAll(async () => {
+    resolveNakarteGeometry = vi
+      .spyOn(NakarteTrackService.prototype, 'resolveGeometry')
+      .mockResolvedValue(null);
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -239,6 +253,7 @@ describe('Тропы: точки и загадки (e2e)', () => {
         allUserIds,
       ]);
     }
+    resolveNakarteGeometry?.mockRestore();
     await app?.close();
   });
 
@@ -276,7 +291,7 @@ describe('Тропы: точки и загадки (e2e)', () => {
     expect(duplicate.body.message).toContain('координатами');
   });
 
-  it('точка из nakarte: ровно одна nktp; линия и сложная ссылка — отказ', async () => {
+  it('точка из nakarte: nktp, nktl из одной точки; линия и сложная ссылка — отказ', async () => {
     const created = await createPoint(
       authorToken,
       pointCode,
@@ -288,6 +303,62 @@ describe('Тропы: точки и загадки (e2e)', () => {
       type: 'Point',
       coordinates: [103.85, 51.75],
     });
+
+    // Ссылка пользователя 19.12.2026: на nakarte это одна точка, но в
+    // адресе `nktl` — трек «New track» с одной путевой точкой «001».
+    resolveNakarteGeometry.mockResolvedValueOnce(
+      parseNakarteTracksPayload(
+        'RAoECAEQARIeCglOZXcgdHJhY2saEQiAhqUCEOSD0AQaBRoDMDAx',
+      ),
+    );
+    const fromTrack = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      {
+        link: 'https://nakarte.me/#min=2/1/1/1&m=18/51.51121/104.06961&l=O&nktl=C-n3ZC4EMFtKrgRMCCns8w',
+      },
+    ).expect(201);
+    createdIds.push(String(fromTrack.body.id));
+    expect(fromTrack.body.geometry.type).toBe('Point');
+    expect(fromTrack.body.geometry.coordinates[0]).toBeCloseTo(104.067699, 5);
+    expect(fromTrack.body.geometry.coordinates[1]).toBeCloseTo(51.512149, 5);
+
+    // Трек с линией по `nktl` — по-прежнему не точка.
+    resolveNakarteGeometry.mockResolvedValueOnce([
+      {
+        trackName: 'Линия',
+        pointName: null,
+        segments: [
+          [
+            { lat: 51.5, lng: 103.6 },
+            { lat: 51.6, lng: 103.7 },
+          ],
+        ],
+        waypoints: [],
+      },
+    ]);
+    const lineTrack = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      { link: 'https://nakarte.me/#m=14/51.5/103.6&nktl=line_KEY' },
+    ).expect(400);
+    expect(lineTrack.body.message).toBe(
+      'Ошибка, это сложный объект, а не точка',
+    );
+
+    // Точку из nakarte получить не удалось — понятная ошибка, не «сложный объект».
+    resolveNakarteGeometry.mockResolvedValueOnce(null);
+    const unavailable = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: Buffer.from(''), filename: 'unused.kml' },
+      { link: 'https://nakarte.me/#m=14/51.5/103.6&nktl=abc' },
+    ).expect(400);
+    expect(unavailable.body.message).toContain(
+      'Не удалось получить точку из nakarte',
+    );
 
     const noPoint = await createPoint(
       authorToken,
@@ -312,14 +383,6 @@ describe('Тропы: точки и загадки (e2e)', () => {
       },
     ).expect(400);
     expect(complex.body.message).toBe('Ошибка, это сложный объект, а не точка');
-
-    const trackLink = await createPoint(
-      authorToken,
-      pointCode,
-      { buffer: Buffer.from(''), filename: 'unused.kml' },
-      { link: 'https://nakarte.me/#m=14/51.5/103.6&nktl=abc' },
-    ).expect(400);
-    expect(trackLink.body.message).toBe('Ошибка, это сложный объект, а не точка');
   });
 
   it('загадка: чат уведомляет автора «разгадал», не себе и один раз', async () => {
