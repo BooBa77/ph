@@ -12,7 +12,7 @@ import type {
  * Гео-слой «Тропы» (15.12.2026; переименован 16.12.2026).
  *
  * Справочник типов, объекты текущего окна карты (GeoJSON), экспорт
- * (один GPX/KMZ или послойный ZIP), чат трека и «обратить внимание».
+ * (один GPX/KMZ или послойный ZIP) и чат трека (с флагом несоответствия).
  * Сборка файлов — на сервере, чтобы карта и экспорт не разошлись; здесь
  * только запрос и скачивание blob-ом.
  */
@@ -327,15 +327,5 @@ export function addGeoMessage(
       method: 'POST',
       body: JSON.stringify(flagged ? { body, flagged: true } : { body }),
     },
-  )
-}
-
-/** «Просит обратить внимание»: уведомляет топографов, возвращает их число. */
-export function requestGeoAttention(
-  objectId: string,
-): Promise<{ recipients: number }> {
-  return apiFetch<{ recipients: number }>(
-    `/geo/objects/${encodeURIComponent(objectId)}/attention`,
-    { method: 'POST' },
   )
 }

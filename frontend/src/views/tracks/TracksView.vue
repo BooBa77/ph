@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import {
@@ -24,7 +24,6 @@ import {
   markGeoChatPresence,
   proposeGeoPhoto,
   rejectGeoObjectTrack,
-  requestGeoAttention,
   requestGeoDeletion,
   updateGeoObjectTrack,
   type GeoObjectEditPayload,
@@ -97,12 +96,13 @@ interface PointMediaItem {
  * Страница под `requiresAuth`: карта Leaflet с объектами текущего bbox,
  * скрываемый фильтр (линейные типы, точечные типы, «опубликовано»:
  * «Мною» и выбранные люди), карточка по клику (фото — в модалке, у трека —
- * длина, чат и «обратить внимание»), экспорт под картой (один GPX/KMZ или
- * послойный ZIP с чекбоксом «выгружать с фото»). Трек может добавить
+ * длина, чат и флаг несоответствия треугольником), экспорт под картой
+ * (один GPX/KMZ или послойный ZIP с чекбоксом «выгружать с фото»). Трек может добавить
  * любой участник и править его до утверждения; топограф утверждает трек,
  * отклоняет на проверке, правит семантику утверждённого и запрашивает его
  * удаление троим случайным топографам. В полноэкранном режиме те же инструменты —
- * фильтр и карточка — доступны поверх карты и закрываются.
+ * фильтр, сворачиваемая секция добавления/правки объекта, «Скачать карту»
+ * и карточка — доступны поверх карты и закрываются.
  *
  * **Данные — только по видимому окну.** Карта сообщает bbox при старте и
  * после каждого pan/zoom; страница перечитывает GeoJSON. Устаревшие ответы
@@ -219,6 +219,8 @@ const actionBusy = ref(false)
 
 /** Карта на весь экран: состояние поднято сюда, чтобы фильтр и карточка были поверх. */
 const fullscreen = ref(savedState?.fullscreen ?? false)
+/** Цель Teleport формы существует только после монтирования страницы. */
+const teleportReady = ref(false)
 let previousBodyOverflow = ''
 
 /** Модалка фото карточки. */
@@ -231,7 +233,7 @@ const messagesLoading = ref(false)
 const messagesError = ref<string | null>(null)
 const messageText = ref('')
 const messageBusy = ref(false)
-/** Флаг <!> следующего сообщения: топографам переключатель недоступен. */
+/** Флаг несоответствия следующего сообщения: топографам недоступен. */
 const messageFlag = ref(false)
 /** Запреты смотрящего: после 38 дизлайков чаты и предложение фото закрыты. */
 const geoStatus = ref<{ banned: boolean; dislikes: number } | null>(null)
@@ -249,6 +251,10 @@ const rejectQuestionOpen = ref(false)
 
 /** Форма добавления/правки трека или точки. */
 const formOpen = ref(false)
+/** Сворачиваемая секция «Добавить или изменить объект» в полном экране. */
+const objectSectionOpen = ref(true)
+/** Секция формы: при открытии правки подкручиваем её в видимую область. */
+const formSectionRef = ref<HTMLElement | null>(null)
 const formKind = ref<'track' | 'point'>('track')
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
@@ -704,30 +710,6 @@ async function decideProposal(
   }
 }
 
-/** «Просит обратить внимание»: уведомляет топографов текущего круга. */
-async function requestAttention(): Promise<void> {
-  const feature = selectedFeature.value
-  if (!feature || actionBusy.value) return
-
-  actionBusy.value = true
-  actionError.value = null
-  actionNotice.value = null
-  try {
-    const result = await requestGeoAttention(feature.id)
-    actionNotice.value =
-      result.recipients > 0
-        ? `Топографам отправлено уведомлений: ${result.recipients}.`
-        : 'Топографы уже уведомлены.'
-  } catch (error) {
-    actionError.value =
-      error instanceof Error
-        ? error.message
-        : 'Не удалось обратить внимание'
-  } finally {
-    actionBusy.value = false
-  }
-}
-
 /** Перечитать объекты окна: выбранные типы, авторы и сезон «Лыжни». */
 async function loadObjects(): Promise<void> {
   if (!typesLoaded.value || !currentBbox) return
@@ -943,6 +925,9 @@ async function restoreFeatureById(id: string): Promise<void> {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  // После монтирования цель Teleport уже в документе: если страница
+  // восстановилась сразу в полном экране, форма переедет в левую панель.
+  teleportReady.value = true
   void loadGeoStatus()
   await loadTypes()
   const queryObject = route.query.object
@@ -1216,12 +1201,21 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
   formSemanticOnly.value = false
 }
 
+/** Показать открытую секцию формы: в полном экране — прокрутить левую панель. */
+function revealFormSection(): void {
+  void nextTick(() => {
+    formSectionRef.value?.scrollIntoView?.({ block: 'nearest' })
+  })
+}
+
 function openCreateForm(): void {
   if (isGeoBanned.value) return
   formMode.value = 'create'
   editingId.value = null
   resetForm('track')
+  objectSectionOpen.value = true
   formOpen.value = true
+  revealFormSection()
 }
 
 /** «Добавить точку»: только импорт KMZ/KML или ссылка nakarte. */
@@ -1230,12 +1224,15 @@ function openCreatePointForm(): void {
   formMode.value = 'create'
   editingId.value = null
   resetForm('point')
+  objectSectionOpen.value = true
   formOpen.value = true
+  revealFormSection()
 }
 
 function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
+  objectSectionOpen.value = true
   resetForm('track')
   formTypeCode.value = feature.properties.type.code
   formDescription.value = feature.properties.description ?? ''
@@ -1256,6 +1253,7 @@ function openEditForm(feature: GeoFeature): void {
     feature.properties.review?.approvedAt != null &&
     feature.properties.author.id !== auth.user?.id
   formOpen.value = true
+  revealFormSection()
 }
 
 function closeForm(): void {
@@ -1777,11 +1775,72 @@ async function closeRiddleSelected(): Promise<void> {
       сайта.
     </p>
 
-    <section
-      v-if="formOpen"
-      class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4"
-      data-test="geo-track-form"
+    <!--
+      Форма добавления/правки одна: в обычном режиме — здесь, в полном
+      экране Teleport переносит её в левую панель поверх карты. Цель
+      Teleport всегда есть в DOM (панель скрыта через v-show), а до
+      монтирования страницы Teleport выключен, чтобы не искать цель раньше
+      времени при восстановленном полном экране.
+    -->
+    <Teleport
+      :key="fullscreen && teleportReady ? 'fullscreen' : 'inline'"
+      to="#geo-fullscreen-object-host"
+      :disabled="!fullscreen || !teleportReady"
     >
+      <section
+        v-show="fullscreen || formOpen"
+        ref="formSectionRef"
+        class="flex flex-col gap-3 rounded-2xl border border-border bg-surface"
+        :class="fullscreen ? 'p-3' : 'p-4'"
+        data-test="geo-object-section"
+      >
+        <div
+          v-if="fullscreen"
+          class="flex flex-wrap items-center justify-between gap-2"
+        >
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-text"
+            :aria-expanded="objectSectionOpen"
+            data-test="geo-object-section-toggle"
+            @click="objectSectionOpen = !objectSectionOpen"
+          >
+            <span>Добавить или изменить объект</span>
+            <span class="text-xs text-muted">
+              {{ objectSectionOpen ? '▾' : '▸' }}
+            </span>
+          </button>
+        </div>
+        <div
+          v-if="!fullscreen || objectSectionOpen"
+          class="flex flex-col gap-3"
+          data-test="geo-object-section-body"
+        >
+          <div v-if="fullscreen" class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+              data-test="geo-fullscreen-add-point"
+              :disabled="isGeoBanned"
+              @click="openCreatePointForm"
+            >
+              Добавить точку
+            </button>
+            <button
+              type="button"
+              class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+              data-test="geo-fullscreen-add"
+              :disabled="isGeoBanned"
+              @click="openCreateForm"
+            >
+              Добавить трек
+            </button>
+          </div>
+          <div
+            v-if="formOpen"
+            class="flex flex-col gap-3"
+            data-test="geo-track-form"
+          >
       <h2 class="text-lg font-semibold text-text">
         {{
           formKind === 'point'
@@ -2168,7 +2227,10 @@ async function closeRiddleSelected(): Promise<void> {
           Отмена
         </button>
       </div>
-    </section>
+          </div>
+        </div>
+      </section>
+    </Teleport>
 
     <p
       v-if="loadError"
@@ -2249,31 +2311,50 @@ async function closeRiddleSelected(): Promise<void> {
         </p>
 
         <!--
-          В полном экране секции «Фильтр» и «Скачать карту» — одна левая
-          колонка под кнопками zoom и слоёв Leaflet, без внешней кнопки
-          открытия: сворачивается только сама секция фильтра.
+          В полном экране слева под кнопками zoom и слоёв Leaflet — одна
+          прокручиваемая колонка: «Фильтр», сворачиваемая секция
+          «Добавить или изменить объект» и сворачиваемая «Скачать карту».
+          Колонка всегда есть в DOM (скрыта вне полного экрана), чтобы форма
+          объекта могла переехать сюда Teleport'ом при открытии полного экрана.
         -->
         <div
-          v-if="fullscreen"
+          v-show="fullscreen"
           class="absolute left-2 top-20 z-[1100] flex max-h-[calc(100vh-6rem)] w-[calc(100%-1rem)] max-w-96 flex-col gap-2 overflow-auto md:left-3"
-          data-test="geo-fullscreen-filter-panel"
+          data-test="geo-fullscreen-panel"
         >
-          <GeoFilterPanel
-            v-if="types.length > 0"
-            v-model="selectedTypes"
-            v-model:authors="selectedAuthors"
-            v-model:skiSeason="skiSeason"
-            :types="types"
-            :current-user="currentUser"
+          <div
+            v-if="fullscreen"
+            class="flex flex-col gap-2"
+            data-test="geo-fullscreen-filter-panel"
+          >
+            <GeoFilterPanel
+              v-if="types.length > 0"
+              v-model="selectedTypes"
+              v-model:authors="selectedAuthors"
+              v-model:skiSeason="skiSeason"
+              :types="types"
+              :current-user="currentUser"
+            />
+          </div>
+          <div
+            id="geo-fullscreen-object-host"
+            class="flex flex-col gap-2"
+            data-test="geo-fullscreen-object-host"
           />
-          <GeoExportPanel
-            v-if="typesLoaded"
-            v-model:withPhotos="exportWithPhotos"
-            :exporting="exporting"
-            :too-many="tooMany"
-            @export-single="exportSingle"
-            @export-layered="exportLayered"
-          />
+          <div
+            v-if="fullscreen"
+            class="flex flex-col gap-2"
+            data-test="geo-fullscreen-export-panel"
+          >
+            <GeoExportPanel
+              v-if="typesLoaded"
+              v-model:withPhotos="exportWithPhotos"
+              :exporting="exporting"
+              :too-many="tooMany"
+              @export-single="exportSingle"
+              @export-layered="exportLayered"
+            />
+          </div>
         </div>
 
         <GeoExportPanel
@@ -2826,24 +2907,61 @@ async function closeRiddleSelected(): Promise<void> {
               @keyup.enter="sendMessage"
             />
             <div class="flex flex-wrap items-center gap-2">
+              <!--
+                Один переключатель несоответствия: серый треугольник — выключен,
+                жёлтый треугольник с подписью — включён. Включённый флаг уходит
+                с сообщением и зовёт топографов обратить внимание.
+              -->
               <button
                 v-if="!isTopographer"
                 type="button"
-                class="inline-flex items-center justify-center rounded-xl border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   messageFlag
-                    ? 'border-danger bg-danger/10 text-danger'
+                    ? 'border-amber-400 bg-amber-50 font-medium text-amber-900'
                     : 'border-border text-muted hover:text-text'
                 "
                 :aria-pressed="messageFlag"
                 :aria-label="
-                  messageFlag ? 'Флаг <!> включён' : 'Поставить флаг <!>'
+                  messageFlag
+                    ? 'Несоответствие включено'
+                    : 'Отметить несоответствие'
                 "
-                title="Несоответствие"
+                :title="
+                  messageFlag
+                    ? 'Сообщение уйдёт с уведомлением топографам'
+                    : 'Несоответствие'
+                "
                 data-test="geo-chat-flag"
                 :disabled="messageBusy || isGeoBanned"
                 @click="messageFlag = !messageFlag"
               >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="h-5 w-5"
+                  aria-hidden="true"
+                  data-test="geo-chat-flag-triangle"
+                >
+                  <path
+                    d="M12 3.4 21.4 19.6H2.6L12 3.4Z"
+                    :fill="messageFlag ? '#fde68a' : '#f3f4f6'"
+                    :stroke="messageFlag ? '#d97706' : '#9ca3af'"
+                    stroke-width="2"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M12 9.2v4.6"
+                    :stroke="messageFlag ? '#b45309' : '#6b7280'"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  />
+                  <circle
+                    cx="12"
+                    cy="16.8"
+                    r="1.1"
+                    :fill="messageFlag ? '#b45309' : '#6b7280'"
+                  />
+                </svg>
                 <span
                   v-if="messageFlag"
                   class="animate-pulse font-semibold"
@@ -2851,7 +2969,6 @@ async function closeRiddleSelected(): Promise<void> {
                 >
                   Несоответствие
                 </span>
-                <span v-else aria-hidden="true">&lt;!&gt;</span>
               </button>
               <button
                 type="button"
@@ -2863,37 +2980,6 @@ async function closeRiddleSelected(): Promise<void> {
                 @click="sendMessage"
               >
                 {{ messageBusy ? 'Отправляю…' : 'Отправить' }}
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900 disabled:cursor-not-allowed disabled:opacity-50"
-                title="Просит обратить внимание"
-                aria-label="Просит обратить внимание"
-                data-test="geo-chat-attention"
-                :disabled="actionBusy"
-                @click="requestAttention"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  class="h-5 w-5"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M12 3.4 21.4 19.6H2.6L12 3.4Z"
-                    fill="#fde68a"
-                    stroke="#d97706"
-                    stroke-width="2"
-                    stroke-linejoin="round"
-                  />
-                  <path
-                    d="M12 9.2v4.6"
-                    stroke="#b45309"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                  />
-                  <circle cx="12" cy="16.8" r="1.1" fill="#b45309" />
-                </svg>
-                <span>Обратить внимание</span>
               </button>
               <input
                 ref="proposalInput"
@@ -3053,5 +3139,6 @@ async function closeRiddleSelected(): Promise<void> {
       :alt="lightboxAlt"
       @close="lightboxSrc = null"
     />
+
   </main>
 </template>

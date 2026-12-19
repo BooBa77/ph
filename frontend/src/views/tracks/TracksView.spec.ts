@@ -83,7 +83,6 @@ vi.mock('@/api/geo', () => ({
   rejectGeoObjectTrack: vi.fn(),
   deleteGeoObjectOwn: vi.fn(),
   requestGeoDeletion: vi.fn(),
-  requestGeoAttention: vi.fn(),
   closeGeoRiddle: vi.fn(),
   markGeoChatPresence: vi.fn(),
   clearGeoChatPresence: vi.fn(),
@@ -141,7 +140,6 @@ import {
   markGeoChatPresence,
   proposeGeoPhoto,
   rejectGeoObjectTrack,
-  requestGeoAttention,
   requestGeoDeletion,
   updateGeoObjectTrack,
 } from '@/api/geo'
@@ -283,7 +281,9 @@ function collection(features: GeoFeature[]): GeoFeatureCollection {
   return { type: 'FeatureCollection', features }
 }
 
-function mountView(groups: string[] = []) {
+let attachedWrappers: Array<{ unmount: () => void }> = []
+
+function mountView(groups: string[] = [], attachToBody = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuthStore()
@@ -302,7 +302,12 @@ function mountView(groups: string[] = []) {
     groups,
   }
 
-  return mount(TracksView, { global: { plugins: [pinia] } })
+  const wrapper = mount(TracksView, {
+    global: { plugins: [pinia] },
+    ...(attachToBody ? { attachTo: document.body } : {}),
+  })
+  if (attachToBody) attachedWrappers.push(wrapper)
+  return wrapper
 }
 
 function stubUrls(): {
@@ -351,7 +356,6 @@ describe('TracksView', () => {
       points: [],
       photos: [],
     })
-    vi.mocked(requestGeoAttention).mockResolvedValue({ recipients: 2 })
     vi.mocked(markGeoChatPresence).mockResolvedValue({ active: true })
     vi.mocked(clearGeoChatPresence).mockResolvedValue(undefined)
     vi.mocked(readKmzAttachment).mockResolvedValue(new Uint8Array([1, 2, 3]))
@@ -377,6 +381,8 @@ describe('TracksView', () => {
   })
 
   afterEach(() => {
+    for (const wrapper of attachedWrappers) wrapper.unmount()
+    attachedWrappers = []
     vi.restoreAllMocks()
   })
 
@@ -670,6 +676,13 @@ describe('TracksView', () => {
     expect(wrapper.find('[data-test="geo-export-block"]').text()).toContain(
       'Скачать карту',
     )
+    // Секция сворачивается и снова раскрывается; по умолчанию раскрыта.
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(true)
+    await wrapper.find('[data-test="geo-export-toggle"]').trigger('click')
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-export"]').exists()).toBe(false)
+    await wrapper.find('[data-test="geo-export-toggle"]').trigger('click')
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="geo-export"]').text()).toBe(
       'Скачать GPX одним файлом',
     )
@@ -742,7 +755,7 @@ describe('TracksView', () => {
   })
 
   it('полноэкранный режим: секции фильтра и файлов поверх карты, Escape выходит', async () => {
-    const wrapper = mountView()
+    const wrapper = mountView([], true)
     await flushPromises()
 
     wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
@@ -759,8 +772,30 @@ describe('TracksView', () => {
     const panel = wrapper.find('[data-test="geo-fullscreen-filter-panel"]')
     expect(panel.exists()).toBe(true)
     expect(panel.find('[data-test="geo-filter"]').exists()).toBe(true)
-    expect(panel.find('[data-test="geo-export-block"]').text()).toContain(
-      'Скачать карту',
+    const fullscreenPanel = wrapper.find('[data-test="geo-fullscreen-panel"]')
+    expect(
+      fullscreenPanel.find('[data-test="geo-export-block"]').text(),
+    ).toContain('Скачать карту')
+    // В полном экране есть сворачиваемая секция добавления/правки объекта.
+    const objectSection = wrapper.find('[data-test="geo-object-section"]')
+    expect(objectSection.exists()).toBe(true)
+    expect(
+      objectSection.find('[data-test="geo-fullscreen-add"]').text(),
+    ).toBe('Добавить трек')
+    expect(
+      objectSection.find('[data-test="geo-fullscreen-add-point"]').text(),
+    ).toBe('Добавить точку')
+    await objectSection
+      .find('[data-test="geo-object-section-toggle"]')
+      .trigger('click')
+    expect(wrapper.find('[data-test="geo-object-section-body"]').exists()).toBe(
+      false,
+    )
+    await wrapper
+      .find('[data-test="geo-object-section-toggle"]')
+      .trigger('click')
+    expect(wrapper.find('[data-test="geo-object-section-body"]').exists()).toBe(
+      true,
     )
     // По умолчанию секция фильтра раскрыта.
     expect(panel.find('[data-test="geo-types"]').exists()).toBe(true)
@@ -783,7 +818,68 @@ describe('TracksView', () => {
     ).toBe(false)
   })
 
-  it('чат: «Обратить внимание» шлёт запрос, системное сообщение отличимо', async () => {
+  it('полноэкранный режим: автор правит свой объект до утверждения', async () => {
+    const editable: GeoFeature = {
+      ...LINE,
+      id: '21',
+      properties: {
+        ...LINE.properties,
+        id: '21',
+        name: 'Трек на проверке',
+        author: { id: 'me', displayName: 'Я', avatarUrl: null },
+        review: {
+          round: 1,
+          dueAt: '2026-12-22T00:00:00.000Z',
+          approvedAt: null,
+          approvedBy: null,
+          assignees: [],
+        },
+      },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([editable]))
+    vi.mocked(updateGeoObjectTrack).mockResolvedValue({
+      ...editable,
+      properties: { ...editable.properties, description: 'Правка' },
+    })
+
+    const wrapper = mountView([], true)
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', editable)
+    await flushPromises()
+    wrapper
+      .findComponent({ name: 'GeoMap' })
+      .vm.$emit('toggle-fullscreen')
+    await flushPromises()
+
+    const edit = wrapper.find('[data-test="geo-edit"]')
+    expect(edit.exists()).toBe(true)
+    expect(edit.attributes('disabled')).toBeUndefined()
+
+    // Секция добавления/правки свёрнута — клик «Редактировать» раскрывает её.
+    await wrapper
+      .find('[data-test="geo-object-section-toggle"]')
+      .trigger('click')
+    expect(wrapper.find('[data-test="geo-object-section-body"]').exists()).toBe(
+      false,
+    )
+    await edit.trigger('click')
+    expect(wrapper.find('[data-test="geo-object-section-body"]').exists()).toBe(
+      true,
+    )
+    const form = wrapper.find(
+      '[data-test="geo-fullscreen-object-host"] [data-test="geo-track-form"]',
+    )
+    expect(form.exists()).toBe(true)
+    await form.find('[data-test="geo-form-description"]').setValue('Правка')
+    await form.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+    expect(updateGeoObjectTrack).toHaveBeenCalledWith(
+      '21',
+      expect.objectContaining({ description: 'Правка' }),
+    )
+  })
+
+  it('чат: сообщение отправляется без флага, системное сообщение отличимо', async () => {
     vi.mocked(listGeoMessages).mockResolvedValue([
       {
         id: 'm1',
@@ -827,11 +923,9 @@ describe('TracksView', () => {
       'Тропа сухая',
     )
 
-    await wrapper.find('[data-test="geo-chat-attention"]').trigger('click')
-    await flushPromises()
-    expect(requestGeoAttention).toHaveBeenCalledWith('2')
-    expect(wrapper.find('[data-test="geo-action-notice"]').text()).toContain(
-      '2',
+    // Отдельной кнопки «Обратить внимание» больше нет — один треугольник.
+    expect(wrapper.find('[data-test="geo-chat-attention"]').exists()).toBe(
+      false,
     )
 
     await wrapper.find('[data-test="geo-chat-input"]').setValue('Появился завал')
@@ -857,11 +951,24 @@ describe('TracksView', () => {
 
     const flag = wrapper.find('[data-test="geo-chat-flag"]')
     expect(flag.exists()).toBe(true)
-    expect(flag.text()).toBe('<!>')
+    // Неактивное состояние — серый треугольник без подписи.
+    expect(flag.text()).toBe('')
+    expect(flag.find('[data-test="geo-chat-flag-triangle"]').exists()).toBe(
+      true,
+    )
+    expect(flag.find('[data-test="geo-chat-flag-active"]').exists()).toBe(
+      false,
+    )
     await flag.trigger('click')
     expect(
       wrapper.find('[data-test="geo-chat-flag-active"]').text(),
     ).toBe('Несоответствие')
+    expect(
+      wrapper
+        .find('[data-test="geo-chat-flag"]')
+        .classes()
+        .join(' '),
+    ).toContain('amber')
 
     await wrapper.find('[data-test="geo-chat-input"]').setValue('Завал')
     await wrapper.find('[data-test="geo-chat-send"]').trigger('click')
