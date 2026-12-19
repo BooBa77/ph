@@ -26,9 +26,9 @@ describe('geo-line-style', () => {
     expect(geoLineStyle('ecotrail')).toEqual({ weight: 4 })
   })
 
-  it('«Лыжня» — казинг, неизвестный тип — прежняя сплошная 4', () => {
+  it('«Лыжня» — казинг, внутренняя 2 (правка владельца), неизвестный тип — 4', () => {
     expect(geoLineStyle('ski_track')).toEqual({
-      weight: 4,
+      weight: 2,
       color: '#ffffff',
       casing: { color: '#6b7280', weight: 6 },
     })

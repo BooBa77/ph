@@ -44,7 +44,7 @@ const GEO_LINE_STYLES: Readonly<Record<string, GeoLineStyle>> = {
   // «Лыжня»: внешняя серая 6 под белой внутренней 4. Внутренний цвет
   // перекрыт здесь, чтобы точка типа в фильтре осталась серой.
   ski_track: {
-    weight: 4,
+    weight: 2,
     color: '#ffffff',
     casing: { color: '#6b7280', weight: 6 },
   },

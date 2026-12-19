@@ -328,7 +328,8 @@ describe('GeoMap', () => {
     expect(casing).toBeGreaterThanOrEqual(0)
     expect(skiInner).toBeGreaterThan(casing)
     expect(calls[casing]?.[1]).toMatchObject({ weight: 6 })
-    expect(calls[skiInner]?.[1]).toMatchObject({ weight: 4 })
+    // Внутренняя белая «Лыжня» — 2 (правка владельца 19.12.2026).
+    expect(calls[skiInner]?.[1]).toMatchObject({ weight: 2 })
   })
 
   it('неизвестная или пустая иконка точки — прежний цветной кружок', () => {
