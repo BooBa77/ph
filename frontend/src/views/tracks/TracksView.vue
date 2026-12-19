@@ -2073,8 +2073,7 @@ async function closeRiddleSelected(): Promise<void> {
       >
         <span class="text-muted">Фото</span>
         <span class="text-xs text-muted">
-          Можно добавить несколько и выбрать одно — сохранится отмеченное
-          галочкой.
+          Можно добавить несколько, но выбрать нужно одно
         </span>
         <div
           v-if="photoCandidates.length > 0"
