@@ -18,8 +18,9 @@ import type { GeoBbox, GeoFeature } from '@/types/geo'
  * Точки рисуются иконками типов в стиле Tabler (свои SVG по `icon`), а для
  * неизвестного/пустого имени — прежним цветным кружком; линии — полилиниями.
  * Толщина, пунктир и казинг линейных типов заданы в `geo-line-style.ts`,
- * цвет приходит из справочника. Клик по объекту отдаёт его наверх для
- * карточки. Ни рисования, ни редактирования здесь нет.
+ * цвет обычно приходит из справочника и может быть перекрыт там же. Клик по
+ * объекту отдаёт его наверх для карточки. Ни рисования, ни редактирования
+ * здесь нет.
  *
  * Полноэкранный режим с 16.12.2026 поднимает состояние на страницу:
  * карта только сообщает `toggle-fullscreen`, а фильтр и карточка в
@@ -129,12 +130,12 @@ function drawFeatures(): void {
   featureLayer.clearLayers()
 
   for (const feature of props.features) {
-    const color = feature.properties.type.color || '#2563eb'
+    const typeColor = feature.properties.type.color || '#2563eb'
     const lineStyle = geoLineStyle(feature.properties.type.code)
 
     if (feature.geometry.type === 'Point') {
       const [lon, lat] = feature.geometry.coordinates
-      const iconHtml = geoPointIconHtml(feature.properties.type.icon, color)
+      const iconHtml = geoPointIconHtml(feature.properties.type.icon, typeColor)
 
       if (iconHtml !== null) {
         const icon = L.divIcon({
@@ -157,7 +158,7 @@ function drawFeatures(): void {
         radius: 8,
         color: '#ffffff',
         weight: 2,
-        fillColor: color,
+        fillColor: typeColor,
         fillOpacity: 0.95,
       })
       marker.bindTooltip(escapeHtml(feature.properties.name), {
@@ -176,7 +177,7 @@ function drawFeatures(): void {
     for (const segment of segments) {
       const points: [number, number][] = segment.map(([lon, lat]) => [lat, lon])
 
-      // Казинг: под основной линией рисуется более широкая белая подложка.
+      // Казинг: под основной линией рисуется более широкая внешняя подложка.
       if (lineStyle.casing) {
         const casing = L.polyline(points, {
           color: lineStyle.casing.color,
@@ -188,7 +189,7 @@ function drawFeatures(): void {
       }
 
       const options: L.PolylineOptions = {
-        color,
+        color: lineStyle.color ?? typeColor,
         weight: lineStyle.weight,
         opacity: 0.85,
       }

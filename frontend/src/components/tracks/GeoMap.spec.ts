@@ -323,8 +323,8 @@ describe('GeoMap', () => {
       ),
     ).toBe(true)
 
-    const casing = calls.findIndex((call) => call[1].color === '#ffffff')
-    const skiInner = calls.findIndex((call) => call[1].color === '#6b7280')
+    const casing = calls.findIndex((call) => call[1].color === '#6b7280')
+    const skiInner = calls.findIndex((call) => call[1].color === '#ffffff')
     expect(casing).toBeGreaterThanOrEqual(0)
     expect(skiInner).toBeGreaterThan(casing)
     expect(calls[casing]?.[1]).toMatchObject({ weight: 6 })
