@@ -2265,9 +2265,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * Человек открыл объект (подключился к SSE-потоку карточки).
    *
    * Вход любого топографа на утверждённый объект снимает все <!>-карточки
-   * по этому объекту глобально, а на любой объект — карточки предложений
-   * фото: он уже видит объект. Уведомления приёмки это не трогает. Факт
-   * посещения никуда не пишется.
+   * по этому объекту глобально, а на любой объект — карточки «просит
+   * обратить внимание» и предложений фото: он уже видит объект и прочёл
+   * замечание. Уведомления приёмки это не трогает. Факт посещения никуда
+   * не пишется.
    */
   async enterObject(userId: string, id: string): Promise<void> {
     if (!/^\d{1,18}$/.test(id)) {
@@ -2290,11 +2291,18 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         rows[0].approved_at === null
           ? []
           : await this.notifications.dropGeoMismatchCards(manager, id);
+      // «Просит обратить внимание» снимается при входе любого топографа
+      // на любой объект: он открыл карточку и прочёл замечание. Кнопок
+      // закрытия у этой карточки нет, поэтому другого пути у неё нет.
+      const attention = await this.notifications.dropGeoAttentionCards(
+        manager,
+        id,
+      );
       const proposals = await this.notifications.dropGeoPhotoProposalCards(
         manager,
         id,
       );
-      notified = [...new Set([...mismatch, ...proposals])];
+      notified = [...new Set([...mismatch, ...attention, ...proposals])];
     });
     if (notified.length > 0) this.events.emitNotifications(notified);
   }

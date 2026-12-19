@@ -322,6 +322,26 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
     await geoService.enterObject(topographers[2]!.id, id);
     expect(await mismatchCards(id)).toHaveLength(0);
 
+    // «Просит обратить внимание» снимается у всех получателей, когда
+    // любой топограф открывает объект: замечание прочитано.
+    await request(app.getHttpServer())
+      .post(`/api/geo/objects/${id}/attention`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .expect(200);
+    const attentionBefore = await dataSource.query(
+      `SELECT count(*)::int AS count FROM notifications
+        WHERE geo_object_id = $1 AND kind = 'geo_track_attention'`,
+      [id],
+    );
+    expect(attentionBefore[0].count).toBe(3);
+    await geoService.enterObject(topographers[2]!.id, id);
+    const attentionAfter = await dataSource.query(
+      `SELECT count(*)::int AS count FROM notifications
+        WHERE geo_object_id = $1 AND kind = 'geo_track_attention'`,
+      [id],
+    );
+    expect(attentionAfter[0].count).toBe(0);
+
     // На непринятом объекте вход топографа карточки приёмки не снимает.
     const pending = await createTrack(authorToken, 'SSE-непринятый');
     const pendingId = String(pending.body.id);

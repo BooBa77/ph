@@ -476,6 +476,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .set('Authorization', `Bearer ${topographer.token}`)
       .expect(200);
     const card = (list.body.geo as Array<{
+      id: string;
       kind: string;
       geoObjectId: string | null;
       subjectUserId: string | null;
@@ -483,6 +484,13 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       (item) => item.kind === 'geo_track_attention' && item.geoObjectId === id,
     );
     expect(card?.subjectUserId).toBe(outsiderId);
+
+    // «ОК» такую карточку не закрывает: её снимает открытие объекта
+    // топографом, иначе замечание пропало бы непрочитанным.
+    await request(app.getHttpServer())
+      .post(`/api/notifications/${card!.id}/close`)
+      .set('Authorization', `Bearer ${topographer.token}`)
+      .expect(400);
   });
 
   it('«Обратить внимание»: утверждённый — новый круг, не автор/утвердивший', async () => {

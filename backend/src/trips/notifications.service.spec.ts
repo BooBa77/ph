@@ -412,6 +412,21 @@ describe('уведомления: закрытие, архив и «прочит
     );
   });
 
+  it('«ОК» не закрывает «просит обратить внимание» — карточка уходит при входе топографа', async () => {
+    const manager = {
+      findOne: vi.fn(async () =>
+        notification({ kind: 'geo_track_attention', geoObjectId: '5' }),
+      ),
+      delete: vi.fn(async () => undefined),
+    };
+    const service = new NotificationsService(asDataSource(manager), eventBus());
+
+    await expect(service.close(BORIS, '1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(manager.delete).not.toHaveBeenCalled();
+  });
+
   it('«ОК» закрывает запрос платежа без архива', async () => {
     const manager = {
       findOne: vi.fn(async () =>

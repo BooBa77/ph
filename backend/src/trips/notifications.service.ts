@@ -477,6 +477,12 @@ export class NotificationsService {
       );
     }
 
+    if (row.kind === 'geo_track_attention') {
+      throw new BadRequestException(
+        'Карточка «обратить внимание» снимается сама, когда топограф откроет объект',
+      );
+    }
+
     await manager.delete(Notification, { id: row.id });
     this.events.emitNotifications([userId]);
   }
@@ -1913,6 +1919,30 @@ export class NotificationsService {
               'geo_track_mismatch', 'geo_track_delete_request',
               'geo_photo_proposal'
             )
+        RETURNING "recipient_user_id"`,
+        [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /**
+   * Снять все «просит обратить внимание» по объекту.
+   *
+   * Карточка адресована топографу, но замечание читает объект целиком:
+   * любой топограф, открывший объект, уже увидел его, поэтому карточки
+   * снимаются у всех получателей сразу. Кнопки «ОК» у этого вида нет.
+   */
+  async dropGeoAttentionCards(
+    manager: EntityManager,
+    geoObjectId: string,
+  ): Promise<string[]> {
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `DELETE FROM "notifications"
+          WHERE "kind" = 'geo_track_attention'
+            AND "geo_object_id" = $1
         RETURNING "recipient_user_id"`,
         [geoObjectId],
       ),
