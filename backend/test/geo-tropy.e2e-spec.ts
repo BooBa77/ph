@@ -534,6 +534,10 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
   it('топограф правит утверждённый трек только семантикой: сообщение и история', async () => {
     const { id, approver } = await createWithOurApprover('Трек для правки');
     const editor = topographers.find((item) => item.id !== approver.id)!;
+    // Женский род: системные строки пишут «изменила», а не «изменил».
+    await dataSource.query(`UPDATE users SET gender = 'f' WHERE id = $1`, [
+      editor.id,
+    ]);
     await request(app.getHttpServer())
       .post(`/api/geo/tracks/${id}/approve`)
       .set('Authorization', `Bearer ${approver.token}`)
@@ -590,8 +594,8 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     }>).filter((message) => message.kind === 'system');
     expect(system.map((message) => message.body)).toEqual(
       expect.arrayContaining([
-        "изменил описание на 'завалена камнями после майского селя'",
-        "изменил тип на 'Тропка e2e'",
+        "изменила описание на 'завалена камнями после майского селя'",
+        "изменила тип на 'Тропка e2e'",
       ]),
     );
     expect(system.every((message) => message.author.id === editor.id)).toBe(true);

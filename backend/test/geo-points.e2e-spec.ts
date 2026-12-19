@@ -10,6 +10,7 @@ import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
+import { ConversationEventsService } from './../src/trips/conversation-events.service';
 import { NakarteTrackService } from './../src/trips/nakarte-track';
 
 /**
@@ -25,6 +26,7 @@ import { NakarteTrackService } from './../src/trips/nakarte-track';
 describe('Тропы: точки и загадки (e2e)', () => {
   let app: NestExpressApplication;
   let dataSource: DataSource;
+  let conversationEvents: ConversationEventsService;
   let authorId: string;
   let authorToken: string;
   let solverId: string;
@@ -35,8 +37,10 @@ describe('Тропы: точки и загадки (e2e)', () => {
   const typeIds: string[] = [];
   const createdIds: string[] = [];
   let pointCode: string;
+  let pointCode2: string;
   let riddleCode: string;
   let pointTypeName: string;
+  let pointTypeName2: string;
   let lastCode: string | null = null;
   /** Сеть в e2e не нужна: ответ tracks.nakarte.me подменяем разобранным треком. */
   let resolveNakarteGeometry: MockInstance<
@@ -149,6 +153,7 @@ describe('Тропы: точки и загадки (e2e)', () => {
     configureApp(app);
     await app.init();
     dataSource = moduleFixture.get(DataSource);
+    conversationEvents = moduleFixture.get(ConversationEventsService);
 
     const emailCodeService = moduleFixture.get(EmailCodeService);
     const realCreateCode = emailCodeService.createCode.bind(emailCodeService);
@@ -203,6 +208,16 @@ describe('Тропы: точки и загадки (e2e)', () => {
       [pointCode, pointTypeName],
     );
     typeIds.push(String(pointType[0].id));
+
+    pointCode2 = `e2e-points-point2-${Date.now()}`;
+    pointTypeName2 = `Стоянка e2e ${Date.now()}`;
+    const pointType2 = await dataSource.query(
+      `INSERT INTO geo_types (code, name, geometry_kind, icon, color, sort_order)
+       VALUES ($1, $2, 'point', 'camp', '#166534', 994)
+       RETURNING id`,
+      [pointCode2, pointTypeName2],
+    );
+    typeIds.push(String(pointType2[0].id));
 
     // «Загадка» — штатный тип из миграции 140; свой не заводим, чтобы
     // проверять именно тот код, по которому сервер узнаёт загадку.
@@ -402,11 +417,33 @@ describe('Тропы: точки и загадки (e2e)', () => {
     ).expect(201);
     const id = String(created.body.id);
     createdIds.push(id);
+    const oldName = created.body.properties.name as string;
+    const assignees = created.body.properties.review.assignees as Array<{
+      id: string;
+    }>;
+    const reviewer = topographers.find((item) =>
+      assignees.some((assignee) => assignee.id === item.id),
+    )!;
+    expect(reviewer).toBeDefined();
+    const cardsBefore = await dataSource.query(
+      `SELECT body, announce FROM notifications
+        WHERE kind = 'geo_track_review' AND geo_object_id = $1
+          AND recipient_user_id = $2`,
+      [id, reviewer.id],
+    );
+    expect(cardsBefore).toHaveLength(1);
+
+    // Текст карточки проверки меняется вместе с автоименем, а получатель
+    // получает кадр `notifications` для перечитывания панели (SSE).
+    const events: Array<{ kind: string }> = [];
+    const subscription = conversationEvents
+      .stream(reviewer.id)
+      .subscribe((event) => events.push(event));
 
     const edited = await request(app.getHttpServer())
       .patch(`/api/geo/tracks/${id}`)
       .set('Authorization', `Bearer ${authorToken}`)
-      .field('typeCode', pointCode)
+      .field('typeCode', pointCode2)
       .field('description', 'После правки')
       .field(
         'nakarteUrl',
@@ -418,9 +455,23 @@ describe('Тропы: точки и загадки (e2e)', () => {
       coordinates: [13.25, 63.25],
     });
     expect(edited.body.properties.description).toBe('После правки');
-    expect(edited.body.properties.name).toMatch(
-      new RegExp(`^${pointTypeName} \\d{12}$`),
+    expect(edited.body.properties.type.code).toBe(pointCode2);
+    const newName = edited.body.properties.name as string;
+    expect(newName).toMatch(new RegExp(`^${pointTypeName2} \\d{12}$`));
+    expect(newName).not.toBe(oldName);
+
+    const cardsAfter = await dataSource.query(
+      `SELECT body, announce FROM notifications
+        WHERE kind = 'geo_track_review' AND geo_object_id = $1
+          AND recipient_user_id = $2`,
+      [id, reviewer.id],
     );
+    expect(cardsAfter).toHaveLength(1);
+    expect(cardsAfter[0].body).toContain(`«${newName}»`);
+    expect(cardsAfter[0].body).not.toContain(`«${oldName}»`);
+    expect(cardsAfter[0].announce).toContain(`«${newName}»`);
+    expect(events.some((event) => event.kind === 'notifications')).toBe(true);
+    subscription.unsubscribe();
 
     // Не топограф чужую точку на проверке не правит.
     await request(app.getHttpServer())

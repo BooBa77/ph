@@ -17,6 +17,7 @@ import {
 } from '../config/uploads.config';
 import { PhotoService } from '../storage/photo.service';
 import { StorageService } from '../storage/storage.service';
+import type { UserGender } from '../users/gender.types';
 import { USER_GROUP, UserGroupsService } from '../users/user-groups.service';
 import { ConversationEventsService } from '../trips/conversation-events.service';
 import { NotificationsService } from '../trips/notifications.service';
@@ -1085,8 +1086,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
 
     const actorName = await this.userName(this.dataSource.manager, userId);
+    const actorGender = await this.userGender(this.dataSource.manager, userId);
+    const editVerb = actorGender === 'f' ? 'изменила' : 'изменил';
     const removedPhotoUrls: string[] = [];
     const savedPhotoUrls: string[] = [];
+    let notified: string[] = [];
+    let chatChanged = false;
 
     try {
       await this.dataSource.transaction(async (manager) => {
@@ -1157,21 +1162,30 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         if (removeExisting) changedFields.push('photosRemoved');
         if (newPhotoBuffer !== null) changedFields.push('photosAdded');
 
+        if (name !== current.name) {
+          notified = await this.notifications.renameGeoNotifications(
+            manager,
+            id,
+            current.name,
+            name,
+          );
+        }
+
         if (semanticOnly) {
           const lines: string[] = [];
           if (changedFields.includes('type')) {
-            lines.push(`изменил тип на '${type.name}'`);
+            lines.push(`${editVerb} тип на '${type.name}'`);
           } else if (changedFields.includes('name')) {
-            lines.push(`изменил название на '${name}'`);
+            lines.push(`${editVerb} название на '${name}'`);
           }
           if (changedFields.includes('description')) {
-            lines.push(`изменил описание на '${description ?? ''}'`);
+            lines.push(`${editVerb} описание на '${description ?? ''}'`);
           }
           if (
             changedFields.includes('photosRemoved') ||
             changedFields.includes('photosAdded')
           ) {
-            lines.push('изменил фото');
+            lines.push(`${editVerb} фото`);
           }
           for (const body of lines) {
             await manager.query(
@@ -1180,6 +1194,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
                VALUES ($1, $2, $3, 'system')`,
               [id, userId, body],
             );
+            chatChanged = true;
           }
         }
 
@@ -1212,6 +1227,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
 
+    if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitObjectChanged(id, userId);
+    if (chatChanged) this.geoEvents.emitChatChanged(id, userId);
     return this.getObject(id);
   }
 
@@ -1230,6 +1248,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     const actorName = await this.userName(this.dataSource.manager, userId);
     let notified: string[] = [];
+    let approved = false;
 
     await this.dataSource.transaction(async (manager) => {
       const rows = await manager.query(
@@ -1265,6 +1284,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           WHERE id = $1`,
         [id, userId],
       );
+      approved = true;
 
       const dropped = await this.notifications.dropGeoTopographerCards(
         manager,
@@ -1305,6 +1325,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (notified.length > 0) this.events.emitNotifications(notified);
+    // Автор с открытой карточкой должен сразу увидеть утверждение:
+    // по этому кадру пропадает «Редактировать» и закрывается открытая
+    // форма правки (19.12.2026).
+    if (approved) this.geoEvents.emitObjectChanged(id, userId);
     return this.getObject(id);
   }
 
@@ -2442,9 +2466,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       : null;
 
     const actorName = await this.userName(this.dataSource.manager, userId);
+    const actorGender = await this.userGender(this.dataSource.manager, userId);
+    const editVerb = actorGender === 'f' ? 'изменила' : 'изменил';
     const removedPhotoUrls: string[] = [];
     const savedPhotoUrls: string[] = [];
     let chatChanged = false;
+    let notified: string[] = [];
 
     try {
       await this.dataSource.transaction(async (manager) => {
@@ -2500,16 +2527,25 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           changedFields.push('photosRemoved');
         }
 
+        if (name !== current.name) {
+          notified = await this.notifications.renameGeoNotifications(
+            manager,
+            id,
+            current.name,
+            name,
+          );
+        }
+
         const lines: string[] = [];
-        if (typeChanged) lines.push(`изменил тип на '${type.name}'`);
+        if (typeChanged) lines.push(`${editVerb} тип на '${type.name}'`);
         if (changedFields.includes('description')) {
-          lines.push('изменил описание');
+          lines.push(`${editVerb} описание`);
         }
         if (
           changedFields.includes('photosAdded') ||
           changedFields.includes('photosRemoved')
         ) {
-          lines.push('изменил фото');
+          lines.push(`${editVerb} фото`);
         }
         for (const body of lines) {
           await manager.query(
@@ -2546,6 +2582,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     for (const url of removedPhotoUrls) {
       await this.deletePhotoWithRetries(url);
     }
+    if (notified.length > 0) this.events.emitNotifications(notified);
     this.geoEvents.emitObjectChanged(id, userId);
     if (chatChanged) this.geoEvents.emitChatChanged(id, userId);
     return this.getObject(id);
@@ -4360,6 +4397,18 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       [userId],
     );
     return (rows[0]?.display_name as string | undefined) ?? 'Неизвестный';
+  }
+
+  /** Пол человека для системных строк «изменил/изменила» (19.12.2026). */
+  private async userGender(
+    manager: EntityManager,
+    userId: string,
+  ): Promise<UserGender | null> {
+    const rows = await manager.query(
+      `SELECT gender FROM users WHERE id = $1`,
+      [userId],
+    );
+    return (rows[0]?.gender as UserGender | undefined) ?? null;
   }
 
   private async writeReviewAssigned(

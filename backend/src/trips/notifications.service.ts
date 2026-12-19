@@ -1627,7 +1627,7 @@ export class NotificationsService {
         announce: `Новый трек «${params.trackName}» ждёт проверки`,
         body:
           `Опубликован трек «${params.trackName}». ` +
-          `Проверьте его и утвердите или отклоните.`,
+          `Тебе доверено проверить его.`,
         dedupKey: `geo_track_review:${params.geoObjectId}:${params.round}`,
         geoObjectId: params.geoObjectId,
         subjectUserId: params.authorUserId,
@@ -1945,6 +1945,40 @@ export class NotificationsService {
             AND "geo_object_id" = $1
         RETURNING "recipient_user_id"`,
         [geoObjectId],
+      ),
+    );
+
+    return rows.map((row) => row.recipient_user_id);
+  }
+
+  /**
+   * Переименовать объект в текстах его активных уведомлений.
+   *
+   * Автор (а после утверждения — топограф) меняет тип, а вместе с типом
+   * меняется автоимя. В `announce` и `body` всех карточек по объекту имя
+   * стоит в кавычках «…»; меняем только его, чтобы не пересобирать
+   * уведомления заново и не терять их `updatedAt`/порядок. Получатели
+   * возвращаются, чтобы вызывающий после COMMIT разослал им кадр
+   * `notifications`: текст обновляется и без перезагрузки.
+   */
+  async renameGeoNotifications(
+    manager: EntityManager,
+    geoObjectId: string,
+    oldName: string,
+    newName: string,
+  ): Promise<string[]> {
+    if (oldName === newName) return [];
+
+    const rows = returningRows<{ recipient_user_id: string }>(
+      await manager.query(
+        `UPDATE "notifications"
+            SET "announce" = replace("announce", $2, $3),
+                "body" = replace("body", $2, $3)
+          WHERE "geo_object_id" = $1
+            AND "archived_at" IS NULL
+            AND (position($2 in "announce") > 0 OR position($2 in "body") > 0)
+        RETURNING "recipient_user_id"`,
+        [geoObjectId, `«${oldName}»`, `«${newName}»`],
       ),
     );
 

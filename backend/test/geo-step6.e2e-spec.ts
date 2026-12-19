@@ -197,6 +197,11 @@ describe('Тропы: шаг 6 — фото-предложения, правка
       );
     }
 
+    // Первый топограф — женщина: системные строки должны писать «изменила».
+    await dataSource.query(`UPDATE users SET gender = 'f' WHERE id = $1`, [
+      topographers[0]!.id,
+    ]);
+
     allUserIds.push(
       ADMIN_ID,
       author.id,
@@ -322,8 +327,8 @@ describe('Тропы: шаг 6 — фото-предложения, правка
     const bodies = (messages.body.messages as Array<{ body: string }>).map(
       (message) => message.body,
     );
-    expect(bodies).toContain('изменил описание');
-    expect(bodies).toContain('изменил фото');
+    expect(bodies).toContain('изменила описание');
+    expect(bodies).toContain('изменила фото');
 
     // Точка — те же шестерёнки, тип меняется только на точечный.
     const point = await createPoint(author.token, pointTypeA, await makeJpeg());

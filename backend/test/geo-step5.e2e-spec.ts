@@ -204,6 +204,13 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
       (item) => !assignees.some((assignee) => assignee.id === item.id),
     )!;
 
+    // Автор с открытой карточкой получает кадр `object` — по нему
+    // пропадает «Редактировать» и закрывается форма правки.
+    const objectEvents: Array<{ kind: string }> = [];
+    const objectSubscription = geoEvents
+      .stream(`${id}:${authorId}`)
+      .subscribe((event) => objectEvents.push(event));
+
     await request(app.getHttpServer())
       .post(`/api/geo/objects/${id}/attention`)
       .set('Authorization', `Bearer ${authorToken}`)
@@ -236,6 +243,8 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
     expect(kinds).not.toContain('geo_track_review');
     expect(kinds).not.toContain('geo_track_attention');
     expect(kinds).toContain('geo_track_approved');
+    expect(objectEvents.some((event) => event.kind === 'object')).toBe(true);
+    objectSubscription.unsubscribe();
   });
 
   it('флаг <!>: маркер в тексте, недоступен топографу, карточки только на утверждённом', async () => {
