@@ -264,8 +264,8 @@ export class GeoController {
   @Patch('tracks/:id')
   @UseInterceptors(TRACK_FILES_INTERCEPTOR)
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Править свой трек до утверждения (автор)' })
-  @ApiOkResponse({ description: 'Обновлённый трек' })
+  @ApiOperation({ summary: 'Править свой трек или точку до утверждения (автор)' })
+  @ApiOkResponse({ description: 'Обновлённый объект' })
   async updateTrack(
     @CurrentUser() authUser: AuthUser,
     @Param('id') id: string,

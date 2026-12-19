@@ -943,14 +943,15 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Правка трека (16.12.2026).
+   * Правка объекта (16.12.2026; точки — 19.12.2026).
    *
-   * Автор правит свой трек только до утверждения и может менять всё,
-   * включая геометрию. Топограф может править утверждённый трек — только
-   * семантику: название, тип, описание и фото. Геометрия утверждённого
-   * неизменна, GPX/KML/nakarte не принимаются. Автор после утверждения
-   * по-прежнему не редактирует. Каждая правка топографом пишется в
-   * project_history и системным сообщением в чат — по одному на поле.
+   * Автор правит свой трек или точку только до утверждения и может менять
+   * всё, включая геометрию. Топограф может править утверждённый объект —
+   * только семантику: название, тип, описание и фото. Геометрия
+   * утверждённого неизменна, GPX/KML/nakarte не принимаются. Автор после
+   * утверждения по-прежнему не редактирует. Каждая правка топографом
+   * пишется в project_history и системным сообщением в чат — по одному на
+   * поле.
    */
   async updateTrack(
     userId: string,
@@ -994,9 +995,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     );
     const current = currentRows[0];
     if (!current) throw new NotFoundException('Трек не найден');
-    if (current.geometry_kind !== 'line') {
-      throw new BadRequestException('Редактировать можно только трек');
-    }
+    const isPoint = current.geometry_kind === 'point';
 
     let semanticOnly = false;
     if (current.author_user_id === userId) {
@@ -1028,7 +1027,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     const type =
       dto.typeCode !== undefined
-        ? await this.assertLineType(dto.typeCode)
+        ? isPoint
+          ? await this.assertPointType(dto.typeCode)
+          : await this.assertLineType(dto.typeCode)
         : await this.typeById(String(current.type_id));
     const typeChanged = type.id !== String(current.type_id);
     // Имя вручную не вводится и не меняется. У объекта с автоименем при
@@ -1043,15 +1044,24 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         ? this.normalizeDescriptionForCreate(dto.description)
         : current.description;
 
-    const geometry = !semanticOnly && hasGeometryInput
-      ? (
-          await this.resolveTrackSource(
-            dto.nakarteUrl,
-            files.file?.[0],
-            dto.sourceFormat,
-          )
-        ).geometry
-      : null;
+    let geometry: GeoGeometry | null = null;
+    if (!semanticOnly && hasGeometryInput) {
+      geometry = isPoint
+        ? (
+            await this.resolvePointSource(
+              dto.nakarteUrl,
+              files.file?.[0],
+              dto.sourceFormat,
+            )
+          ).geometry
+        : (
+            await this.resolveTrackSource(
+              dto.nakarteUrl,
+              files.file?.[0],
+              dto.sourceFormat,
+            )
+          ).geometry;
+    }
 
     const removePhotoIds = this.parsePhotoIds(dto.removePhotoIds);
     const newPhotoFiles = files.photos ?? [];
@@ -1093,7 +1103,11 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (geometry !== null) {
-          await this.assertNoDuplicateOwnLine(manager, userId, geometry, id);
+          if (geometry.type === 'Point') {
+            await this.assertNoDuplicatePoint(manager, geometry.coordinates, id);
+          } else {
+            await this.assertNoDuplicateOwnLine(manager, userId, geometry, id);
+          }
         }
 
         // Фото одно: новое заменяет старое, снятие убирает его, а без

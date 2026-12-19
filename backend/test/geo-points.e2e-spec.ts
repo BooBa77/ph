@@ -10,10 +10,7 @@ import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
-import {
-  NakarteTrackService,
-  parseNakarteTracksPayload,
-} from './../src/trips/nakarte-track';
+import { NakarteTrackService } from './../src/trips/nakarte-track';
 
 /**
  * «Тропы»: точки и загадки (18.12.2026, e2e на живой БД).
@@ -306,11 +303,19 @@ describe('Тропы: точки и загадки (e2e)', () => {
 
     // Ссылка пользователя 19.12.2026: на nakarte это одна точка, но в
     // адресе `nktl` — трек «New track» с одной путевой точкой «001».
-    resolveNakarteGeometry.mockResolvedValueOnce(
-      parseNakarteTracksPayload(
-        'RAoECAEQARIeCglOZXcgdHJhY2saEQiAhqUCEOSD0AQaBRoDMDAx',
-      ),
-    );
+    // Сеть подменена; координаты уникальные, чтобы не столкнуться с живой
+    // точкой, которую владелец мог оставить на стенде по той же ссылке.
+    const stamp = Date.now() % 10000;
+    const pointLat = 60 + stamp / 10000;
+    const pointLng = 10 + stamp / 10000;
+    resolveNakarteGeometry.mockResolvedValueOnce([
+      {
+        trackName: 'New track',
+        pointName: '001',
+        segments: [],
+        waypoints: [{ name: '001', lat: pointLat, lng: pointLng }],
+      },
+    ]);
     const fromTrack = await createPoint(
       authorToken,
       pointCode,
@@ -321,8 +326,8 @@ describe('Тропы: точки и загадки (e2e)', () => {
     ).expect(201);
     createdIds.push(String(fromTrack.body.id));
     expect(fromTrack.body.geometry.type).toBe('Point');
-    expect(fromTrack.body.geometry.coordinates[0]).toBeCloseTo(104.067699, 5);
-    expect(fromTrack.body.geometry.coordinates[1]).toBeCloseTo(51.512149, 5);
+    expect(fromTrack.body.geometry.coordinates[0]).toBeCloseTo(pointLng, 5);
+    expect(fromTrack.body.geometry.coordinates[1]).toBeCloseTo(pointLat, 5);
 
     // Трек с линией по `nktl` — по-прежнему не точка.
     resolveNakarteGeometry.mockResolvedValueOnce([
@@ -383,6 +388,58 @@ describe('Тропы: точки и загадки (e2e)', () => {
       },
     ).expect(400);
     expect(complex.body.message).toBe('Ошибка, это сложный объект, а не точка');
+  });
+
+  it('автор правит свою точку до утверждения, после утверждения — 409', async () => {
+    const created = await createPoint(
+      authorToken,
+      pointCode,
+      {
+        buffer: pointKml(13.1, 63.1, 'Точка для правки'),
+        filename: 'edit-point.kml',
+      },
+      { description: 'До правки' },
+    ).expect(201);
+    const id = String(created.body.id);
+    createdIds.push(id);
+
+    const edited = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .field('typeCode', pointCode)
+      .field('description', 'После правки')
+      .field(
+        'nakarteUrl',
+        'https://nakarte.me/#m=14/63.25/13.25&nktp=63.25/13.25',
+      )
+      .expect(200);
+    expect(edited.body.geometry).toEqual({
+      type: 'Point',
+      coordinates: [13.25, 63.25],
+    });
+    expect(edited.body.properties.description).toBe('После правки');
+    expect(edited.body.properties.name).toMatch(
+      new RegExp(`^${pointTypeName} \\d{12}$`),
+    );
+
+    // Не топограф чужую точку на проверке не правит.
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${solverToken}`)
+      .field('description', 'Чужая правка')
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/approve`)
+      .set('Authorization', `Bearer ${topographers[0]!.token}`)
+      .expect(200);
+
+    // После утверждения автор точку больше не правит.
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .field('description', 'После утверждения нельзя')
+      .expect(409);
   });
 
   it('загадка: чат уведомляет автора «разгадал», не себе и один раз', async () => {
