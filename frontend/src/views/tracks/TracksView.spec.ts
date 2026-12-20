@@ -2165,4 +2165,51 @@ describe('TracksView', () => {
       'Сервер недоступен',
     )
   })
+
+  it('удаление объекта по SSE закрывает карточку и убирает его с карты', async () => {
+    let pushEvent: ((event: GeoEvent) => void) | null = null
+    vi.mocked(subscribeGeoEvents).mockImplementationOnce((_id, onEvent) => {
+      pushEvent = onEvent
+      return () => {}
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-count"]').text()).toContain('2')
+
+    expect(pushEvent).not.toBeNull()
+    pushEvent!({
+      kind: 'removed',
+      geoObjectId: '2',
+      actorId: 'top1',
+      at: '2026-12-20T10:00:00.000Z',
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-count"]').text()).toContain('1')
+  })
+
+  it('поле чата очищается при переключении на другой объект', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', LINE)
+    await flushPromises()
+
+    const input = wrapper.find('[data-test="geo-chat-input"]')
+    await input.setValue('Черновик для первого трека')
+    expect((input.element as HTMLInputElement).value).toBe(
+      'Черновик для первого трека',
+    )
+
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('select', POINT)
+    await flushPromises()
+
+    const next = wrapper.find('[data-test="geo-chat-input"]')
+    expect(next.exists()).toBe(true)
+    expect((next.element as HTMLInputElement).value).toBe('')
+  })
 })

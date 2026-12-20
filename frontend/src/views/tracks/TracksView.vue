@@ -844,7 +844,27 @@ function startGeoEvents(id: string): void {
     if (event.kind === 'object') {
       void refreshSelectedObject(id)
     }
+    if (event.kind === 'removed') {
+      removeObjectFromScreen(id)
+    }
   })
+}
+
+/**
+ * Объект удалён другим человеком (отклонён на проверке, снят по запросу
+ * и т.п.): убираем его с карты и закрываем открытую карточку. Карточка
+ * исчезает и у того, кто отклонил трек из уведомления, а не только у
+ * остальных смотрящих (20.12.2026).
+ */
+function removeObjectFromScreen(id: string): void {
+  features.value = features.value.filter((feature) => feature.id !== id)
+  if (focusFeature.value?.id === id) focusFeature.value = null
+  if (selectedFeature.value?.id === id) {
+    selectedFeature.value = null
+    messagesSeq += 1
+    messages.value = []
+    messagesError.value = null
+  }
 }
 
 watch(
@@ -868,6 +888,18 @@ watch(
     ) {
       startChatPresence(feature.id)
     }
+  },
+)
+
+/**
+ * Неотправленный текст чата принадлежит открытому объекту. При переходе
+ * на другой объект (и при закрытии карточки) поле очищается, чтобы
+ * сообщение не ушло не в тот чат (20.12.2026).
+ */
+watch(
+  () => selectedFeature.value?.id ?? null,
+  () => {
+    messageText.value = ''
   },
 )
 
@@ -3212,8 +3244,11 @@ async function closeRiddleSelected(): Promise<void> {
 </template>
 
 <style scoped>
-/* Открытая правка/редактор поля: короткая мигающая обводка, пока к секции
-   не перейдёт курсор или фокус (19.12.2026). */
+/* Открытая правка/редактор поля: короткое мигание обводки и заливки, пока
+   к секции не перейдёт курсор или фокус (19.12.2026 — обводка, 20.12.2026 —
+   ещё и заливка). Фон в 0%/100% не задаём: берётся собственный фон секции
+   (`bg-surface` у формы, `bg-field/40` у редактора поля), а на пике он
+   подмешивается основной цветом. */
 .geo-attention-blink {
   animation: geo-attention-blink 0.55s ease-in-out 4;
   border-color: var(--color-primary);
@@ -3228,6 +3263,7 @@ async function closeRiddleSelected(): Promise<void> {
   }
   50% {
     border-color: var(--color-primary);
+    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 35%, transparent);
   }
 }
@@ -3236,6 +3272,7 @@ async function closeRiddleSelected(): Promise<void> {
   .geo-attention-blink {
     animation: none;
     border-color: var(--color-primary);
+    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 25%, transparent);
   }
 }

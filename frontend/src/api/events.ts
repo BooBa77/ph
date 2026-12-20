@@ -88,10 +88,12 @@ export interface GeoEvent {
   /**
    * `message` — новое обычное сообщение; `chat` — чат изменился и его надо
    * перечитать (предложение фото, выбор, отказ, системная строка); `object`
-   * — изменились поля или фото объекта. У `message` есть готовое сообщение,
-   * у остальных — только факт изменения.
+   * — изменились поля или фото объекта; `removed` — объект удалён (отклонён
+   * на проверке, снят по запросу и т.п.), карточку надо закрыть, а объект
+   * убрать с карты. У `message` есть готовое сообщение, у остальных — только
+   * факт изменения.
    */
-  kind: 'message' | 'chat' | 'object'
+  kind: 'message' | 'chat' | 'object' | 'removed'
   geoObjectId: string
   actorId: string
   message?: {
@@ -371,7 +373,8 @@ function isGeoEvent(value: unknown): value is GeoEvent {
   const base =
     (event.kind === 'message' ||
       event.kind === 'chat' ||
-      event.kind === 'object') &&
+      event.kind === 'object' ||
+      event.kind === 'removed') &&
     typeof event.geoObjectId === 'string' &&
     typeof event.actorId === 'string' &&
     typeof event.at === 'string'

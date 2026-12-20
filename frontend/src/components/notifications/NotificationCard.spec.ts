@@ -835,6 +835,35 @@ describe('NotificationCard', () => {
     expect(to).toEqual({ path: '/tracks', query: { object: '9' } })
   })
 
+  it('«сообщение о несоответствии»: без кнопок, имя объекта — ссылка', async () => {
+    const wrapper = mountCard(
+      notification({
+        id: 'geo-mismatch',
+        kind: 'geo_track_mismatch',
+        title: 'Сообщение о несоответствии',
+        announce: 'Сергей: посмотрите ещё раз',
+        body:
+          'На объекте «Брод 202612192216» отмечено несоответствие: посмотрите ещё раз',
+        conversationId: null,
+        tripId: null,
+        geoObjectId: '12',
+        subjectUserId: 'sergey',
+        subjectName: 'Сергей',
+        compensationId: null,
+      }),
+    )
+
+    expect(wrapper.find('[data-test="rail-geo-open"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="rail-ok"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="rail-geo-mismatch-text"]').text()).toContain(
+      'отмечено несоответствие: посмотрите ещё раз',
+    )
+    const link = wrapper.getComponent('[data-test="rail-geo-mismatch-track"]')
+    expect(link.text()).toBe('Брод 202612192216')
+    const to = (link as unknown as { props: (key: string) => unknown }).props('to')
+    expect(to).toEqual({ path: '/tracks', query: { object: '12' } })
+  })
+
   it('карточка «загадка разгадана» ведёт на точку и не дублирует имя', async () => {
     const wrapper = mountCard(
       notification({

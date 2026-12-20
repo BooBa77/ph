@@ -112,6 +112,12 @@ const isGeoNotice = computed(
 )
 /** «Просит обратить внимание»: имя трека берём из текста карточки. */
 const isGeoAttention = computed(() => item.value.kind === 'geo_track_attention')
+/**
+ * «Сообщение о несоответствии»: у карточки нет ни «ОК», ни «Открыть трек» —
+ * это замечание, которое снимается действием, а не прочтением. Имя объекта
+ * в тексте кликабельно (20.12.2026).
+ */
+const isGeoMismatch = computed(() => item.value.kind === 'geo_track_mismatch')
 /** Загадка разгадана: имя разгадавшего уже внутри текста карточки. */
 const isGeoRiddle = computed(() => item.value.kind === 'geo_riddle_solved')
 const attentionTrackName = computed(() => {
@@ -120,6 +126,17 @@ const attentionTrackName = computed(() => {
     /«([^»]+)»/.exec(item.value.announce)
   return match?.[1] ?? 'трек'
 })
+/**
+ * Текст «Сообщения о несоответствии» с именем объекта:
+ * `На объекте «…» отмечено несоответствие: …`. Имя вынимаем из первых
+ * кавычек, чтобы сделать его ссылкой, а остальной текст оставить как есть.
+ */
+const mismatchText = computed(() => {
+  if (!isGeoMismatch.value || item.value.geoObjectId === null) return null
+  const match = /^(.*?«)([^»]+)(»[\s\S]*)$/.exec(item.value.body)
+  if (!match) return null
+  return { before: match[1], name: match[2], after: match[3] }
+})
 const isGeo = computed(
   () => isGeoReview.value || isGeoDeleteRequest.value || isGeoNotice.value,
 )
@@ -127,9 +144,10 @@ const canOpenGeo = computed(
   () =>
     isGeo.value &&
     item.value.geoObjectId !== null &&
-    // У «обратить внимание» имя объекта уже кликабельно в тексте, а
-    // отдельная кнопка «Открыть трек» только дублирует ссылку.
-    !isGeoAttention.value,
+    // У «обратить внимание» и «несоответствия» имя объекта уже кликабельно
+    // в тексте, а отдельная кнопка «Открыть трек» только дублирует ссылку.
+    !isGeoAttention.value &&
+    !isGeoMismatch.value,
 )
 const canGeoReply = computed(
   () => isGeoReview.value && item.value.subjectUserId !== null,
@@ -258,8 +276,10 @@ const canMarkOk = computed(
     // Запрос на удаление закрывается только решением утвердившего топографа.
     !isGeoDeleteRequest.value &&
     // «Просит обратить внимание» уходит само, когда топограф откроет
-    // объект: «ОК» закрыл бы замечание, не показав его.
+    // объект: «ОК» закрыл бы замечание, не показав его. У «несоответствия»
+    // тот же смысл: карточка снимается, когда топограф открывает объект.
     !isGeoAttention.value &&
+    !isGeoMismatch.value &&
     // Приглашение не архивируется «ОК» (09.12.2026): у карточки одно
     // действие — «Посмотреть», закрытие — двойной галочкой секции.
     !isTripInvite.value,
@@ -692,8 +712,22 @@ function openDirectChat(): void {
         последние сообщения: заголовок уже показывает последнее, повторять
         его абзацем незачем.
       -->
-      <p v-if="!isChat && !isParticipantRequest && !isGeoAttention" class="text-xs leading-relaxed text-text">
+      <p v-if="!isChat && !isParticipantRequest && !isGeoAttention && !(isGeoMismatch && mismatchText)" class="text-xs leading-relaxed text-text">
         {{ plain(item.body) }}
+      </p>
+
+      <!-- «Сообщение о несоответствии»: имя объекта в тексте — ссылка;
+           кнопок «Открыть трек» и «ОК» у карточки нет (20.12.2026). -->
+      <p
+        v-if="isGeoMismatch && mismatchText"
+        class="text-xs leading-relaxed text-text"
+        :data-test="`${testPrefix}-geo-mismatch-text`"
+      >
+        {{ mismatchText.before }}<RouterLink
+          :to="{ path: '/tracks', query: { object: item.geoObjectId } }"
+          class="font-medium text-primary hover:underline"
+          :data-test="`${testPrefix}-geo-mismatch-track`"
+        >{{ mismatchText.name }}</RouterLink>{{ mismatchText.after }}
       </p>
 
       <!--
