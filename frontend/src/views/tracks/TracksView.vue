@@ -3244,15 +3244,19 @@ async function closeRiddleSelected(): Promise<void> {
 </template>
 
 <style scoped>
-/* Открытая правка/редактор поля: короткое мигание обводки и заливки, пока
-   к секции не перейдёт курсор или фокус (19.12.2026 — обводка, 20.12.2026 —
-   ещё и заливка). Фон в 0%/100% не задаём: берётся собственный фон секции
-   (`bg-surface` у формы, `bg-field/40` у редактора поля), а на пике он
-   подмешивается основной цветом. */
+/* Открытая правка/редактор поля: короткое мигание жёлтой окантовки и
+   заливки, пока к секции не перейдёт курсор или фокус (19.12.2026 — обводка,
+   20.12.2026 — заливка, 21.12.2026 — жёлтый цвет и окантовка для обоих
+   элементов, секции формы правки и редактора поля топографа). Жёлтый —
+   фиксированный литерал, а не сезонный `--color-primary`: зимой основной
+   цвет синий, осенью красный, и внимание к правке терялось бы на их фоне;
+   тот же приём, что у цветов календаря в `main.css`. Фон в 0%/100% не
+   задаём: берётся собственный фон секции (`bg-surface` у формы,
+   `bg-field/40` у редактора поля), а на пике он подмешивается жёлтым. */
 .geo-attention-blink {
   animation: geo-attention-blink 0.55s ease-in-out 4;
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 25%, transparent);
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 3px rgb(245 158 11 / 0.35);
 }
 
 @keyframes geo-attention-blink {
@@ -3262,18 +3266,18 @@ async function closeRiddleSelected(): Promise<void> {
     box-shadow: 0 0 0 0 transparent;
   }
   50% {
-    border-color: var(--color-primary);
-    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 35%, transparent);
+    border-color: #f59e0b;
+    background-color: rgb(251 191 36 / 0.2);
+    box-shadow: 0 0 0 4px rgb(245 158 11 / 0.35);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .geo-attention-blink {
     animation: none;
-    border-color: var(--color-primary);
-    background-color: color-mix(in srgb, var(--color-primary) 14%, transparent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 25%, transparent);
+    border-color: #f59e0b;
+    background-color: rgb(251 191 36 / 0.2);
+    box-shadow: 0 0 0 3px rgb(245 158 11 / 0.35);
   }
 }
 </style>
