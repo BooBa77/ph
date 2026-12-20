@@ -15,6 +15,7 @@ import { StorageModule } from './storage/storage.module';
 import { CalendarModule } from './calendar/calendar.module';
 import { TripsModule } from './trips/trips.module';
 import { TripFiltersModule } from './trips/trip-filters.module';
+import { RoutesModule } from './routes/routes.module';
 import { GeoModule } from './geo/geo.module';
 import { ChecklistsModule } from './checklists/checklists.module';
 import { GearModule } from './gear/gear.module';
@@ -77,6 +78,7 @@ import { MealsModule } from './meals/meals.module';
     CalendarModule,
     TripsModule,
     TripFiltersModule,
+    RoutesModule,
     GeoModule,
     ChecklistsModule,
     GearModule,

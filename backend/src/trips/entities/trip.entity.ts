@@ -12,6 +12,7 @@ import {
 
 import { sqlValues } from '../../users/sport-experience.types';
 import { User } from '../../users/entities/user.entity';
+import { Route } from '../../routes/entities/route.entity';
 import {
   TRIP_STATUSES,
   TRIP_VISIBILITIES,
@@ -174,6 +175,26 @@ export class Trip {
    */
   @Column({ name: 'route_text', type: 'text', default: '' })
   routeText: string;
+
+  /**
+   * Маршрут, на основе которого создан поход (21.12.2026, миграция 149).
+   *
+   * `NULL` — обычный поход не из «Маршрутов». Если маршрут удалят,
+   * поход остаётся: ссылка обнуляется (`ON DELETE SET NULL`), а описание
+   * и треки, скопированные в поход при создании, живут своей жизнью.
+   * По `trips.route_id` считаются проектные прохождения маршрута —
+   * участники `going` завершённых неотменённых походов.
+   */
+  @Index('IDX_trips_route_id')
+  @Column({ name: 'route_id', type: 'bigint', nullable: true })
+  routeId: string | null;
+
+  @ManyToOne(() => Route, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'route_id',
+    foreignKeyConstraintName: 'FK_trips_route',
+  })
+  route: Route | null;
 
   /**
    * Фото похода — обложка Альманаха и квадрат в карточках (06.12.2026).
