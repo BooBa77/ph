@@ -289,6 +289,26 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
     expect(repeated).toHaveLength(3);
     expect(repeated).toEqual(cards);
 
+    // «ОК» карточку «несоответствие» не закрывает: её снимает открытие
+    // объекта топографом, а не пометка о прочтении.
+    const mismatchCard = (
+      await dataSource.query(
+        `SELECT id, recipient_user_id
+           FROM notifications
+          WHERE kind = 'geo_track_mismatch' AND geo_object_id = $1
+          ORDER BY recipient_user_id
+          LIMIT 1`,
+        [id],
+      )
+    )[0] as { id: string; recipient_user_id: string };
+    const mismatchOwner = topographers.find(
+      (item) => item.id === mismatchCard.recipient_user_id,
+    )!;
+    await request(app.getHttpServer())
+      .post(`/api/notifications/${mismatchCard.id}/close`)
+      .set('Authorization', `Bearer ${mismatchOwner.token}`)
+      .expect(400);
+
     const denied = await request(app.getHttpServer())
       .post(`/api/geo/objects/${id}/messages`)
       .set('Authorization', `Bearer ${topographers[0]!.token}`)
@@ -471,6 +491,30 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
       .get(`/api/geo/objects/${id}`)
       .set('Authorization', `Bearer ${authorToken}`)
       .expect(404);
+  });
+
+  it('отклонение трека шлёт SSE removed, в том числе отвергнувшему топографу', async () => {
+    const created = await createTrack(authorToken, 'отклонение по SSE');
+    const id = String(created.body.id);
+    createdIds.push(id);
+
+    // Смотрим поток так же, как открытая карточка у самого отвергающего:
+    // после отклонения объект должен уйти у него с экрана без перезагрузки.
+    const topographer = topographers[0]!;
+    const events: Array<{ kind: string }> = [];
+    const subscription = geoEvents
+      .stream(`${id}:${topographer.id}`)
+      .subscribe((event) => events.push(event));
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${id}/reject`)
+      .set('Authorization', `Bearer ${topographer.token}`)
+      .send({ verdict: 'adequate' })
+      .expect(204);
+
+    expect(events.some((event) => event.kind === 'removed')).toBe(true);
+    expect(events.some((event) => event.kind === 'object')).toBe(false);
+    subscription.unsubscribe();
   });
 
   it('38 км одобренных треков делает автора топографом с сообщением по полу один раз', async () => {

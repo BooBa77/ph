@@ -15,10 +15,12 @@ export interface GeoEvent {
    * `message` — новое обычное сообщение чата; `chat` — чат изменился
    * (предложение фото, его выбор или отказ, системная строка), клиент
    * перечитывает список; `object` — изменились поля или фото объекта,
-   * клиент перечитывает объект. Для `message` в кадре есть готовое
-   * сообщение, для остальных — только факт изменения.
+   * клиент перечитывает объект; `removed` — объект удалён (отклонён на
+   * проверке, снят по запросу и т.п.), клиент закрывает карточку и убирает
+   * объект с карты. Для `message` в кадре есть готовое сообщение, для
+   * остальных — только факт изменения.
    */
-  kind: 'message' | 'chat' | 'object';
+  kind: 'message' | 'chat' | 'object' | 'removed';
   geoObjectId: string;
   actorId: string;
   message?: GeoMessageDto;
@@ -114,9 +116,20 @@ export class GeoEventsService {
     this.emitSignal(objectId, 'object', actorId);
   }
 
+  /**
+   * Объект удалён: у всех, кто держит его карточку открытой, она закрывается
+   * и объект уходит с карты (20.12.2026). Раньше удаление (отклонение на
+   * проверке, снятие по запросу, закрытие загадки) приезжало только
+   * уведомлениями, и карточка с объектом оставалась на экране, в том числе
+   * у того, кто отклонил трек из уведомления.
+   */
+  emitObjectRemoved(objectId: string, actorId: string): void {
+    this.emitSignal(objectId, 'removed', actorId);
+  }
+
   private emitSignal(
     objectId: string,
-    kind: 'chat' | 'object',
+    kind: 'chat' | 'object' | 'removed',
     actorId: string,
   ): void {
     const viewers = this.channels.get(objectId);

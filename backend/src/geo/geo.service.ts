@@ -1357,6 +1357,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const actorName = await this.userName(this.dataSource.manager, userId);
     const photoUrls: string[] = [];
     let notified: string[] = [];
+    // Сюда попадают id всех удалённых объектов: сам трек и, при 38-м
+    // дизлайке, остальные неподтверждённые объекты автора (20.12.2026).
+    const removedIds: string[] = [];
 
     await this.dataSource.transaction(async (manager) => {
       const rows = await manager.query(
@@ -1471,6 +1474,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
                   userId,
                   actorName,
                   photoUrls,
+                  removedIds,
                 )),
               ]),
             ];
@@ -1479,12 +1483,18 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       }
 
       await manager.query('DELETE FROM geo_objects WHERE id = $1', [id]);
+      removedIds.unshift(id);
     });
 
     for (const url of photoUrls) {
       await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
+    // Удалённый трек должен исчезнуть у всех, кто держит его карточку
+    // открытой, в том числе у отвергнувшего топографа (20.12.2026).
+    for (const removedId of removedIds) {
+      this.geoEvents.emitObjectRemoved(removedId, userId);
+    }
   }
 
   /**
@@ -1697,6 +1707,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       await this.photoService.deleteByUrl(url).catch(() => undefined);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitObjectRemoved(id, userId);
   }
 
   /** Отклонить запрос на удаление: объект остаётся, автор и заявитель знают. */
@@ -2158,6 +2169,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       await this.deletePhotoWithRetries(url);
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitObjectRemoved(id, userId);
   }
 
   /**
@@ -2393,6 +2405,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     for (const url of photoUrls) await this.deletePhotoWithRetries(url);
     if (notified.length > 0) this.events.emitNotifications(notified);
+    this.geoEvents.emitObjectRemoved(id, userId);
   }
 
   /**
@@ -3275,6 +3288,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     actorUserId: string,
     actorName: string,
     photoUrls: string[],
+    removedIds: string[],
   ): Promise<string[]> {
     const authorRows = await manager.query(
       `SELECT display_name FROM users WHERE id = $1`,
@@ -3329,6 +3343,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       await manager.query('DELETE FROM geo_objects WHERE id = $1', [
         String(object.id),
       ]);
+      removedIds.push(String(object.id));
       this.chatViewers.delete(String(object.id));
     }
 

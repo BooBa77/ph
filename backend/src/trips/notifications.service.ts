@@ -483,6 +483,12 @@ export class NotificationsService {
       );
     }
 
+    if (row.kind === 'geo_track_mismatch') {
+      throw new BadRequestException(
+        'Карточка «несоответствие» снимается сама, когда топограф откроет объект',
+      );
+    }
+
     await manager.delete(Notification, { id: row.id });
     this.events.emitNotifications([userId]);
   }
