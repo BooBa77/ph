@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DataSource } from 'typeorm';
 
 import type { StorageService } from '../storage/storage.service';
+import type { RouteEventsService } from './route-events.service';
 import { RoutesService } from './routes.service';
 
 /**
@@ -35,7 +36,10 @@ function routeRow(overrides: Record<string, unknown> = {}) {
     avatarUrl: null,
     createdAt: '2026-12-21T08:00:00.000Z',
     updatedAt: '2026-12-21T08:00:00.000Z',
+    hasTents: false,
     rating: 2,
+    likes: 2,
+    dislikes: 0,
     myVote: 1,
     movementTypes: ['walk', 'ski'],
     visitsCount: 3,
@@ -55,6 +59,7 @@ describe('RoutesService', () => {
   };
   let managerQuery: ReturnType<typeof vi.fn>;
   let storage: { deleteRouteTrackGpx: ReturnType<typeof vi.fn> };
+  let events: { emit: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     managerQuery = vi.fn();
@@ -66,9 +71,11 @@ describe('RoutesService', () => {
       ),
     };
     storage = { deleteRouteTrackGpx: vi.fn().mockResolvedValue(true) };
+    events = { emit: vi.fn() };
     service = new RoutesService(
       dataSource as unknown as DataSource,
       storage as unknown as StorageService,
+      events as unknown as RouteEventsService,
     );
   });
 
@@ -96,7 +103,15 @@ describe('RoutesService', () => {
 
     expect(managerQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO routes'),
-      [AUTHOR, 'Трёхдневка на Витязь', 'Идём на [[object:42]]', 3, 'average', 'summer'],
+      [
+        AUTHOR,
+        'Трёхдневка на Витязь',
+        'Идём на [[object:42]]',
+        3,
+        'average',
+        'summer',
+        false,
+      ],
     );
     expect(managerQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO route_movement_types'),
@@ -217,16 +232,24 @@ describe('RoutesService', () => {
 
   it('голос ставится, меняется и снимается; рейтинг — сумма', async () => {
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('FROM routes')) return [{ exists: 1 }];
+      if (sql.includes('SELECT author_user_id')) return [{ authorUserId: AUTHOR }];
       if (sql.includes('INSERT INTO route_votes')) return [];
       if (sql.includes('DELETE FROM route_votes')) return [];
-      if (sql.includes('AS rating')) return [{ rating: 2, myVote: 1 }];
+      if (sql.includes('AS rating')) {
+        return [{ rating: 2, likes: 2, dislikes: 0, myVote: 1, authorUserId: AUTHOR }];
+      }
       return [];
     });
 
     await expect(
       service.setVote(OTHER, ROUTE_ID, { vote: 1 }),
-    ).resolves.toEqual({ rating: 2, myVote: 1 });
+    ).resolves.toEqual({
+      rating: 2,
+      likes: 2,
+      dislikes: 0,
+      myVote: 1,
+      canVote: true,
+    });
     expect(dataSource.query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO route_votes'),
       [ROUTE_ID, OTHER, 1],
@@ -234,11 +257,29 @@ describe('RoutesService', () => {
 
     await expect(service.clearVote(OTHER, ROUTE_ID)).resolves.toEqual({
       rating: 2,
+      likes: 2,
+      dislikes: 0,
       myVote: 1,
+      canVote: true,
     });
     expect(dataSource.query).toHaveBeenCalledWith(
       'DELETE FROM route_votes WHERE route_id = $1 AND user_id = $2',
       [ROUTE_ID, OTHER],
+    );
+  });
+
+  it('автор не может оценивать собственный маршрут', async () => {
+    dataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT author_user_id')) return [{ authorUserId: AUTHOR }];
+      return [];
+    });
+
+    await expect(
+      service.setVote(AUTHOR, ROUTE_ID, { vote: 1 }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(dataSource.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO route_votes'),
+      expect.anything(),
     );
   });
 

@@ -9,6 +9,7 @@ import type { DataSource } from 'typeorm';
 import type { StorageService } from '../storage/storage.service';
 import type { NakarteTrackService } from '../trips/nakarte-track';
 import { renderTrackGpx } from '../trips/trip-tracks.gpx';
+import type { RouteEventsService } from './route-events.service';
 import { RouteTracksService } from './route-tracks.service';
 
 /**
@@ -76,6 +77,7 @@ describe('RouteTracksService', () => {
       dataSource as unknown as DataSource,
       storage as unknown as StorageService,
       nakarteTracks as unknown as NakarteTrackService,
+      { emit: vi.fn() } as unknown as RouteEventsService,
     );
   });
 

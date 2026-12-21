@@ -158,6 +158,7 @@ describe('Маршруты: API (e2e)', () => {
       daysCount: 3,
       pace: 'average',
       season: 'summer',
+      hasTents: true,
     });
 
     expect(route).toMatchObject({
@@ -166,9 +167,13 @@ describe('Маршруты: API (e2e)', () => {
       daysCount: 3,
       pace: 'average',
       season: 'summer',
+      hasTents: true,
       movementTypes: ['ski', 'walk'],
       rating: 0,
+      likes: 0,
+      dislikes: 0,
       myVote: null,
+      canVote: false,
       visitsCount: 0,
       visitorsCount: 0,
       tracksCount: 0,
@@ -351,27 +356,45 @@ describe('Маршруты: API (e2e)', () => {
         .set(auth(token))
         .send({ vote: value });
 
-    const first = await vote(authorToken, routeA.id, 1).expect(200);
-    expect(first.body).toEqual({ rating: 1, myVote: 1 });
+    const first = await vote(otherToken, routeA.id, 1).expect(200);
+    expect(first.body).toEqual({
+      rating: 1,
+      likes: 1,
+      dislikes: 0,
+      myVote: 1,
+      canVote: true,
+    });
 
-    const otherVote = await vote(otherToken, routeA.id, -1).expect(200);
-    expect(otherVote.body).toEqual({ rating: 0, myVote: -1 });
+    // Автор свой маршрут не оценивает (21.12.2026).
+    await vote(authorToken, routeA.id, 1).expect(403);
 
-    const changed = await vote(authorToken, routeA.id, -1).expect(200);
-    expect(changed.body).toEqual({ rating: -2, myVote: -1 });
+    const changed = await vote(otherToken, routeA.id, -1).expect(200);
+    expect(changed.body).toEqual({
+      rating: -1,
+      likes: 0,
+      dislikes: 1,
+      myVote: -1,
+      canVote: true,
+    });
 
     const cleared = await request(app.getHttpServer())
       .delete(`/api/routes/${routeA.id}/vote`)
       .set(auth(otherToken))
       .expect(200);
-    expect(cleared.body).toEqual({ rating: -1, myVote: null });
+    expect(cleared.body).toEqual({
+      rating: 0,
+      likes: 0,
+      dislikes: 0,
+      myVote: null,
+      canVote: true,
+    });
 
     // Голос за B — выше, при сортировке по рейтингу B идёт раньше A.
-    await vote(authorToken, routeB.id, 1).expect(200);
     await vote(otherToken, routeB.id, 1).expect(200);
+    await vote(otherToken, routeA.id, -1).expect(200);
 
-    await vote(authorToken, routeA.id, 0).expect(400);
-    await vote(authorToken, '999999999', 1).expect(404);
+    await vote(otherToken, routeA.id, 0).expect(400);
+    await vote(otherToken, '999999999', 1).expect(404);
 
     const rated = await request(app.getHttpServer())
       .get('/api/routes?sort=rating&limit=50')
@@ -385,7 +408,8 @@ describe('Маршруты: API (e2e)', () => {
       .set(auth(authorToken))
       .expect(200);
     expect(detail.body.rating).toBe(-1);
-    expect(detail.body.myVote).toBe(-1);
+    expect(detail.body.myVote).toBeNull();
+    expect(detail.body.canVote).toBe(false);
   });
 
   it('ручная отметка «Я ходил этот маршрут»: ставится, повторяема, снимается', async () => {
@@ -745,6 +769,70 @@ describe('Маршруты: API (e2e)', () => {
       .expect(200);
     expect(empty.body.tracks).toEqual([]);
     expect(empty.body.mapUrl).toBeNull();
+  });
+
+  it('создаёт поход на основе маршрута: описание, трек и trips.route_id', async () => {
+    const route = await createRoute(authorToken, {
+      name: `${prefix} Основа похода`,
+      description: `Идём через [[object:${goalObjectId}]]`,
+      movementTypes: ['walk'],
+      daysCount: 2,
+      pace: 'average',
+      season: 'summer',
+    });
+
+    const uploaded = await request(app.getHttpServer())
+      .post(`/api/routes/${route.id}/tracks/gpx`)
+      .set(auth(authorToken))
+      .field('name', 'Пешая часть')
+      .field('movementType', 'walk')
+      .attach('file', Buffer.from(GPX), 'track.gpx')
+      .expect(200);
+    expect(uploaded.body.tracks).toHaveLength(1);
+
+    const now = Date.now();
+    const created = await createTrip(authorToken, {
+      status: 'decided',
+      announcement: route.name,
+      // Описание не передаём: сервер обязан взять его из маршрута.
+      startsAt: new Date(now + 24 * 60 * 60 * 1000).toISOString(),
+      endsAt: new Date(now + 3 * 24 * 60 * 60 * 1000).toISOString(),
+      routeId: route.id,
+    });
+    expect(created.status).toBe(201);
+
+    expect(created.body.routeText).toBe(route.description);
+    const tripId = String(created.body.id);
+
+    const tripRows = await dataSource.query(
+      `SELECT route_id AS "routeId" FROM trips WHERE id = $1`,
+      [tripId],
+    );
+    expect(String(tripRows[0].routeId)).toBe(String(route.id));
+
+    const tracks = await request(app.getHttpServer())
+      .get(`/api/trips/${tripId}/tracks`)
+      .set(auth(authorToken))
+      .expect(200);
+    expect(tracks.body.phase).toBe('planned');
+    expect(tracks.body.tracks).toHaveLength(1);
+    expect(tracks.body.tracks[0]).toMatchObject({
+      name: 'Пешая часть',
+      movementType: 'walk',
+      hasGpx: true,
+    });
+
+    await request(app.getHttpServer())
+      .get(`/api/trips/${tripId}/tracks/${tracks.body.tracks[0].id}/gpx`)
+      .set(auth(authorToken))
+      .expect(200);
+
+    // Несуществующий маршрут не даёт создать поход-сироту.
+    const bad = await createTrip(authorToken, {
+      status: 'idea',
+      routeId: '999999999',
+    });
+    expect(bad.status).toBe(400);
   });
 
   it('удаляет маршрут только автор; после удаления — 404', async () => {
