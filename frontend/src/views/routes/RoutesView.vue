@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
+import { subscribeRouteListEvents } from '@/api/events'
+import { listObjectsByIds } from '@/api/objects'
 import { listRoutes } from '@/api/routes'
 import RouteCard from '@/components/routes/RouteCard.vue'
 import RouteFilterPanel from '@/components/routes/RouteFilterPanel.vue'
@@ -16,6 +18,11 @@ import {
   defaultRouteFilters,
   type RouteFilterState,
 } from '@/utils/routes'
+import {
+  extractObjectIds,
+  objectToken,
+  type MentionNames,
+} from '@/utils/markdown'
 
 /**
  * Список «Маршрутов» (21.12.2026).
@@ -33,7 +40,16 @@ const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 
+/**
+ * Имена объектов из описаний всех видимых маршрутов: карточка списка
+ * показывает короткий текст, и `[[object:716]]` должен стать именем, а не
+ * «объектом 716». Один запрос на страницу, а не по одному на карточку.
+ */
+const objectNames = ref<MentionNames>({})
+
 let request = 0
+let stopRouteEvents: (() => void) | null = null
+let reloadTimer: ReturnType<typeof setTimeout> | null = null
 
 const remaining = computed(() =>
   Math.max(total.value - routes.value.length, 0),
@@ -59,6 +75,7 @@ async function load(append = false): Promise<void> {
     routes.value = append ? [...routes.value, ...result.routes] : result.routes
     total.value = result.total
     error.value = null
+    void resolveObjects(result.routes)
   } catch (problem) {
     if (current !== request) return
 
@@ -78,6 +95,25 @@ async function load(append = false): Promise<void> {
   }
 }
 
+async function resolveObjects(items: readonly RouteDto[]): Promise<void> {
+  const ids = extractObjectIds(
+    items.map((item) => item.description).join('\n'),
+  ).filter((id) => objectNames.value[objectToken(id)] === undefined)
+  if (ids.length === 0) return
+
+  try {
+    const objects = await listObjectsByIds(ids)
+    objectNames.value = {
+      ...objectNames.value,
+      ...Object.fromEntries(
+        objects.map((object) => [objectToken(object.id), object.name]),
+      ),
+    }
+  } catch {
+    // Без имён карточка покажет «объект N» — список от этого не ломается.
+  }
+}
+
 function applyFilters(next: RouteFilterState): void {
   filters.value = cloneRouteFilters(next)
   void load()
@@ -90,6 +126,22 @@ function changeSort(event: Event): void {
 
 onMounted(() => {
   void load()
+
+  // Список меняется от чужого создания, правки, голоса или прохождения:
+  // перечитываем его с задержкой, чтобы пачка событий не гоняла запросы.
+  stopRouteEvents = subscribeRouteListEvents(() => {
+    if (reloadTimer !== null) clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null
+      void load()
+    }, 250)
+  })
+})
+
+onBeforeUnmount(() => {
+  stopRouteEvents?.()
+  stopRouteEvents = null
+  if (reloadTimer !== null) clearTimeout(reloadTimer)
 })
 </script>
 
@@ -172,7 +224,7 @@ onMounted(() => {
     <template v-else>
       <ul class="grid grid-cols-1 gap-3 lg:grid-cols-2" data-test="routes-list">
         <li v-for="route in routes" :key="route.id" class="min-w-0">
-          <RouteCard :route="route" />
+          <RouteCard :route="route" :object-names="objectNames" />
         </li>
       </ul>
 

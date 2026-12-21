@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
+import { subscribeRouteEvents } from '@/api/events'
 import { listObjectsByIds } from '@/api/objects'
 import { deleteRoute, getRoute } from '@/api/routes'
 import RouteRating from '@/components/routes/RouteRating.vue'
@@ -51,6 +52,10 @@ const links = ref<MentionLinks>({})
 const deleteArmed = ref(false)
 const deleteSaving = ref(false)
 const deleteError = ref<string | null>(null)
+
+/** Тик для секций «Прохождения» и «Треки»: по нему они перечитывают данные. */
+const sectionRefresh = ref(0)
+let stopEvents: (() => void) | null = null
 
 const routeId = computed(() =>
   typeof pageRoute.params.id === 'string' ? pageRoute.params.id : '',
@@ -128,8 +133,17 @@ async function refreshRoute(): Promise<void> {
   if (route.value === null) return
 
   try {
-    route.value = await getRoute(routeId.value)
-  } catch {
+    const found = await getRoute(routeId.value)
+    route.value = found
+    await resolveObjects(found.description)
+  } catch (problem) {
+    // Маршрут удалили в другом окне: дело не в сети, показываем «не найден»,
+    // а не оставляем на экране устаревшую карточку.
+    if (problem instanceof ApiError && problem.status === 404) {
+      route.value = null
+      error.value = 'Маршрут не найден'
+      return
+    }
     // Секция уже показала своё действие; шапка догонит при следующем входе.
   }
 }
@@ -137,8 +151,36 @@ async function refreshRoute(): Promise<void> {
 function applyRating(value: RouteRatingDto): void {
   if (route.value === null) return
   route.value.rating = value.rating
+  route.value.likes = value.likes
+  route.value.dislikes = value.dislikes
   route.value.myVote = value.myVote
+  route.value.canVote = value.canVote
 }
+
+/**
+ * Живой поток карточки (21.12.2026): правка маршрута, голос, прохождение
+ * или трек, сделанные в другом окне, подтягиваются без перезагрузки.
+ * Сигнал несёт только `scope`; данные перечитываем сами своим запросом.
+ */
+function connectEvents(id: string): void {
+  stopEvents?.()
+  stopEvents = null
+
+  if (!/^\d+$/.test(id)) return
+
+  stopEvents = subscribeRouteEvents(id, (event) => {
+    if (event.scope === 'list') return
+    void refreshRoute()
+    if (event.scope === 'visits' || event.scope === 'tracks') {
+      sectionRefresh.value += 1
+    }
+  })
+}
+
+onBeforeUnmount(() => {
+  stopEvents?.()
+  stopEvents = null
+})
 
 function armDelete(): void {
   deleteArmed.value = true
@@ -174,6 +216,7 @@ watch(
   () => {
     names.value = {}
     links.value = {}
+    connectEvents(routeId.value)
     void load()
   },
   { immediate: true },
@@ -191,7 +234,16 @@ watch(
         ← Все маршруты
       </RouterLink>
 
-      <div v-if="route && route.canEdit" class="flex flex-wrap items-center gap-2">
+      <div v-if="route" class="flex flex-wrap items-center gap-2">
+        <RouterLink
+          :to="{ name: 'trips-create', query: { routeId: route.id } }"
+          class="rounded-xl bg-primary px-3 py-1.5 text-sm font-medium no-underline transition-opacity hover:opacity-90"
+          data-test="route-detail-create-trip"
+        >
+          <span class="text-white">Создать поход на основе маршрута</span>
+        </RouterLink>
+
+        <template v-if="route.canEdit">
         <RouterLink
           :to="{ name: 'route-edit', params: { id: route.id } }"
           class="rounded-xl border border-border bg-surface px-3 py-1.5 text-sm text-text no-underline transition-colors hover:border-primary"
@@ -229,6 +281,7 @@ watch(
           >
             Отмена
           </button>
+        </template>
         </template>
       </div>
     </div>
@@ -294,6 +347,13 @@ watch(
           <span class="rounded-full border border-border px-2 py-0.5">
             {{ ROUTE_SEASON_LABELS[route.season] }}
           </span>
+          <span
+            v-if="route.hasTents"
+            class="rounded-full border border-border bg-field px-2 py-0.5 text-text"
+            data-test="route-detail-tents"
+          >
+            с палатками
+          </span>
           <span class="rounded-full border border-border px-2 py-0.5">
             треков: {{ route.tracksCount }}
           </span>
@@ -321,16 +381,26 @@ watch(
         </p>
       </section>
 
-      <RouteRating
+      <RouteVisits
         :route-id="route.id"
-        :rating="route.rating"
-        :my-vote="route.myVote"
-        @updated="applyRating"
+        :refresh-token="sectionRefresh"
+        @changed="refreshRoute"
       />
 
-      <RouteVisits :route-id="route.id" @changed="refreshRoute" />
+      <RouteTracksSection
+        :route-id="route.id"
+        :refresh-token="sectionRefresh"
+        @changed="refreshRoute"
+      />
 
-      <RouteTracksSection :route-id="route.id" @changed="refreshRoute" />
+      <RouteRating
+        :route-id="route.id"
+        :likes="route.likes"
+        :dislikes="route.dislikes"
+        :my-vote="route.myVote"
+        :can-vote="route.canVote"
+        @updated="applyRating"
+      />
     </template>
   </section>
 </template>

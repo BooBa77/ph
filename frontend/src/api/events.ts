@@ -62,6 +62,19 @@ export interface TripEvent {
 }
 
 /**
+ * Событие «Маршрутов» (21.12.2026): правка маршрута, голос, прохождение,
+ * трек или изменение списка. Кадр — только сигнал, данные карточка и
+ * список перечитывают сами.
+ */
+export type RouteEventScope = 'route' | 'rating' | 'visits' | 'tracks' | 'list'
+
+export interface RouteEvent {
+  scope: RouteEventScope
+  actorId: string
+  at: string
+}
+
+/**
  * Сигнал «лента „Анонсы“ могла измениться» (30.11.2026).
  *
  * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
@@ -274,6 +287,11 @@ export function parseGeoFrame(frame: string): GeoEvent | null {
   return parseFrame(frame, 'geo', isGeoEvent)
 }
 
+/** Разобрать кадр потока «Маршрутов» (`event: route`). */
+export function parseRouteFrame(frame: string): RouteEvent | null {
+  return parseFrame(frame, 'route', isRouteEvent)
+}
+
 /**
  * Известный ли это scope.
  *
@@ -308,6 +326,26 @@ function isTripEvent(value: unknown): value is TripEvent {
 
   return (
     TRIP_EVENT_SCOPES.includes(event.scope as TripEventScope) &&
+    typeof event.actorId === 'string' &&
+    typeof event.at === 'string'
+  )
+}
+
+const ROUTE_EVENT_SCOPES: readonly RouteEventScope[] = [
+  'route',
+  'rating',
+  'visits',
+  'tracks',
+  'list',
+]
+
+function isRouteEvent(value: unknown): value is RouteEvent {
+  if (typeof value !== 'object' || value === null) return false
+
+  const event = value as Partial<RouteEvent>
+
+  return (
+    ROUTE_EVENT_SCOPES.includes(event.scope as RouteEventScope) &&
     typeof event.actorId === 'string' &&
     typeof event.at === 'string'
   )
@@ -722,6 +760,98 @@ export function subscribeGeoEvents(
     onEvent,
   })
   return () => controller.stop()
+}
+
+interface RouteEventStream {
+  listeners: Set<(event: RouteEvent) => void>
+  stop: () => void
+}
+
+const routeStreams = new Map<string, RouteEventStream>()
+
+/**
+ * Подписаться на изменения одного маршрута (21.12.2026).
+ *
+ * Одно соединение на маршрут, как у похода: карточка, голос, прохождения
+ * и треки получают один поток и сами решают, что перечитать по `scope`.
+ * Отписка последнего закрывает соединение.
+ */
+export function subscribeRouteEvents(
+  routeId: string,
+  onEvent: (event: RouteEvent) => void,
+): () => void {
+  let stream = routeStreams.get(routeId)
+
+  if (stream === undefined) {
+    const listeners = new Set<(event: RouteEvent) => void>()
+    const created: RouteEventStream = {
+      listeners,
+      stop: () => undefined,
+    }
+
+    created.stop = openSseStream({
+      url: `/api/routes/${encodeURIComponent(routeId)}/events`,
+      parse: parseRouteFrame,
+      onEvent: (event) => {
+        for (const listener of [...listeners]) listener(event)
+      },
+    })
+
+    routeStreams.set(routeId, created)
+    stream = created
+  }
+
+  const shared = stream
+  shared.listeners.add(onEvent)
+
+  return () => {
+    shared.listeners.delete(onEvent)
+    if (shared.listeners.size > 0) return
+
+    if (routeStreams.get(routeId) === shared) routeStreams.delete(routeId)
+    shared.stop()
+  }
+}
+
+interface RouteListStream {
+  listeners: Set<(event: RouteEvent) => void>
+  stop: () => void
+}
+
+let routeListStream: RouteListStream | null = null
+
+/** Общий поток списка «Маршрутов»: одно соединение на приложение. */
+export function subscribeRouteListEvents(
+  onEvent: (event: RouteEvent) => void,
+): () => void {
+  if (routeListStream === null) {
+    const listeners = new Set<(event: RouteEvent) => void>()
+    const created: RouteListStream = {
+      listeners,
+      stop: () => undefined,
+    }
+
+    created.stop = openSseStream({
+      url: '/api/routes/events',
+      parse: parseRouteFrame,
+      onEvent: (event) => {
+        for (const listener of [...listeners]) listener(event)
+      },
+    })
+
+    routeListStream = created
+  }
+
+  const shared = routeListStream
+  shared.listeners.add(onEvent)
+
+  return () => {
+    shared.listeners.delete(onEvent)
+    if (shared.listeners.size > 0) return
+
+    if (routeListStream === shared) routeListStream = null
+    shared.stop()
+  }
 }
 
 export function subscribeAnnouncesEvents(

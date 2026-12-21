@@ -30,7 +30,23 @@ import {
   type MentionLinks,
   type MentionNames,
 } from '@/utils/markdown'
+import { TRACK_MOVEMENT_LABELS } from '@/types/tracks'
 import TripDateVariants from '@/views/trips/TripDateVariants.vue'
+
+/** Что предзаполнить в форме, когда поход создаётся на основе маршрута. */
+export interface TripFormPrefill {
+  announcement?: string
+  routeText?: string
+  goal?: GeoObject | null
+  status?: TripStatus
+}
+
+/** Краткая справка о маршруте-основе: имя и треки, которые перенесутся. */
+export interface TripFormSourceRoute {
+  id: string
+  name: string
+  tracks: Array<{ name: string; movementType: string | null }>
+}
 
 /**
  * Форма похода: одна на создание и на правку.
@@ -69,12 +85,18 @@ const props = withDefaults(
     isSubmitting?: boolean
     /** Текст ошибки от сервера. Показывается как есть. */
     error?: string | null
+    /** Предзаполнение создания похода на основе маршрута. */
+    prefill?: TripFormPrefill | null
+    /** Маршрут-основа: что перенесено и какие треки попадут в поход. */
+    sourceRoute?: TripFormSourceRoute | null
   }>(),
   {
     initial: null,
     submitLabel: 'Создать поход',
     isSubmitting: false,
     error: null,
+    prefill: null,
+    sourceRoute: null,
   },
 )
 
@@ -100,6 +122,7 @@ function toLocalInput(iso: string | null): string {
 }
 
 const initial = props.initial
+const prefill = props.prefill
 
 // ─── Рамка ───
 
@@ -152,7 +175,7 @@ onMounted(async () => {
 
 // ─── Готовность и видимость ───
 
-const status = ref<TripStatus>(initial?.status ?? 'idea')
+const status = ref<TripStatus>(prefill?.status ?? initial?.status ?? 'idea')
 const visibility = ref<TripVisibility>(initial?.visibility ?? 'public')
 
 /**
@@ -202,16 +225,17 @@ const STATUS_HINTS: Record<TripStatus, string | null> = {
  * уже пришли в ответе.
  */
 const selectedGoal = ref<GeoObject | null>(
-  initial?.goalObject
-    ? {
-        id: initial.goalObject.id,
-        name: initial.goalObject.name,
-        type: initial.goalObject.type,
-        url: initial.goalObject.url,
-        parentId: null,
-        parentName: null,
-      }
-    : null,
+  prefill?.goal ??
+    (initial?.goalObject
+      ? {
+          id: initial.goalObject.id,
+          name: initial.goalObject.name,
+          type: initial.goalObject.type,
+          url: initial.goalObject.url,
+          parentId: null,
+          parentName: null,
+        }
+      : null),
 )
 
 function chooseGoal(object: GeoObject) {
@@ -220,7 +244,7 @@ function chooseGoal(object: GeoObject) {
 
 // ─── Анонс ───
 
-const announcement = ref(initial?.announcement ?? '')
+const announcement = ref(prefill?.announcement ?? initial?.announcement ?? '')
 
 // ─── Даты ───
 
@@ -338,7 +362,7 @@ const isDateForecast = computed(() => status.value === 'idea' || status.value ==
 
 // ─── Маршрут, требования ───
 
-const routeText = ref(initial?.routeText ?? '')
+const routeText = ref(prefill?.routeText ?? initial?.routeText ?? '')
 const requirements = ref(initial?.requirementsText ?? '')
 
 /**
@@ -611,6 +635,12 @@ function submit() {
   emit('submit', buildPayload())
 }
 
+/** Подпись способа перемещения у трека маршрута-основы. */
+function sourceTrackLabel(movementType: string | null): string {
+  if (movementType === null) return ''
+  return TRACK_MOVEMENT_LABELS[movementType as keyof typeof TRACK_MOVEMENT_LABELS] ?? ''
+}
+
 /** Для тестов и для родителя: форма умеет рассказать, чего ей не хватает. */
 defineExpose({ validationProblem })
 </script>
@@ -620,6 +650,44 @@ defineExpose({ validationProblem })
     class="flex flex-col gap-6 rounded-xl border border-border bg-surface p-6"
     @submit.prevent="submit"
   >
+    <!-- Маршрут-основа: что уже перенесено и что перенесётся -->
+    <div
+      v-if="sourceRoute"
+      class="flex min-w-0 flex-col gap-2 rounded-xl border border-primary/40 bg-field/40 p-3"
+      data-test="trip-form-source-route"
+    >
+      <p class="min-w-0 break-words text-sm text-text">
+        Поход на основе маршрута
+        <span class="font-semibold" data-test="trip-form-source-route-name">
+          {{ sourceRoute.name }}
+        </span>
+      </p>
+      <p class="text-xs text-muted">
+        Описание, объекты и треки маршрута уже перенесены — осталось выбрать даты.
+      </p>
+      <div v-if="sourceRoute.tracks.length > 0" class="flex flex-col gap-1">
+        <span class="text-xs text-muted">
+          Треки, которые попадут в поход:
+        </span>
+        <ul class="flex flex-col gap-1" data-test="trip-form-source-route-tracks">
+          <li
+            v-for="(track, index) in sourceRoute.tracks"
+            :key="index"
+            class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-text"
+            data-test="trip-form-source-route-track"
+          >
+            <span class="min-w-0 break-words">{{ track.name }}</span>
+            <span
+              v-if="sourceTrackLabel(track.movementType)"
+              class="text-xs text-muted"
+            >
+              {{ sourceTrackLabel(track.movementType) }}
+            </span>
+          </li>
+        </ul>
+      </div>
+    </div>
+
     <!-- Рамка похода: флаги -->
     <div class="flex flex-col gap-3">
       <label class="flex cursor-pointer items-center gap-3">

@@ -42,7 +42,7 @@ import { formatTripDate } from '@/utils/tripDisplay'
  * приходят с сервера: добавлять, править и удалять может только автор
  * маршрута, смотреть и скачивать — все зарегистрированные.
  */
-const props = defineProps<{ routeId: string }>()
+const props = defineProps<{ routeId: string; refreshToken?: number }>()
 
 const emit = defineEmits<{ (event: 'changed'): void }>()
 
@@ -350,6 +350,13 @@ async function removeTrack(track: RouteTrackDto): Promise<void> {
 onMounted(() => {
   void load()
 })
+
+watch(
+  () => props.refreshToken,
+  () => {
+    void load()
+  },
+)
 
 watch(
   () => props.routeId,

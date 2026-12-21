@@ -11,6 +11,7 @@ import {
   TRACK_MOVEMENT_LABELS,
   type TrackMovementType,
 } from '@/types/tracks'
+import { objectToken, type MentionNames } from '@/utils/markdown'
 
 /**
  * Чистая логика «Маршрутов».
@@ -137,25 +138,24 @@ export function routeVisitorsLabel(count: number): string {
   return `${count} ${plural(count, ['человек', 'человека', 'человек'])}`
 }
 
-/** Рейтинг со знаком: «+3», «0», «−2». */
-export function routeRatingText(rating: number): string {
-  if (rating > 0) return `+${rating}`
-  if (rating < 0) return `−${Math.abs(rating)}`
-  return '0'
-}
-
 /**
  * Короткий текст описания для карточки списка.
  *
- * В списке не нужен markdown и сырые токены объектов: заменяем их на
- * «объект N» и снимаем разметку, чтобы строка читалась как обычный текст.
+ * Маркдаун снимается, а токены объектов становятся именами из справочника:
+ * раньше здесь подставлялось «объект N», и в списке маршрутов один и тот
+ * же `[[object:716]]` читался как «объект 716», хотя на карточке маршрута
+ * он уже был «Витязь». Имена приходят одной картой на всю страницу списка
+ * (`listObjectsByIds`), а неизвестный id по-прежнему даёт «объект N».
  */
 export function plainRouteDescription(
   description: string,
+  names: MentionNames = {},
   maxLength = 180,
 ): string {
   const text = description
-    .replace(/\[\[object:(\d+)\]\]/g, 'объект $1')
+    .replace(/\[\[object:(\d+)\]\]/g, (_match, id: string) => {
+      return names[objectToken(id)] ?? `объект ${id}`
+    })
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^\s*[-*+]\s+/gm, '')

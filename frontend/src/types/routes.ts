@@ -62,12 +62,20 @@ export interface RouteDto {
   daysCount: number
   pace: RoutePace
   season: RouteSeason
+  /** Флаг «с палатками»: ночёвки на маршруте в палатках. */
+  hasTents: boolean
   /** Типы движения по алфавиту — порядок задаёт сервер. */
   movementTypes: TrackMovementType[]
   author: RouteAuthor
   /** Сумма голосов +1/−1. */
   rating: number
+  /** Сколько лайков у описания маршрута. */
+  likes: number
+  /** Сколько дизлайков у описания маршрута. */
+  dislikes: number
   myVote: 1 | -1 | null
+  /** Автор свой маршрут не оценивает. */
+  canVote: boolean
   visitsCount: number
   visitorsCount: number
   tracksCount: number
@@ -92,6 +100,7 @@ export interface RouteFormPayload {
   daysCount: number
   pace: RoutePace
   season: RouteSeason
+  hasTents: boolean
 }
 
 /** Состояние формы до проверки: поле числа дней может отдать строку или число. */
@@ -102,11 +111,15 @@ export interface RouteFormState {
   daysCount: string | number
   pace: RoutePace
   season: RouteSeason
+  hasTents: boolean
 }
 
 export interface RouteRatingDto {
   rating: number
+  likes: number
+  dislikes: number
   myVote: 1 | -1 | null
+  canVote: boolean
 }
 
 export interface RouteVisitorDto {

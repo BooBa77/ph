@@ -19,7 +19,7 @@ import { routeVisitorsLabel, routeVisitsLabel } from '@/utils/routes'
  * своей отметки (`canMarkVisited` приходит с сервера). Проектные походы не
  * снимаются: они считаются по завершённым походам, а не по этой кнопке.
  */
-const props = defineProps<{ routeId: string }>()
+const props = defineProps<{ routeId: string; refreshToken?: number }>()
 
 const emit = defineEmits<{ (event: 'changed'): void }>()
 
@@ -101,6 +101,13 @@ watch(
   () => {
     data.value = null
     actionError.value = null
+    void load()
+  },
+)
+
+watch(
+  () => props.refreshToken,
+  () => {
     void load()
   },
 )

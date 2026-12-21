@@ -71,6 +71,7 @@ const form = ref<RouteFormState>({
   daysCount: '3',
   pace: 'average',
   season: 'summer',
+  hasTents: false,
 })
 const errors = ref<RouteFormErrors>({})
 const isLoading = ref(false)
@@ -107,6 +108,7 @@ function resetFormState(): void {
     daysCount: '3',
     pace: 'average',
     season: 'summer',
+    hasTents: false,
   }
   errors.value = {}
   generalError.value = null
@@ -166,6 +168,7 @@ async function loadRouteForEdit(): Promise<void> {
       daysCount: String(found.daysCount),
       pace: found.pace,
       season: found.season,
+      hasTents: found.hasTents,
     }
     await resolveObjects(found.description)
   } catch (problem) {
@@ -201,6 +204,7 @@ function payload(): RouteFormPayload {
     daysCount: Number(form.value.daysCount),
     pace: form.value.pace,
     season: form.value.season,
+    hasTents: form.value.hasTents,
   }
 }
 
@@ -498,6 +502,19 @@ async function submit(): Promise<void> {
           </select>
         </label>
       </div>
+
+      <label class="flex cursor-pointer items-center gap-3">
+        <input
+          v-model="form.hasTents"
+          type="checkbox"
+          class="h-5 w-5 cursor-pointer accent-[var(--theme-primary)]"
+          data-test="route-form-tents"
+        />
+        <span class="flex flex-col gap-0.5">
+          <span class="text-sm text-text">С палатками</span>
+          <span class="text-xs text-muted">на маршруте ночуют в палатках</span>
+        </span>
+      </label>
 
       <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-field/40 p-3">
         <div class="flex flex-wrap items-baseline justify-between gap-2">

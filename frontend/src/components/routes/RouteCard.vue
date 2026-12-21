@@ -12,9 +12,9 @@ import {
   plainRouteDescription,
   routeDaysLabel,
   routeMovementLabels,
-  routeRatingText,
   routeVisitsLabel,
 } from '@/utils/routes'
+import type { MentionNames } from '@/utils/markdown'
 
 /**
  * Карточка маршрута в списке.
@@ -23,10 +23,16 @@ import {
  * автора, рейтинг и посещаемость. Описание — коротким текстом без markdown:
  * полный текст с объектами читается уже в карточке маршрута.
  */
-const props = defineProps<{ route: RouteDto }>()
+const props = defineProps<{
+  route: RouteDto
+  /** Имена объектов описания: без них в превью осталось бы «объект 716». */
+  objectNames?: MentionNames
+}>()
 
 const movementLabels = computed(() => routeMovementLabels(props.route.movementTypes))
-const excerpt = computed(() => plainRouteDescription(props.route.description, 150))
+const excerpt = computed(() =>
+  plainRouteDescription(props.route.description, props.objectNames ?? {}, 150),
+)
 </script>
 
 <template>
@@ -44,11 +50,15 @@ const excerpt = computed(() => plainRouteDescription(props.route.description, 15
       </RouterLink>
 
       <span
-        class="shrink-0 rounded-full border border-border bg-field px-2 py-0.5 text-sm font-semibold"
-        :class="route.rating > 0 ? 'text-emerald-700' : route.rating < 0 ? 'text-red-700' : 'text-muted'"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-field px-2 py-0.5 text-sm"
         data-test="route-card-rating"
       >
-        {{ routeRatingText(route.rating) }}
+        <span class="text-emerald-700" data-test="route-card-likes">
+          <span aria-hidden="true">👍</span> {{ route.likes }}
+        </span>
+        <span class="text-red-700" data-test="route-card-dislikes">
+          <span aria-hidden="true">👎</span> {{ route.dislikes }}
+        </span>
       </span>
     </div>
 
@@ -69,6 +79,13 @@ const excerpt = computed(() => plainRouteDescription(props.route.description, 15
       </span>
       <span class="rounded-full border border-border px-2 py-0.5" data-test="route-card-season">
         {{ ROUTE_SEASON_LABELS[route.season] }}
+      </span>
+      <span
+        v-if="route.hasTents"
+        class="rounded-full border border-border bg-field px-2 py-0.5 text-text"
+        data-test="route-card-tents"
+      >
+        с палатками
       </span>
     </div>
 

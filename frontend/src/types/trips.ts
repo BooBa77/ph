@@ -338,6 +338,11 @@ export function emptyVariantDraft(id: number): DateVariantDraft {
   /** Залог участия, рублей с человека. В балансы и «Движение денег» не входит. */
   depositRub?: number | null
   dateVariants?: TripDateVariantInput[]
+  /**
+   * Маршрут-основа (21.12.2026): создание похода с карточки маршрута.
+   * Описание и объекты приходят в `routeText`, треки сервер копирует сам.
+   */
+  routeId?: string
 }
 
 /**
@@ -411,6 +416,8 @@ export interface Trip {
    */
   photoUrl?: string | null
   routeText: string
+  /** Маршрут-основа похода (`trips.route_id`), если поход создан по нему. */
+  routeId?: string | null
   requirementsText: string | null
   /** Будет ли гитара. */
   hasGuitar: boolean
