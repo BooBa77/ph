@@ -246,6 +246,36 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      // «Маршруты» (21.12.2026): список, карточка и форма — вложенные адреса,
+      // чтобы пункт меню подсвечивался на всём разделе. Путь `new` объявлен
+      // раньше `:id`, иначе создание приняли бы за маршрут с id «new».
+      path: '/routes',
+      component: () => import('@/views/routes/RoutesLayout.vue'),
+      meta: { requiresAuth: true },
+      children: [
+        {
+          path: '',
+          name: 'routes',
+          component: () => import('@/views/routes/RoutesView.vue'),
+        },
+        {
+          path: 'new',
+          name: 'route-create',
+          component: () => import('@/views/routes/RouteFormView.vue'),
+        },
+        {
+          path: ':id',
+          name: 'route-detail',
+          component: () => import('@/views/routes/RouteDetailView.vue'),
+        },
+        {
+          path: ':id/edit',
+          name: 'route-edit',
+          component: () => import('@/views/routes/RouteFormView.vue'),
+        },
+      ],
+    },
+    {
       // «Объекты»: справочник мест, куда идут в поход (03.12.2026).
       // Выбранный объект живёт в `?object=<id>`, поэтому адрес страницы
       // один, а состояние — в query: ссылкой на вершину можно поделиться,

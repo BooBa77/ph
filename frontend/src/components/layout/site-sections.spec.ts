@@ -28,11 +28,22 @@ describe('site-sections: разделы сайта', () => {
     })
   })
 
-  it('«Объекты» стоят сразу после «Треков и маршрутов»', () => {
+  it('«Маршруты» идут сразу после «Троп», с иконкой флажков', () => {
     const tracks = SITE_SECTIONS.findIndex((section) => section.to === '/tracks')
+    const routes = SITE_SECTIONS.findIndex((section) => section.to === '/routes')
+
+    expect(routes).toBe(tracks + 1)
+    expect(SITE_SECTIONS[routes]).toMatchObject({
+      label: 'Маршруты',
+      icon: 'routes',
+    })
+  })
+
+  it('«Объекты» стоят сразу после «Маршрутов»', () => {
+    const routes = SITE_SECTIONS.findIndex((section) => section.to === '/routes')
     const objects = SITE_SECTIONS.findIndex((section) => section.to === '/objects')
 
-    expect(objects).toBe(tracks + 1)
+    expect(objects).toBe(routes + 1)
   })
 
   it('«Объекты» стоят до «Контактов»', () => {

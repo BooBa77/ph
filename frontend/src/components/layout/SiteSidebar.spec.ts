@@ -170,6 +170,7 @@ describe('SiteSidebar', () => {
       'Профиль',
       'Походы',
       'Тропы',
+      'Маршруты',
       'Объекты',
       'Контакты',
       'Календарь',
@@ -216,7 +217,7 @@ describe('SiteSidebar', () => {
 
     const labels = wrapper.findAll('a').map((link) => link.attributes('aria-label'))
 
-    expect(labels).toHaveLength(11)
+    expect(labels).toHaveLength(12)
     expect(labels).not.toContain('Админка')
   })
 
@@ -229,7 +230,7 @@ describe('SiteSidebar', () => {
 
     // Пункт стоит после «Настроек»: это не раздел аккаунта, а служебный
     // вход, и место у него — на отшибе.
-    expect(labels).toHaveLength(12)
+    expect(labels).toHaveLength(13)
     expect(labels.at(-1)).toBe('Админка')
     expect(links.at(-1)?.attributes('href')).toBe('/admin')
   })

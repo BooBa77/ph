@@ -36,6 +36,20 @@ describe('SidebarIcon: tracks (своя иконка «Тропы»)', () => {
   })
 })
 
+describe('SidebarIcon: routes', () => {
+  it('рисует два флажка, соединённые изогнутой линией', () => {
+    const wrapper = mount(SidebarIcon, { props: { name: 'routes' } })
+    const paths = wrapper.findAll('path')
+
+    expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 24 24')
+    expect(paths).toHaveLength(5)
+    // Первая и последняя — стойки флажков, средняя — плавная связь.
+    expect(paths[0]?.attributes('d')).toContain('M6')
+    expect(paths[3]?.attributes('d')).toContain('M18')
+    expect(paths[4]?.attributes('d')).toContain('c')
+  })
+})
+
 describe('SidebarIcon: peak', () => {
   it('рисует хребет в общей сетке', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'peak' } })
