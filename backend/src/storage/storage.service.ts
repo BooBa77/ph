@@ -48,6 +48,16 @@ const GEO_PHOTOS_ROOT = join(PHOTOS_ROOT, GEO_PHOTOS_DIR);
 const TRACKS_ROOT = join(UPLOADS_DIR, TRACKS_DIR);
 
 /**
+ * GPX треков маршрутов: <uploads>/tracks/routes/<routeId>/<trackId>.gpx.
+ *
+ * Отдельный подкаталог, а не тот же `<tripId>`: id похода и id маршрута —
+ * две разные последовательности, и общий каталог столкнул бы файлы
+ * разных доменов. `routes` не число, поэтому с каталогами походов не
+ * пересекается.
+ */
+const ROUTE_TRACKS_ROOT = join(TRACKS_ROOT, 'routes');
+
+/**
  * Id трека — `bigint`, в строке только цифры.
  *
  * Как и id похода, приходит из URL и БД и попадает в путь на диске:
@@ -540,6 +550,63 @@ export class StorageService {
     if (!TRIP_ID_RE.test(tripId) || !TRACK_ID_RE.test(trackId)) return false;
 
     return this.unlinkIfExists(join(TRACKS_ROOT, tripId, `${trackId}.gpx`));
+  }
+
+  // ─── GPX треков маршрута (21.12.2026) ───
+
+  /**
+   * Сохранить GPX трека маршрута:
+   * `<uploads>/tracks/routes/<routeId>/<trackId>.gpx`.
+   *
+   * Та же логика, что у треков похода, но свой каталог: id маршрута и id
+   * похода — разные последовательности, а имя файла — id трека.
+   */
+  async saveRouteTrackGpx(
+    routeId: string,
+    trackId: string,
+    data: Buffer,
+  ): Promise<{ filePath: string }> {
+    if (!TRIP_ID_RE.test(routeId)) {
+      throw new Error(`Некорректный id маршрута: ${routeId}`);
+    }
+    if (!TRACK_ID_RE.test(trackId)) {
+      throw new Error(`Некорректный id трека: ${trackId}`);
+    }
+
+    const dir = join(ROUTE_TRACKS_ROOT, routeId);
+    await mkdir(dir, { recursive: true });
+
+    const filePath = join(dir, `${trackId}.gpx`);
+    await writeFile(filePath, data);
+
+    return { filePath };
+  }
+
+  /** Прочитать GPX трека маршрута. `null` — файла нет. */
+  async readRouteTrackGpx(
+    routeId: string,
+    trackId: string,
+  ): Promise<Buffer | null> {
+    if (!TRIP_ID_RE.test(routeId) || !TRACK_ID_RE.test(trackId)) return null;
+
+    try {
+      return await readFile(join(ROUTE_TRACKS_ROOT, routeId, `${trackId}.gpx`));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+
+  /** Удалить GPX трека маршрута: при удалении строки файл больше не нужен. */
+  async deleteRouteTrackGpx(
+    routeId: string,
+    trackId: string,
+  ): Promise<boolean> {
+    if (!TRIP_ID_RE.test(routeId) || !TRACK_ID_RE.test(trackId)) return false;
+
+    return this.unlinkIfExists(
+      join(ROUTE_TRACKS_ROOT, routeId, `${trackId}.gpx`),
+    );
   }
 
   /** Удалить файл, если он есть: `ENOENT` — не ошибка. */

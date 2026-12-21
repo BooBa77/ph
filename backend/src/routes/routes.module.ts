@@ -1,20 +1,30 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
-import { Route } from './entities/route.entity';
+import { StorageModule } from '../storage/storage.module';
+import { TripsModule } from '../trips/trips.module';
 import { RouteMovementType } from './entities/route-movement-type.entity';
 import { RouteTrack } from './entities/route-track.entity';
 import { RouteVisit } from './entities/route-visit.entity';
 import { RouteVote } from './entities/route-vote.entity';
+import { Route } from './entities/route.entity';
+import { RouteTracksController } from './route-tracks.controller';
+import { RouteTracksService } from './route-tracks.service';
+import { RoutesController } from './routes.controller';
+import { RoutesService } from './routes.service';
 
 /**
  * Домен «Маршруты» (21.12.2026).
  *
- * Пока здесь только сущности: сессия слоя схемы (миграция 149) заводит
- * таблицы и типы, а API, DTO, сервис и экран приходят следующими шагами.
- * Сущности регистрируются в `forFeature` уже сейчас: `Trip` ссылается на
- * `Route` через `trips.route_id`, и без загрузки метаданных `Route`
- * приложение не стартует.
+ * Сущности зарегистрированы в `forFeature` с сессии схемы: `Trip` ссылается
+ * на `Route` через `trips.route_id`, и без загрузки метаданных `Route`
+ * приложение не стартует. Здесь же API: список, карточка, правка, рейтинг
+ * и прохождения — `RoutesService`; GPS-треки маршрута — отдельный сервис и
+ * контроллер, потому что у секции треков свои права и своя сборка карты.
+ *
+ * `StorageModule` нужен для своей копии GPX, `TripsModule` — ради
+ * `NakarteTrackService`: разбор ссылки nakarte уже живёт в домене походов,
+ * и «Маршруты» переиспользуют его, не копируя (так же делает гео-слой).
  */
 @Module({
   imports: [
@@ -25,6 +35,10 @@ import { RouteVote } from './entities/route-vote.entity';
       RouteVisit,
       RouteVote,
     ]),
+    StorageModule,
+    TripsModule,
   ],
+  controllers: [RoutesController, RouteTracksController],
+  providers: [RoutesService, RouteTracksService],
 })
 export class RoutesModule {}

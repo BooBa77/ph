@@ -183,4 +183,43 @@ describe('StorageService', () => {
       await expect(service.deletePhotoByUrl(saved.url)).resolves.toBe(false);
     });
   });
+
+  /**
+   * GPX треков маршрута (21.12.2026).
+   *
+   * Свой каталог `tracks/routes/<routeId>/<trackId>.gpx`, чтобы id
+   * маршрута не столкнулся с id похода в `tracks/<tripId>/`. Проверяем
+   * запись, чтение, удаление и отказ на некорректных id.
+   */
+  describe('GPX треков маршрута', () => {
+    it('сохраняет, читает и удаляет файл в своём каталоге', async () => {
+      const saved = await service.saveRouteTrackGpx(
+        '7',
+        '9',
+        Buffer.from('route-gpx'),
+      );
+
+      expect(saved.filePath).toContain(join('tracks', 'routes', '7', '9.gpx'));
+      expect(readFileSync(saved.filePath).toString()).toBe('route-gpx');
+      await expect(service.readRouteTrackGpx('7', '9')).resolves.toEqual(
+        Buffer.from('route-gpx'),
+      );
+      await expect(service.deleteRouteTrackGpx('7', '9')).resolves.toBe(true);
+      await expect(service.readRouteTrackGpx('7', '9')).resolves.toBeNull();
+      await expect(service.deleteRouteTrackGpx('7', '9')).resolves.toBe(false);
+    });
+
+    it('отказывает на некорректных id и не читает чужой путь', async () => {
+      await expect(
+        service.saveRouteTrackGpx('../../etc', '9', Buffer.from('x')),
+      ).rejects.toThrow(/Некорректный id маршрута/);
+      await expect(
+        service.saveRouteTrackGpx('7', '../track', Buffer.from('x')),
+      ).rejects.toThrow(/Некорректный id трека/);
+      await expect(service.readRouteTrackGpx('7', '../track')).resolves.toBeNull();
+      await expect(service.deleteRouteTrackGpx('7', '../track')).resolves.toBe(
+        false,
+      );
+    });
+  });
 });
