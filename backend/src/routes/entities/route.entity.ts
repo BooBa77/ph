@@ -77,6 +77,10 @@ export class Route {
   @Column({ type: 'varchar', length: 16 })
   season: RouteSeason;
 
+  /** Флаг «с палатками» (миграция 150): ночёвки на маршруте в палатках. */
+  @Column({ name: 'has_tents', type: 'boolean', default: false })
+  hasTents: boolean;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 

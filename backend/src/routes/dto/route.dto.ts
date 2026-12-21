@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -86,6 +87,12 @@ export class RouteDto {
   season: RouteSeason;
 
   @ApiProperty({
+    description: 'Флаг «с палатками»: ночёвки на маршруте в палатках',
+    example: true,
+  })
+  hasTents: boolean;
+
+  @ApiProperty({
     description: 'Типы движения маршрута: один или несколько',
     enum: TRACK_MOVEMENT_TYPES,
     isArray: true,
@@ -108,6 +115,21 @@ export class RouteDto {
     nullable: true,
   })
   myVote: 1 | -1 | null;
+
+  @ApiProperty({ description: 'Сколько лайков у описания маршрута', example: 4 })
+  likes: number;
+
+  @ApiProperty({
+    description: 'Сколько дизлайков у описания маршрута',
+    example: 1,
+  })
+  dislikes: number;
+
+  @ApiProperty({
+    description:
+      'Смотрящий может оценивать маршрут: автор свой маршрут не оценивает',
+  })
+  canVote: boolean;
 
   @ApiProperty({
     description:
@@ -228,6 +250,14 @@ export class CreateRouteDto {
     message: 'Сезон — лето, зима или круглогодично',
   })
   season: RouteSeason;
+
+  @ApiProperty({
+    description: 'Флаг «с палатками»: ночёвки на маршруте в палатках',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'Флаг «с палатками» должен быть true или false' })
+  hasTents?: boolean;
 }
 
 /**
@@ -307,6 +337,14 @@ export class UpdateRouteDto {
     message: 'Сезон — лето, зима или круглогодично',
   })
   season?: RouteSeason;
+
+  @ApiProperty({
+    description: 'Флаг «с палатками»: ночёвки на маршруте в палатках',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'Флаг «с палатками» должен быть true или false' })
+  hasTents?: boolean;
 }
 
 /**
@@ -480,6 +518,21 @@ export class RouteRatingDto {
     nullable: true,
   })
   myVote: 1 | -1 | null;
+
+  @ApiProperty({ description: 'Сколько лайков у описания маршрута', example: 4 })
+  likes: number;
+
+  @ApiProperty({
+    description: 'Сколько дизлайков у описания маршрута',
+    example: 1,
+  })
+  dislikes: number;
+
+  @ApiProperty({
+    description:
+      'Смотрящий может оценивать маршрут: автор свой маршрут не оценивает',
+  })
+  canVote: boolean;
 }
 
 /** Один человек, прошедший маршрут. */

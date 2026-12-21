@@ -24,6 +24,7 @@ import {
   SetRouteVoteDto,
   UpdateRouteDto,
 } from './dto/route.dto';
+import { RouteEventsService } from './route-events.service';
 import {
   ROUTE_DAYS_MAX,
   ROUTE_DESCRIPTION_MAX,
@@ -76,6 +77,7 @@ export class RoutesService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly storage: StorageService,
+    private readonly events: RouteEventsService,
   ) {}
 
   /**
@@ -94,15 +96,17 @@ export class RoutesService {
     const daysCount = normalizeDaysCount(dto.daysCount);
     const pace = normalizePace(dto.pace);
     const season = normalizeSeason(dto.season);
+    const hasTents = dto.hasTents === true;
 
     const routeId = await this.dataSource.transaction(async (manager) => {
       const inserted = returningRows<{ id: string }>(
         await manager.query(
           `INSERT INTO routes
-             (author_user_id, name, description, days_count, pace, season)
-           VALUES ($1, $2, $3, $4, $5, $6)
+             (author_user_id, name, description, days_count, pace, season,
+              has_tents)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id`,
-          [userId, name, description, daysCount, pace, season],
+          [userId, name, description, daysCount, pace, season, hasTents],
         ),
       );
 
@@ -119,6 +123,8 @@ export class RoutesService {
 
       return id;
     });
+
+    this.events.emit(routeId, 'route', userId);
 
     return this.getRoute(userId, routeId);
   }
@@ -221,6 +227,7 @@ export class RoutesService {
       }
       if (dto.pace !== undefined) add('pace', normalizePace(dto.pace));
       if (dto.season !== undefined) add('season', normalizeSeason(dto.season));
+      if (dto.hasTents !== undefined) add('has_tents', dto.hasTents === true);
 
       if (dto.movementTypes !== undefined) {
         const movementTypes = normalizeMovementTypes(dto.movementTypes);
@@ -249,6 +256,8 @@ export class RoutesService {
         );
       }
     });
+
+    this.events.emit(id, 'route', userId);
 
     return this.getRoute(userId, id);
   }
@@ -283,6 +292,8 @@ export class RoutesService {
         this.storage.deleteRouteTrackGpx(id, trackId).catch(() => undefined),
       ),
     );
+
+    this.events.emit(id, 'route', userId);
   }
 
   // ─── рейтинг ───
@@ -294,10 +305,17 @@ export class RoutesService {
     dto: SetRouteVoteDto,
   ): Promise<RouteRatingDto> {
     const id = String(routeId);
-    await this.assertRouteExists(id);
+    const authorId = await this.assertRouteExists(id);
 
     if (![1, -1].includes(dto.vote)) {
       throw new BadRequestException('Голос — 1 (лайк) или -1 (дизлайк)');
+    }
+
+    // Автор не оценивает собственное описание (21.12.2026): «Автор не может
+    // выставлять себе рейтинг». Проверка на сервере, а не только скрытием
+    // кнопок: прямой запрос не должен накручивать рейтинг.
+    if (authorId === userId) {
+      throw new ForbiddenException('Автор не может оценивать свой маршрут');
     }
 
     await this.dataSource.query(
@@ -308,6 +326,8 @@ export class RoutesService {
              updated_at = now()`,
       [id, userId, dto.vote],
     );
+
+    this.events.emit(id, 'rating', userId);
 
     return this.ratingFor(id, userId);
   }
@@ -325,6 +345,8 @@ export class RoutesService {
       [id, userId],
     );
 
+    this.events.emit(id, 'rating', userId);
+
     return this.ratingFor(id, userId);
   }
 
@@ -336,18 +358,38 @@ export class RoutesService {
       `SELECT (SELECT COALESCE(sum(vote), 0)::int
                  FROM route_votes
                 WHERE route_id = $1) AS rating,
+              (SELECT count(*)::int
+                 FROM route_votes
+                WHERE route_id = $1 AND vote = 1) AS likes,
+              (SELECT count(*)::int
+                 FROM route_votes
+                WHERE route_id = $1 AND vote = -1) AS dislikes,
               (SELECT vote
                  FROM route_votes
-                WHERE route_id = $1 AND user_id = $2) AS "myVote"`,
+                WHERE route_id = $1 AND user_id = $2) AS "myVote",
+              r.author_user_id AS "authorUserId"
+         FROM routes r
+        WHERE r.id = $1`,
       [routeId, userId],
-    )) as { rating: number; myVote: number | null }[];
+    )) as {
+      rating: number;
+      likes: number;
+      dislikes: number;
+      myVote: number | null;
+      authorUserId: string;
+    }[];
+
+    const row = rows[0];
 
     return {
-      rating: Number(rows[0]?.rating ?? 0),
+      rating: Number(row?.rating ?? 0),
+      likes: Number(row?.likes ?? 0),
+      dislikes: Number(row?.dislikes ?? 0),
       myVote:
-        rows[0]?.myVote === null || rows[0]?.myVote === undefined
+        row?.myVote === null || row?.myVote === undefined
           ? null
-          : (Number(rows[0].myVote) as 1 | -1),
+          : (Number(row.myVote) as 1 | -1),
+      canVote: row !== undefined && row.authorUserId !== userId,
     };
   }
 
@@ -373,6 +415,7 @@ export class RoutesService {
         'DELETE FROM route_visits WHERE route_id = $1 AND user_id = $2',
         [id, userId],
       );
+      this.events.emit(id, 'visits', userId);
       throw new ConflictException(
         'Вы уже прошли этот маршрут в походе — отметка не нужна',
       );
@@ -384,6 +427,8 @@ export class RoutesService {
        ON CONFLICT (route_id, user_id) DO NOTHING`,
       [id, userId],
     );
+
+    this.events.emit(id, 'visits', userId);
   }
 
   /**
@@ -403,6 +448,8 @@ export class RoutesService {
       'DELETE FROM route_visits WHERE route_id = $1 AND user_id = $2',
       [id, userId],
     );
+
+    this.events.emit(id, 'visits', userId);
   }
 
   /** Люди, прошедшие маршрут, и счётчики. */
@@ -498,16 +545,18 @@ export class RoutesService {
 
   // ─── private ───
 
-  /** Маршрут есть; возвращает его автора. */
-  private async assertRouteExists(routeId: string): Promise<void> {
+  /** Маршрут есть; возвращает id его автора. */
+  private async assertRouteExists(routeId: string): Promise<string> {
     const rows = (await this.dataSource.query(
-      'SELECT 1 FROM routes WHERE id = $1',
+      'SELECT author_user_id AS "authorUserId" FROM routes WHERE id = $1',
       [routeId],
-    )) as unknown[];
+    )) as { authorUserId: string }[];
 
     if (rows.length === 0) {
       throw new NotFoundException('Маршрут не найден');
     }
+
+    return rows[0]!.authorUserId;
   }
 
   /**
@@ -629,6 +678,7 @@ export class RoutesService {
       daysCount: Number(row.daysCount),
       pace: row.pace,
       season: row.season,
+      hasTents: row.hasTents === true,
       movementTypes: row.movementTypes ?? [],
       author: {
         id: row.authorUserId,
@@ -640,6 +690,9 @@ export class RoutesService {
         row.myVote === null || row.myVote === undefined
           ? null
           : (Number(row.myVote) as 1 | -1),
+      likes: Number(row.likes ?? 0),
+      dislikes: Number(row.dislikes ?? 0),
+      canVote: row.authorUserId !== viewerId,
       visitsCount: Number(row.visitsCount ?? 0),
       visitorsCount: Number(row.visitorsCount ?? 0),
       tracksCount: Number(row.tracksCount ?? 0),
@@ -672,6 +725,7 @@ const ROUTE_SELECT_SQL = `
          r.days_count AS "daysCount",
          r.pace,
          r.season,
+         r.has_tents AS "hasTents",
          r.author_user_id AS "authorUserId",
          u.display_name AS "displayName",
          u.avatar_url AS "avatarUrl",
@@ -680,6 +734,12 @@ const ROUTE_SELECT_SQL = `
          (SELECT COALESCE(sum(vote), 0)::int
             FROM route_votes vote
            WHERE vote.route_id = r.id) AS rating,
+         (SELECT count(*)::int
+            FROM route_votes vote
+           WHERE vote.route_id = r.id AND vote.vote = 1) AS likes,
+         (SELECT count(*)::int
+            FROM route_votes vote
+           WHERE vote.route_id = r.id AND vote.vote = -1) AS dislikes,
          (SELECT vote.vote
             FROM route_votes vote
            WHERE vote.route_id = r.id AND vote.user_id = $1) AS "myVote",
@@ -745,12 +805,15 @@ interface RouteRow {
   daysCount: number;
   pace: RoutePace;
   season: RouteSeason;
+  hasTents: boolean;
   authorUserId: string;
   displayName: string;
   avatarUrl: string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
   rating: number;
+  likes: number;
+  dislikes: number;
   myVote: number | null;
   movementTypes: TrackMovementType[] | null;
   visitsCount: number;

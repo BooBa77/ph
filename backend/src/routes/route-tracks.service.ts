@@ -35,6 +35,7 @@ import {
   RouteTracksDto,
   UpdateRouteTrackDto,
 } from './dto/route-track.dto';
+import { RouteEventsService } from './route-events.service';
 
 /**
  * GPS-треки маршрута (21.12.2026).
@@ -58,6 +59,7 @@ export class RouteTracksService {
     private readonly dataSource: DataSource,
     private readonly storage: StorageService,
     private readonly nakarteTracks: NakarteTrackService,
+    private readonly events: RouteEventsService,
   ) {}
 
   /** Секция «Треки маршрута» для смотрящего: права, карта и список. */
@@ -140,6 +142,8 @@ export class RouteTracksService {
       );
     }
 
+    this.events.emit(id, 'tracks', userId);
+
     return this.buildSection(userId, id, userId);
   }
 
@@ -214,6 +218,8 @@ export class RouteTracksService {
       throw problem;
     }
 
+    this.events.emit(id, 'tracks', userId);
+
     return this.buildSection(userId, id, userId);
   }
 
@@ -266,6 +272,8 @@ export class RouteTracksService {
       }
     }
 
+    this.events.emit(id, 'tracks', userId);
+
     return this.buildSection(userId, id, userId);
   }
 
@@ -296,6 +304,7 @@ export class RouteTracksService {
       await this.storage
         .deleteRouteTrackGpx(id, String(trackId))
         .catch(() => undefined);
+      this.events.emit(id, 'tracks', userId);
     }
   }
 
