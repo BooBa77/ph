@@ -152,6 +152,14 @@ export class TripResponseDto {
   routeText: string;
 
   @ApiProperty({
+    description:
+      'Маршрут, на основе которого создан поход (`trips.route_id`); null — обычный поход',
+    example: '12',
+    nullable: true,
+  })
+  routeId: string | null;
+
+  @ApiProperty({
     description: 'Требования к участникам',
     nullable: true,
   })
@@ -309,6 +317,7 @@ export class TripResponseDto {
       announcement: trip.announcement,
       photoUrl: trip.photoUrl ?? null,
       routeText: trip.routeText,
+      routeId: trip.routeId ?? null,
       requirementsText: trip.requirementsText,
       hasGuitar: trip.hasGuitar,
       visibility: trip.visibility,

@@ -57,6 +57,7 @@ import { TripEventsController } from './trip-events.controller';
 import { TripContentInterceptor } from './trip-content.interceptor';
 import { AnnouncesEventsService } from './announces-events.service';
 import { TripEventsService } from './trip-events.service';
+import { RouteEventsModule } from '../routes/route-events.module';
 import { TripsService } from './trips.service';
 import { TripMealsController } from './trip-meals.controller';
 import { TripMealsEventsController } from './trip-meals-events.controller';
@@ -170,6 +171,9 @@ import { ObjectsService } from './objects.service';
     // Фото похода и дневника (06.12.2026): StorageService не знает про
     // походы, поэтому модуль хранилища импортируется отдельно.
     StorageModule,
+    // Канал «Маршрутов»: завершение похода на основе маршрута сообщает
+    // карточке маршрута, что прохождения изменились.
+    RouteEventsModule,
   ],
   controllers: [
     TripsController,

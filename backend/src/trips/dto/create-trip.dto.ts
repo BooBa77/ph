@@ -9,6 +9,7 @@ import {
   IsISO8601,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -305,4 +306,15 @@ export class CreateTripDto {
   @ValidateNested({ each: true })
   @Type(() => TripDateVariantDto)
   dateVariants?: TripDateVariantDto[];
+
+  @ApiProperty({
+    description:
+      'Маршрут, на основе которого создаётся поход: описание и треки уже перенесены, связь — trips.route_id',
+    example: '12',
+    required: false,
+  })
+  @IsOptional()
+  @IsString({ message: 'Маршрут должен быть id маршрута' })
+  @Matches(/^\d+$/, { message: 'Маршрут должен быть id маршрута' })
+  routeId?: string;
 }

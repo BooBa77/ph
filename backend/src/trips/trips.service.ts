@@ -127,7 +127,9 @@ import {
 import { localDayRange, nextWeekendRange, previousWeekendRange } from './weekend';
 import { tripNameOf } from './trip-name';
 import { TripEventsService } from './trip-events.service';
+import { RouteEventsService } from '../routes/route-events.service';
 import { StorageService } from '../storage/storage.service';
+import { returningRows } from './query-rows';
 import { ConversationsService } from './conversations.service';
 import { NotificationsService } from './notifications.service';
 import { readTripCacheState } from './trip-cache-state';
@@ -335,6 +337,13 @@ export class TripsService {
      * в транзакции, а файлы — после коммита, как и остальные файлы домена.
      */
     private readonly storage: StorageService,
+    /**
+     * Канал «Маршрутов» (21.12.2026): завершение похода на основе маршрута
+     * меняет проектные прохождения, и карточка маршрута должна перечитать
+     * секцию «Прохождения» без перезагрузки. Модуль событий отдельный,
+     * чтобы не было цикла `RoutesModule` ↔ `TripsModule`.
+     */
+    private readonly routeEvents: RouteEventsService,
   ) {}
 
   /**
@@ -370,6 +379,19 @@ export class TripsService {
      * в «Планирую» (`prepareTripFromIdea`).
      */
     const isIdea = status === 'idea';
+
+    /**
+     * Поход на основе маршрута (21.12.2026): `routeId` приходит из формы
+     * создания, а описание и объекты уже в `routeText`. Треки маршрута
+     * переносим в `trip_tracks` в той же транзакции — иначе поход остался
+     * бы без них при сбое на середине пути. Файлы GPX копируем после
+     * коммита: чтение диска не должно держать транзакцию.
+     */
+    const routeId = dto.routeId ?? null;
+    const copiedRouteTrackFiles: {
+      routeTrackId: string;
+      tripTrackId: string;
+    }[] = [];
 
     this.assertPriceRules(isCommercial, dto.priceRub, dto.priceNote);
     this.assertDates(status, startsAt, endsAt);
@@ -411,12 +433,37 @@ export class TripsService {
         }
       }
 
+      /**
+       * Маршрут-основа: если он прислан, он обязан существовать. Если
+       * описание не пришло в теле (вызов API напрямую), берём описание
+       * маршрута — «создание похода на основе маршрута берёт описание,
+       * треки и объекты» должно работать и без помощи фронта.
+       */
+      let tripRouteId: string | null = null;
+      let tripRouteText = dto.routeText ?? '';
+
+      if (routeId !== null) {
+        const routeRows = (await manager.query(
+          'SELECT id, description FROM routes WHERE id = $1',
+          [routeId],
+        )) as { id: string; description: string }[];
+
+        if (routeRows.length === 0) {
+          throw new BadRequestException('Маршрут не найден');
+        }
+
+        tripRouteId = routeId;
+        if (dto.routeText === undefined) {
+          tripRouteText = routeRows[0]?.description ?? '';
+        }
+      }
+
       const trip = await manager.save(
         manager.create(Trip, {
           organizerUserId,
           goalObjectId: String(dto.goalObjectId),
           announcement: dto.announcement ?? null,
-          routeText: dto.routeText ?? '',
+          routeText: tripRouteText,
           requirementsText: dto.requirementsText ?? null,
           hasGuitar: dto.hasGuitar ?? false,
           visibility: dto.visibility ?? 'public',
@@ -429,6 +476,7 @@ export class TripsService {
           priceRub: dto.priceRub ?? null,
           priceNote: dto.priceNote ?? null,
           depositRub: dto.depositRub ?? null,
+          routeId: tripRouteId,
         }),
       );
 
@@ -512,6 +560,67 @@ export class TripsService {
        */
       await this.syncRouteElements(manager, trip.id, trip.routeText);
 
+      /**
+       * Треки маршрута — в планируемые треки похода (21.12.2026).
+       *
+       * Вставляем по одной строке, а не `INSERT ... SELECT`: так получаем
+       * пару «трек маршрута → трек похода» и после коммита копируем GPX-файл
+       * под новым путём. Геометрия и способ перемещения переезжают вместе
+       * со строкой. Автор трека — организатор похода, трек сразу принят:
+       * новый поход ещё не завершён, значит фаза `planned`.
+       */
+      if (tripRouteId !== null) {
+        const routeTracks = (await manager.query(
+          `SELECT id,
+                  name,
+                  nakarte_url AS "nakarteUrl",
+                  movement_type AS "movementType",
+                  description
+             FROM route_tracks
+            WHERE route_id = $1
+            ORDER BY id`,
+          [tripRouteId],
+        )) as {
+          id: string;
+          name: string;
+          nakarteUrl: string;
+          movementType: string | null;
+          description: string | null;
+        }[];
+
+        for (const routeTrack of routeTracks) {
+          const insertedTrack = returningRows<{ id: string }>(
+            await manager.query(
+              `INSERT INTO trip_tracks
+                 (trip_id, author_user_id, name, nakarte_url, phase,
+                  movement_type, description, geom, approved_at, approved_by)
+               SELECT $1, $2, $3, $4, 'planned', $5, $6, geom, now(), $2::uuid
+                 FROM route_tracks
+                WHERE id = $7 AND route_id = $8
+               RETURNING id`,
+              [
+                trip.id,
+                organizerUserId,
+                routeTrack.name,
+                routeTrack.nakarteUrl,
+                routeTrack.movementType,
+                routeTrack.description,
+                routeTrack.id,
+                tripRouteId,
+              ],
+            ),
+          );
+
+          const tripTrackId = insertedTrack[0]?.id;
+          if (tripTrackId !== undefined) {
+            copiedRouteTrackFiles.push({
+              routeTrackId: String(routeTrack.id),
+              tripTrackId: String(tripTrackId),
+            });
+          }
+        }
+      }
+
       // Цель уже прочитана — подставляем её в ответ, чтобы фронт не ходил
       // за именем отдельным запросом.
       trip.goalObject = goal;
@@ -528,6 +637,32 @@ export class TripsService {
 
       return TripResponseDto.from(trip, dateVariants);
     });
+
+    /**
+     * Копируем GPX-файлы треков маршрута под новыми id похода. Ошибка
+     * копирования не отменяет поход: строка с геометрией в PostGIS уже
+     * есть, карта и список работают, а файл добрать можно повторным
+     * добавлением трека.
+     */
+    if (routeId !== null) {
+      for (const copied of copiedRouteTrackFiles) {
+        try {
+          const buffer = await this.storage.readRouteTrackGpx(
+            routeId,
+            copied.routeTrackId,
+          );
+          if (buffer !== null) {
+            await this.storage.saveTrackGpx(
+              String(response.id),
+              copied.tripTrackId,
+              buffer,
+            );
+          }
+        } catch {
+          // См. комментарий выше: трек остаётся с геометрией и ссылкой.
+        }
+      }
+    }
 
     /**
      * Новый поход мог попасть в чью-то ленту «Анонсов» — сигнал всем
@@ -2712,6 +2847,8 @@ export class TripsService {
     // у локальной переменной и сужает её до `null`.
     const completed: { trip: Trip | null } = { trip: null };
     const plannedTrackIds: string[] = [];
+    /** Маршрут похода — по нему после коммита шлём событие прохождений. */
+    let completedRouteId: string | null = null;
 
     const response = await this.dataSource.transaction(async (manager) => {
       const trip = await this.findOwnedTrip(manager, userId, id);
@@ -2763,7 +2900,10 @@ export class TripsService {
        * прохождения считаются по походам, а поход — факт, отметка —
        * воспоминание. Та же логика, что у «я здесь был» объектов.
        */
-      await this.dropManualRouteVisits(manager, String(trip.id));
+      completedRouteId = await this.dropManualRouteVisits(
+        manager,
+        String(trip.id),
+      );
 
       /**
        * Треки планируемого похода больше не нужны (14.12.2026): поход
@@ -2811,6 +2951,12 @@ export class TripsService {
     // Шапка на других вкладках перечитывает поход тем же событием,
     // что и правка свойств: правки закрылись, меню и кнопки изменились.
     this.events.emitTrip(String(id), userId);
+
+    // Карточка маршрута перечитывает «Прохождения»: завершённый поход
+    // стал проектным прохождением его идущих (21.12.2026).
+    if (completedRouteId !== null) {
+      this.routeEvents.emit(completedRouteId, 'visits', userId);
+    }
 
     return response;
   }
@@ -2903,7 +3049,18 @@ export class TripsService {
   private async dropManualRouteVisits(
     manager: EntityManager,
     tripId: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
+    const routeRows = (await manager.query(
+      `SELECT route_id AS "routeId" FROM trips WHERE id = $1`,
+      [tripId],
+    )) as { routeId: string | null }[];
+    const routeId =
+      routeRows[0]?.routeId === null || routeRows[0]?.routeId === undefined
+        ? null
+        : String(routeRows[0].routeId);
+
+    if (routeId === null) return null;
+
     await manager.query(
       `DELETE FROM route_visits AS visit
         USING trips AS trip, trip_participants AS person
@@ -2915,6 +3072,8 @@ export class TripsService {
           AND visit.user_id = person.user_id`,
       [tripId],
     );
+
+    return routeId;
   }
 
   /**
