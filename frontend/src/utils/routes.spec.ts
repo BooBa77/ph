@@ -9,7 +9,6 @@ import {
   plainRouteDescription,
   routeDaysLabel,
   routeMovementLabels,
-  routeRatingText,
   routeVisitorsLabel,
   routeVisitsLabel,
   validateRouteForm,
@@ -22,6 +21,7 @@ const validForm: RouteFormState = {
   daysCount: '3',
   pace: 'average',
   season: 'summer',
+  hasTents: false,
 }
 
 describe('utils/routes: фильтр и запрос списка', () => {
@@ -90,12 +90,6 @@ describe('utils/routes: подписи и голос', () => {
     expect(routeMovementLabels(['walk', 'raft'])).toEqual(['пешком', 'сплав'])
   })
 
-  it('рейтинг показывается со знаком', () => {
-    expect(routeRatingText(3)).toBe('+3')
-    expect(routeRatingText(0)).toBe('0')
-    expect(routeRatingText(-2)).toBe('−2')
-  })
-
   it('повторный голос снимается, противоположный заменяет', () => {
     expect(nextRouteVote(null, 1)).toBe(1)
     expect(nextRouteVote(1, 1)).toBeNull()
@@ -105,14 +99,23 @@ describe('utils/routes: подписи и голос', () => {
 })
 
 describe('utils/routes: описание и форма', () => {
-  it('в коротком описании токены заменяются словами, разметка снимается', () => {
+  it('в коротком описании токены объектов становятся именами, разметка снимается', () => {
     expect(
-      plainRouteDescription('**Важно:** ночёвка у [[object:42]]\n\n- вода'),
-    ).toBe('Важно: ночёвка у объект 42 вода')
+      plainRouteDescription(
+        '**Важно:** ночёвка у [[object:42]]\n\n- вода',
+        { '[[object:42]]': 'Витязь' },
+      ),
+    ).toBe('Важно: ночёвка у Витязь вода')
+  })
+
+  it('без имени объекта остаётся запасная подпись «объект N»', () => {
+    expect(plainRouteDescription('Идём к [[object:716]]')).toBe(
+      'Идём к объект 716',
+    )
   })
 
   it('длинное описание обрезается многоточием', () => {
-    const text = plainRouteDescription('а'.repeat(20), 10)
+    const text = plainRouteDescription('а'.repeat(20), {}, 10)
     expect(text).toHaveLength(10)
     expect(text.endsWith('…')).toBe(true)
   })

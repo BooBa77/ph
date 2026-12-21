@@ -7,6 +7,12 @@ const mocks = vi.hoisted(() => ({
   getRoute: vi.fn(),
   deleteRoute: vi.fn(),
   listObjectsByIds: vi.fn(),
+  subscribeRouteEvents: vi.fn(
+    (
+      _id: string,
+      _onEvent: (event: { scope: string; actorId: string; at: string }) => void,
+    ) => () => undefined,
+  ),
   replace: vi.fn(),
   params: { id: '7' } as Record<string, string>,
   query: {} as Record<string, string>,
@@ -15,6 +21,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/api/routes', () => ({
   getRoute: mocks.getRoute,
   deleteRoute: mocks.deleteRoute,
+}))
+
+vi.mock('@/api/events', () => ({
+  subscribeRouteEvents: mocks.subscribeRouteEvents,
 }))
 
 vi.mock('@/api/objects', () => ({
@@ -35,10 +45,14 @@ function route(overrides: Record<string, unknown> = {}) {
     daysCount: 3,
     pace: 'average',
     season: 'summer',
+    hasTents: true,
     movementTypes: ['walk'],
     author: { id: 'u-1', displayName: 'Сергей', avatarUrl: null },
     rating: 2,
+    likes: 2,
+    dislikes: 0,
     myVote: null,
+    canVote: true,
     visitsCount: 1,
     visitorsCount: 1,
     tracksCount: 1,
@@ -101,6 +115,28 @@ describe('RouteDetailView', () => {
 
     expect(mocks.deleteRoute).toHaveBeenCalledWith('7')
     expect(mocks.replace).toHaveBeenCalledWith({ name: 'routes' })
+  })
+
+  it('предлагает создать поход на основе маршрута и подписывается на поток', async () => {
+    const wrapper = mounted()
+    await flushPromises()
+
+    const link = wrapper
+      .findAllComponents(RouterLinkStub)
+      .find((item) => item.attributes('data-test') === 'route-detail-create-trip')
+    expect(link?.props('to')).toEqual({
+      name: 'trips-create',
+      query: { routeId: '7' },
+    })
+    expect(mocks.subscribeRouteEvents).toHaveBeenCalledWith('7', expect.any(Function))
+    expect(wrapper.find('[data-test="route-detail-tents"]').text()).toContain('с палатками')
+
+    // Правка из другого окна приходит событием `route` и перечитывает карточку.
+    const handler = mocks.subscribeRouteEvents.mock.calls[0]?.[1]
+    const calls = mocks.getRoute.mock.calls.length
+    handler?.({ scope: 'route', actorId: 'u-2', at: '2026-12-21T10:00:00Z' })
+    await flushPromises()
+    expect(mocks.getRoute.mock.calls.length).toBeGreaterThan(calls)
   })
 
   it('не показывает кнопки правки чужого маршрута и показывает уведомление о треке', async () => {

@@ -6,10 +6,20 @@ import RoutesView from '@/views/routes/RoutesView.vue'
 
 const mocks = vi.hoisted(() => ({
   listRoutes: vi.fn(),
+  listObjectsByIds: vi.fn(),
+  subscribeRouteListEvents: vi.fn(() => () => undefined),
 }))
 
 vi.mock('@/api/routes', () => ({
   listRoutes: mocks.listRoutes,
+}))
+
+vi.mock('@/api/objects', () => ({
+  listObjectsByIds: mocks.listObjectsByIds,
+}))
+
+vi.mock('@/api/events', () => ({
+  subscribeRouteListEvents: mocks.subscribeRouteListEvents,
 }))
 
 const RouteFilterPanelStub = defineComponent({
@@ -46,10 +56,14 @@ function route(id: number) {
     daysCount: 3,
     pace: 'average',
     season: 'summer',
+    hasTents: true,
     movementTypes: ['walk'],
     author: { id: 'u-1', displayName: 'Сергей', avatarUrl: null },
     rating: 1,
+    likes: 3,
+    dislikes: 1,
     myVote: null,
+    canVote: true,
     visitsCount: 2,
     visitorsCount: 1,
     tracksCount: 1,
@@ -77,6 +91,9 @@ describe('RoutesView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.listRoutes.mockResolvedValue({ routes: [route(1)], total: 1 })
+    mocks.listObjectsByIds.mockResolvedValue([
+      { id: '42', name: 'Витязь', type: 'скальник', url: null, parentId: null, parentName: null },
+    ])
   })
 
   it('загружает список и показывает карточку, счётчик и создание', async () => {
@@ -92,6 +109,11 @@ describe('RoutesView', () => {
     expect(wrapper.findComponent(RouterLinkStub).props('to')).toEqual({
       name: 'route-create',
     })
+    // Токен объекта в превью становится именем из справочника, а не «объект 42».
+    expect(wrapper.get('[data-test="route-card-excerpt"]').text()).toContain('Витязь')
+    expect(wrapper.get('[data-test="route-card-excerpt"]').text()).not.toContain('объект 42')
+    expect(wrapper.get('[data-test="route-card-likes"]').text()).toContain('3')
+    expect(mocks.subscribeRouteListEvents).toHaveBeenCalled()
   })
 
   it('смена сортировки перечитывает список с новым порядком', async () => {

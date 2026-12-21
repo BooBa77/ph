@@ -37,16 +37,19 @@ describe('SidebarIcon: tracks (своя иконка «Тропы»)', () => {
 })
 
 describe('SidebarIcon: routes', () => {
-  it('рисует два флажка, соединённые изогнутой линией', () => {
+  it('рисует две отметки на карте, соединённые S-образной линией', () => {
     const wrapper = mount(SidebarIcon, { props: { name: 'routes' } })
     const paths = wrapper.findAll('path')
 
     expect(wrapper.find('svg').attributes('viewBox')).toBe('0 0 24 24')
-    expect(paths).toHaveLength(5)
-    // Первая и последняя — стойки флажков, средняя — плавная связь.
-    expect(paths[0]?.attributes('d')).toContain('M6')
-    expect(paths[3]?.attributes('d')).toContain('M18')
-    expect(paths[4]?.attributes('d')).toContain('c')
+    // Две метки-капли и линия пути; внутри меток и на концах линии — точки.
+    expect(paths).toHaveLength(3)
+    expect(wrapper.findAll('circle')).toHaveLength(4)
+    expect(wrapper.find('g').attributes('stroke-width')).toBe('1.9')
+    expect(paths[0]?.attributes('d')).toContain('M18.5')
+    expect(paths[1]?.attributes('d')).toContain('M5.2')
+    expect(paths[2]?.attributes('d')).toContain('M18.7')
+    expect(paths[2]?.attributes('d')).toContain('c')
   })
 })
 

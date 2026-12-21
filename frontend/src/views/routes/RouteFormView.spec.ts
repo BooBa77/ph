@@ -53,10 +53,14 @@ function savedRoute(overrides: Record<string, unknown> = {}) {
     daysCount: 4,
     pace: 'average',
     season: 'summer',
+    hasTents: false,
     movementTypes: ['walk'],
     author: { id: 'u-1', displayName: 'Сергей', avatarUrl: null },
     rating: 0,
+    likes: 0,
+    dislikes: 0,
     myVote: null,
+    canVote: false,
     visitsCount: 0,
     visitorsCount: 0,
     tracksCount: 0,
@@ -108,6 +112,7 @@ describe('RouteFormView', () => {
     await wrapper.get('[data-test="route-form-days"]').setValue('4')
     await wrapper.get('[data-test="route-form-pace"]').setValue('above_average')
     await wrapper.get('[data-test="route-form-season"]').setValue('winter')
+    await wrapper.get('[data-test="route-form-tents"]').setValue(true)
     wrapper
       .findComponent(MarkdownEditorStub)
       .vm.$emit('update:modelValue', 'Идём к [[object:42]]')
@@ -136,6 +141,7 @@ describe('RouteFormView', () => {
       daysCount: 4,
       pace: 'above_average',
       season: 'winter',
+      hasTents: true,
     })
     expect(mocks.createRouteTrack).toHaveBeenCalledWith('99', {
       name: 'Пешая часть',
@@ -172,6 +178,7 @@ describe('RouteFormView', () => {
         daysCount: 2,
         pace: 'below_average',
         season: 'winter',
+        hasTents: true,
       }),
     )
     const wrapper = mounted()
@@ -196,6 +203,7 @@ describe('RouteFormView', () => {
       daysCount: 2,
       pace: 'below_average',
       season: 'winter',
+      hasTents: true,
     })
     expect(mocks.replace).toHaveBeenCalledWith({
       name: 'route-detail',

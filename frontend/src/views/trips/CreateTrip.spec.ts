@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -21,14 +21,24 @@ import CreateTrip from '@/views/trips/CreateTrip.vue'
  */
 const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
+  listObjectsByIds: vi.fn(),
   createTrip: vi.fn(),
   listTripTypes: vi.fn(),
+  getRoute: vi.fn(),
+  getRouteTracks: vi.fn(),
 }))
 
-vi.mock('@/api/objects', () => ({ listObjects: mocks.listObjects }))
+vi.mock('@/api/objects', () => ({
+  listObjects: mocks.listObjects,
+  listObjectsByIds: mocks.listObjectsByIds,
+}))
 vi.mock('@/api/trips', () => ({
   createTrip: mocks.createTrip,
   listTripTypes: mocks.listTripTypes,
+}))
+vi.mock('@/api/routes', () => ({
+  getRoute: mocks.getRoute,
+  getRouteTracks: mocks.getRouteTracks,
 }))
 
 const TOURISM = [
@@ -97,9 +107,20 @@ describe('CreateTrip', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     mocks.listObjects.mockReset()
+    mocks.listObjectsByIds.mockReset()
     mocks.createTrip.mockReset()
     mocks.listTripTypes.mockReset()
+    mocks.getRoute.mockReset()
+    mocks.getRouteTracks.mockReset()
     mocks.listObjects.mockResolvedValue([VITYAZ])
+    mocks.listObjectsByIds.mockResolvedValue([VITYAZ])
+    mocks.getRouteTracks.mockResolvedValue({
+      routeId: '7',
+      canAdd: false,
+      canManage: false,
+      mapUrl: null,
+      tracks: [],
+    })
     mocks.listTripTypes.mockResolvedValue({ types: TOURISM, defaultTypeId: 19 })
     mocks.createTrip.mockResolvedValue({
       id: '1',
@@ -473,6 +494,97 @@ describe('CreateTrip', () => {
 
     await submit(wrapper)
     expect(mocks.createTrip).not.toHaveBeenCalled()
+  })
+
+  it('с маршрута предзаполняет описание, объект, анонс и треки, а даты оставляет выбрать', async () => {
+    mocks.getRoute.mockResolvedValue({
+      id: '7',
+      name: 'Трёхдневка на Витязь',
+      description: 'Идём к [[object:10]]',
+      daysCount: 3,
+      pace: 'average',
+      season: 'summer',
+      hasTents: true,
+      movementTypes: ['walk'],
+      author: { id: 'u-1', displayName: 'Сергей', avatarUrl: null },
+      rating: 0,
+      likes: 0,
+      dislikes: 0,
+      myVote: null,
+      canVote: true,
+      visitsCount: 0,
+      visitorsCount: 0,
+      tracksCount: 1,
+      createdAt: '2026-12-21T08:00:00.000Z',
+      updatedAt: '2026-12-21T08:00:00.000Z',
+      canEdit: false,
+      viewerVisited: false,
+      viewerManual: false,
+      canMarkVisited: true,
+    })
+    mocks.getRouteTracks.mockResolvedValue({
+      routeId: '7',
+      canAdd: false,
+      canManage: false,
+      mapUrl: 'https://nakarte.me/#m=13/51.5/103.6',
+      tracks: [
+        {
+          id: '1',
+          name: 'Пешая часть',
+          nakarteUrl: '',
+          movementType: 'walk',
+          description: null,
+          author: { id: 'u-1', displayName: 'Сергей', avatarUrl: null },
+          createdAt: '2026-12-21T08:00:00.000Z',
+          canManage: false,
+          hasGpx: true,
+        },
+      ],
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/trips/new', name: 'trips-create', component: CreateTrip },
+        { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/trips/new?routeId=7')
+    await router.isReady()
+
+    const wrapper = mount(CreateTrip, { global: { plugins: [router] } })
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+
+    expect(mocks.getRoute).toHaveBeenCalledWith('7')
+    expect(mocks.getRouteTracks).toHaveBeenCalledWith('7')
+    expect(
+      (wrapper.get('[data-test="announcement"]').element as HTMLInputElement).value,
+    ).toBe('Трёхдневка на Витязь')
+    expect(wrapper.get('[data-test="trip-form-source-route-name"]').text()).toBe(
+      'Трёхдневка на Витязь',
+    )
+    expect(wrapper.get('[data-test="trip-form-source-route-tracks"]').text()).toContain(
+      'Пешая часть',
+    )
+    expect(wrapper.get('[data-test="create-trip-route-map"]').attributes('href')).toBe(
+      'https://nakarte.me/#m=13/51.5/103.6',
+    )
+    // Даты не заданы — их выбирает человек; готовность уже «Решено».
+    expect(wrapper.find('[data-test="starts-at"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="selected-goal"]').text()).toContain('Витязь')
+
+    await setMoment(wrapper, 'starts-at', '2027-05-05T09:00')
+    await setMoment(wrapper, 'ends-at', '2027-05-09T18:00')
+    await submit(wrapper)
+
+    expect(lastPayload()).toMatchObject({
+      routeId: '7',
+      goalObjectId: 10,
+      announcement: 'Трёхдневка на Витязь',
+      routeText: 'Идём к [[object:10]]',
+      status: 'decided',
+    })
   })
 
   it('после создания сразу открывается поход', async () => {

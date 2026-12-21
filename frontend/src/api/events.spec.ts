@@ -4,12 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   parseAnnouncesFrame,
   parseConversationFrame,
+  parseRouteFrame,
   parseSseFrame,
   subscribeAnnouncesEvents,
   subscribeConversationEvents,
+  subscribeRouteEvents,
+  subscribeRouteListEvents,
   subscribeTripEvents,
 } from '@/api/events'
-import type { AnnouncesEvent, ConversationEvent, TripEvent } from '@/api/events'
+import type {
+  AnnouncesEvent,
+  ConversationEvent,
+  RouteEvent,
+  TripEvent,
+} from '@/api/events'
 import { useAuthStore } from '@/stores/auth'
 
 /**
@@ -609,6 +617,77 @@ describe('parseAnnouncesFrame', () => {
       parseAnnouncesFrame(announcesFrame({ kind: 'announces', at: 't' })),
     ).toBeNull()
     expect(parseAnnouncesFrame('event: announces\ndata: {битый')).toBeNull()
+  })
+})
+
+function routeEvent(overrides: Partial<RouteEvent> = {}): RouteEvent {
+  return {
+    scope: 'rating',
+    actorId: 'user-1',
+    at: '2026-12-21T10:00:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('поток «Маршрутов»', () => {
+  it('понимает кадр своего имени и отбрасывает чужие scope', () => {
+    expect(parseRouteFrame(frame(routeEvent(), 'route'))).toEqual(routeEvent())
+    expect(
+      parseRouteFrame(frame(routeEvent({ scope: 'visits' }), 'route')),
+    ).toEqual(routeEvent({ scope: 'visits' }))
+    expect(parseRouteFrame(frame(routeEvent(), 'trip'))).toBeNull()
+    expect(
+      parseRouteFrame(frame({ scope: 'unknown', actorId: 'u', at: 't' }, 'route')),
+    ).toBeNull()
+  })
+
+  it('подписывается на поток маршрута и отдаёт события', async () => {
+    setActivePinia(createPinia())
+    useAuthStore().accessToken = 'token-123'
+
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        urls.push(String(input))
+        return streamResponse([`${frame(routeEvent(), 'route')}\n\n`])
+      }),
+    )
+
+    const received: RouteEvent[] = []
+    const stop = subscribeRouteEvents('7', (incoming) => received.push(incoming))
+
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]).toEqual(routeEvent())
+    expect(urls[0]).toBe('/api/routes/7/events')
+
+    stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('список слушает общий поток /api/routes/events', async () => {
+    setActivePinia(createPinia())
+
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        urls.push(String(input))
+        return streamResponse([
+          `${frame(routeEvent({ scope: 'list' }), 'route')}\n\n`,
+        ])
+      }),
+    )
+
+    const received: RouteEvent[] = []
+    const stop = subscribeRouteListEvents((incoming) => received.push(incoming))
+
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]?.scope).toBe('list')
+    expect(urls[0]).toBe('/api/routes/events')
+
+    stop()
+    vi.unstubAllGlobals()
   })
 })
 
