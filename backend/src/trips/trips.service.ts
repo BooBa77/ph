@@ -2758,6 +2758,14 @@ export class TripsService {
       await this.dropManualObjectVisits(manager, String(trip.id));
 
       /**
+       * Поход на основе маршрута состоялся — ручные отметки «Я ходил этот
+       * маршрут» его идущих больше не нужны (21.12.2026): проектные
+       * прохождения считаются по походам, а поход — факт, отметка —
+       * воспоминание. Та же логика, что у «я здесь был» объектов.
+       */
+      await this.dropManualRouteVisits(manager, String(trip.id));
+
+      /**
        * Треки планируемого похода больше не нужны (14.12.2026): поход
        * состоялся, показывается существующая секция треков-результатов.
        * Строки уходят в той же транзакции, файлы — после коммита.
@@ -2877,6 +2885,34 @@ export class TripsService {
                  AND element.object_id = visit.object_id
             )
           )`,
+      [tripId],
+    );
+  }
+
+  /**
+   * Убрать ручные отметки маршрута у идущих участников завершённого похода
+   * (21.12.2026).
+   *
+   * Поход мог быть создан на основе маршрута (`trips.route_id`): после
+   * завершения его идущие — проектные прохождения маршрута, а ручная
+   * отметка «Я ходил этот маршрут» стала бы вторым, лживым
+   * прохождением. Удаляются только отметки идущих на маршрут именно
+   * этого похода; посторонние и другие маршруты не трогаются. Если поход
+   * не на основе маршрута (`route_id IS NULL`), запрос ничего не находит.
+   */
+  private async dropManualRouteVisits(
+    manager: EntityManager,
+    tripId: string,
+  ): Promise<void> {
+    await manager.query(
+      `DELETE FROM route_visits AS visit
+        USING trips AS trip, trip_participants AS person
+        WHERE trip.id = $1
+          AND trip.route_id IS NOT NULL
+          AND person.trip_id = trip.id
+          AND person.status = 'going'
+          AND visit.route_id = trip.route_id
+          AND visit.user_id = person.user_id`,
       [tripId],
     );
   }
