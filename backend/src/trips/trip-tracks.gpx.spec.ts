@@ -7,6 +7,7 @@ import {
   fitMapPosition,
   parseTrackGpx,
   parseUploadedGpx,
+  parseUploadedGpxWithElevations,
   renderTrackGpx,
   simplifySegments,
   trackBbox,
@@ -74,6 +75,49 @@ describe('parseUploadedGpx', () => {
 
     expect(parseUploadedGpx(xml)).toEqual([
       [{ lat: 51.6, lng: 103.7 }],
+    ]);
+  });
+
+  it('читает высоты <ele> и оставляет пропуски на своих вершинах', () => {
+    const xml = `<gpx><trk><trkseg>
+      <trkpt lon='103.6' lat='51.5'><ele>500</ele></trkpt>
+      <trkpt lat="51.51" lon="103.61"/>
+      <trkpt lat="51.52" lon="103.62"><ele> 510.5 </ele><time>2026-12-22T00:00:00Z</time></trkpt>
+      <trkpt lat="91" lon="103.63"><ele>999</ele></trkpt>
+      <trkpt lat="51.53" lon="103.64"><ele></ele></trkpt>
+    </trkseg></trk></gpx>`;
+
+    expect(parseUploadedGpxWithElevations(xml)).toEqual([
+      {
+        points: [
+          { lat: 51.5, lng: 103.6 },
+          { lat: 51.51, lng: 103.61 },
+          { lat: 51.52, lng: 103.62 },
+          { lat: 51.53, lng: 103.64 },
+        ],
+        elevations: [500, null, 510.5, null],
+      },
+    ]);
+  });
+
+  it('самозакрывающийся trkpt и файл без trkseg не ломают высоты', () => {
+    const selfClosed = `<gpx><trkpt lat="51.5" lon="103.6"/><trkpt lat="51.6" lon="103.7"><ele>42</ele></trkpt></gpx>`;
+
+    expect(parseUploadedGpxWithElevations(selfClosed)).toEqual([
+      {
+        points: [
+          { lat: 51.5, lng: 103.6 },
+          { lat: 51.6, lng: 103.7 },
+        ],
+        elevations: [null, 42],
+      },
+    ]);
+    // Прежний вид для походов и маршрутов высоты в точки не добавляет.
+    expect(parseUploadedGpx(selfClosed)).toEqual([
+      [
+        { lat: 51.5, lng: 103.6 },
+        { lat: 51.6, lng: 103.7 },
+      ],
     ]);
   });
 });

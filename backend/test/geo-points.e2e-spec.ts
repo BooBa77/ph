@@ -75,12 +75,19 @@ describe('Тропы: точки и загадки (e2e)', () => {
       .toBuffer();
   }
 
-  function pointKml(lng: number, lat: number, name = 'Точка'): Buffer {
+  function pointKml(
+    lng: number,
+    lat: number,
+    name = 'Точка',
+    altitude?: number,
+  ): Buffer {
+    const coordinates =
+      altitude === undefined ? `${lng},${lat}` : `${lng},${lat},${altitude}`;
     return Buffer.from(
       `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>
   <Placemark><name>${name}</name>
-    <Point><coordinates>${lng},${lat}</coordinates></Point>
+    <Point><coordinates>${coordinates}</coordinates></Point>
   </Placemark>
 </Document></kml>`,
     );
@@ -301,6 +308,76 @@ describe('Тропы: точки и загадки (e2e)', () => {
       { buffer: pointKml(0.1234567, 0.7654321), filename: 'point.kml' },
     ).expect(409);
     expect(duplicate.body.message).toContain('координатами');
+  });
+
+  it('точка: высота из KML — [[z]], без высоты и из nakarte — SQL NULL', async () => {
+    const profileOf = async (id: string): Promise<unknown> => {
+      const rows = await dataSource.query(
+        `SELECT elevation_profile FROM geo_objects WHERE id = $1`,
+        [id],
+      );
+      return rows[0].elevation_profile;
+    };
+
+    const created = await createPoint(
+      authorToken,
+      pointCode,
+      {
+        buffer: pointKml(70.1, 20.1, 'Высокая', 1234),
+        filename: 'height.kml',
+      },
+    ).expect(201);
+    const id = String(created.body.id);
+    createdIds.push(id);
+    expect(created.body.elevationProfile).toBeUndefined();
+    expect(created.body.properties.elevationProfile).toBeUndefined();
+    expect(await profileOf(id)).toEqual([[1234]]);
+
+    // Геометрия двумерная: в точке только lon и lat.
+    const rows = await dataSource.query(
+      `SELECT ST_AsGeoJSON(geom) AS geojson FROM geo_objects WHERE id = $1`,
+      [id],
+    );
+    const geometry = JSON.parse(rows[0].geojson as string) as {
+      coordinates: number[];
+    };
+    expect(geometry.coordinates).toHaveLength(2);
+
+    // Правка до утверждения: новая точка без высоты обнуляет профиль.
+    const flat = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .attach('file', pointKml(70.2, 20.2, 'Без высоты'), 'flat.kml')
+      .expect(200);
+    expect(flat.body.geometry).toEqual({
+      type: 'Point',
+      coordinates: [70.2, 20.2],
+    });
+    expect(await profileOf(id)).toBeNull();
+
+    // Правка на nakarte: высот нет — профиль остаётся SQL NULL.
+    const fromLink = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${authorToken}`)
+      .field(
+        'nakarteUrl',
+        'https://nakarte.me/#m=14/20.3/70.3&nktp=20.3/70.3',
+      )
+      .expect(200);
+    expect(fromLink.body.geometry).toEqual({
+      type: 'Point',
+      coordinates: [70.3, 20.3],
+    });
+    expect(await profileOf(id)).toBeNull();
+
+    // Точка без третьей координаты в KML — SQL NULL, не [[null]].
+    const noHeight = await createPoint(
+      authorToken,
+      pointCode,
+      { buffer: pointKml(70.4, 20.4, 'Ровная'), filename: 'no-height.kml' },
+    ).expect(201);
+    createdIds.push(String(noHeight.body.id));
+    expect(await profileOf(String(noHeight.body.id))).toBeNull();
   });
 
   it('точка из nakarte: nktp, nktl из одной точки; линия и сложная ссылка — отказ', async () => {

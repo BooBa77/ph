@@ -47,12 +47,16 @@ describe('track-file', () => {
     expect(parsed.segments).toHaveLength(1);
     expect(parsed.segments[0]).toHaveLength(3);
     expect(parsed.segments[0]![0]).toEqual({ lat: 52.1, lng: 104.1 });
+    expect(parsed.segmentElevations).toEqual([[0, 0, 0]]);
     expect(parsed.points).toEqual([{ lat: 52.2, lng: 104.2 }]);
+    expect(parsed.pointElevations).toEqual([465]);
 
     const file = parseTrackFile(Buffer.from(KML), 'track.kml');
     expect(file.format).toBe('kml');
     expect(file.segments[0]).toHaveLength(3);
+    expect(file.segmentElevations).toEqual([[0, 0, 0]]);
     expect(file.points).toEqual([{ lat: 52.2, lng: 104.2 }]);
+    expect(file.pointElevations).toEqual([465]);
     expect(file.photos).toEqual([]);
   });
 
@@ -109,5 +113,49 @@ describe('track-file', () => {
     const parsed = parseTrackFile(Buffer.from(gpx), 'track.gpx');
     expect(parsed.format).toBe('gpx');
     expect(parsed.segments[0]).toHaveLength(2);
+    expect(parsed.segmentElevations).toEqual([[null, null]]);
+  });
+
+  it('KML и GPX: пропущенные высоты остаются null на своих вершинах', () => {
+    const kml = `<kml><Document><Placemark><LineString><coordinates>
+      60.1,10.1,100 60.2,10.2 60.3,10.3,
+    </coordinates></LineString></Placemark></Document></kml>`;
+    const kmlFile = parseTrackFile(Buffer.from(kml), 'scale.kml');
+    expect(kmlFile.segmentElevations).toEqual([[100, null, null]]);
+
+    const gpx = `<gpx><trk><trkseg>
+      <trkpt lat="51.5" lon="103.6"><ele>500</ele></trkpt>
+      <trkpt lat="51.51" lon="103.61"/>
+      <trkpt lat="51.52" lon="103.62"><ele> </ele></trkpt>
+      <trkpt lat="51.53" lon="103.63"><ele>abc</ele></trkpt>
+      <trkpt lat="51.54" lon="103.64"><ele>-12.5</ele></trkpt>
+    </trkseg></trk></gpx>`;
+    const gpxFile = parseTrackFile(Buffer.from(gpx), 'scale.gpx');
+    expect(gpxFile.segmentElevations).toEqual([
+      [500, null, null, null, -12.5],
+    ]);
+  });
+
+  it('KML с несколькими линиями: у каждой линии свой массив высот', () => {
+    const kml = `<kml><Document>
+      <Placemark><LineString><coordinates>60.1,10.1,10 60.2,10.2,20</coordinates></LineString></Placemark>
+      <Placemark><LineString><coordinates>61.1,11.1 61.2,11.2,30</coordinates></LineString></Placemark>
+    </Document></kml>`;
+    const file = parseTrackFile(Buffer.from(kml), 'multi.kml');
+    expect(file.segments).toHaveLength(2);
+    expect(file.segmentElevations).toEqual([
+      [10, 20],
+      [null, 30],
+    ]);
+  });
+
+  it('KML и GPX без высот: все вершины null, высот нет', () => {
+    const kml = `<kml><Placemark><LineString><coordinates>60.1,10.1 60.2,10.2</coordinates></LineString></Placemark></kml>`;
+    const kmlFile = parseTrackFile(Buffer.from(kml), 'flat.kml');
+    expect(kmlFile.segmentElevations).toEqual([[null, null]]);
+
+    const gpx = `<gpx><trk><trkseg><trkpt lat="52" lon="104"/><trkpt lat="52.1" lon="104.1"/></trkseg></trk></gpx>`;
+    const gpxFile = parseTrackFile(Buffer.from(gpx), 'flat.gpx');
+    expect(gpxFile.segmentElevations).toEqual([[null, null]]);
   });
 });

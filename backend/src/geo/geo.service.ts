@@ -36,6 +36,11 @@ import {
   buildKmz,
   type TrackFilePhoto,
 } from '../trips/track-file';
+import {
+  buildElevationProfile,
+  type ElevationProfile,
+  type TrackElevation,
+} from '../trips/track-elevation';
 import { adminUserIds } from '../calendar/admin';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoEventsService } from './geo-events.service';
@@ -740,9 +745,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         const inserted = await manager.query(
           `INSERT INTO geo_objects
              (type_id, name, geom, description, author_user_id, photo_id,
-              review_round, review_due_at)
+              elevation_profile, review_round, review_due_at)
            VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
-                   $5, 1, now() + interval '7 days')
+                   $5, $6::jsonb, 1, now() + interval '7 days')
            RETURNING id, created_at`,
           [
             type.id,
@@ -750,6 +755,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
             description,
             userId,
             savedPhoto?.id ?? null,
+            resolved.elevationProfile === null
+              ? null
+              : JSON.stringify(resolved.elevationProfile),
           ],
         );
         createdId = String(inserted[0].id);
@@ -872,9 +880,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         const inserted = await manager.query(
           `INSERT INTO geo_objects
              (type_id, name, geom, description, author_user_id, photo_id,
-              review_round, review_due_at)
+              elevation_profile, review_round, review_due_at)
            VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
-                   $5, 1, now() + interval '7 days')
+                   $5, $6::jsonb, 1, now() + interval '7 days')
            RETURNING id, created_at`,
           [
             type.id,
@@ -882,6 +890,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
             description,
             userId,
             savedPhoto?.id ?? null,
+            resolved.elevationProfile === null
+              ? null
+              : JSON.stringify(resolved.elevationProfile),
           ],
         );
         createdId = String(inserted[0].id);
@@ -1046,22 +1057,21 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         : current.description;
 
     let geometry: GeoGeometry | null = null;
+    let elevationProfile: ElevationProfile | null = null;
     if (!semanticOnly && hasGeometryInput) {
-      geometry = isPoint
-        ? (
-            await this.resolvePointSource(
-              dto.nakarteUrl,
-              files.file?.[0],
-              dto.sourceFormat,
-            )
-          ).geometry
-        : (
-            await this.resolveTrackSource(
-              dto.nakarteUrl,
-              files.file?.[0],
-              dto.sourceFormat,
-            )
-          ).geometry;
+      const resolved = isPoint
+        ? await this.resolvePointSource(
+            dto.nakarteUrl,
+            files.file?.[0],
+            dto.sourceFormat,
+          )
+        : await this.resolveTrackSource(
+            dto.nakarteUrl,
+            files.file?.[0],
+            dto.sourceFormat,
+          );
+      geometry = resolved.geometry;
+      elevationProfile = resolved.elevationProfile;
     }
 
     const removePhotoIds = this.parsePhotoIds(dto.removePhotoIds);
@@ -1143,6 +1153,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         if (geometry !== null) {
           params.push(JSON.stringify(geometry));
           fields.push(`"geom" = ST_SetSRID(ST_GeomFromGeoJSON($${params.length}), 4326)`);
+          // Профиль меняется вместе с геометрией: новая геометрия без высот
+          // обнуляет старый профиль в SQL NULL, а не оставляет его от старой.
+          params.push(
+            elevationProfile === null ? null : JSON.stringify(elevationProfile),
+          );
+          fields.push(`"elevation_profile" = $${params.length}::jsonb`);
         }
         if (nextPhotoId !== undefined) {
           params.push(nextPhotoId);
@@ -4053,6 +4069,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     sourceFormat?: 'gpx' | 'kml' | 'kmz',
   ): Promise<{
     geometry: { type: 'Point'; coordinates: [number, number] };
+    elevationProfile: ElevationProfile | null;
     photos: TrackFilePhoto[];
     source: 'nakarte' | 'kml' | 'kmz';
   }> {
@@ -4100,6 +4117,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       const point = parsed.points[0]!;
       return {
         geometry: { type: 'Point', coordinates: [point.lng, point.lat] },
+        elevationProfile: buildElevationProfile([
+          [parsed.pointElevations[0] ?? null],
+        ]),
         photos: parsed.photos,
         source: sourceFormat === 'kmz' || sourceFormat === 'kml'
           ? sourceFormat
@@ -4154,6 +4174,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         type: 'Point',
         coordinates: [coordinates.lng, coordinates.lat],
       },
+      // Nakarte высот в ссылке/треке не отдаёт — профиль не выдумываем.
+      elevationProfile: null,
       photos: [],
       source: 'nakarte',
     };
@@ -4169,6 +4191,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     sourceFormat?: 'gpx' | 'kml' | 'kmz',
   ): Promise<{
     geometry: GeoGeometry;
+    elevationProfile: ElevationProfile | null;
     photos: TrackFilePhoto[];
     source: 'nakarte' | 'gpx' | 'kml' | 'kmz';
   }> {
@@ -4188,6 +4211,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
 
     let segments: [number, number][][];
+    let segmentElevations: TrackElevation[][] | null = null;
     let photos: TrackFilePhoto[] = [];
     let source: 'nakarte' | 'gpx' | 'kml' | 'kmz';
 
@@ -4208,6 +4232,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       segments = parsed.segments.map((segment) =>
         segment.map((point) => [point.lng, point.lat] as [number, number]),
       );
+      segmentElevations = parsed.segmentElevations;
       photos = parsed.photos;
       // Браузер разбирает KMZ сам и присылает только геометрию в виде KML;
       // исходный формат нужен истории, а не разбору.
@@ -4237,7 +4262,20 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       source = 'nakarte';
     }
 
-    segments = segments.filter((segment) => segment.length >= 2);
+    // Сегменты короче двух вершин геометрией не становятся, поэтому высоты
+    // фильтруем теми же индексами — компонент профиля должен совпадать
+    // с компонентом геометрии.
+    const keptSegments: [number, number][][] = [];
+    const keptElevations: TrackElevation[][] = [];
+    for (let index = 0; index < segments.length; index += 1) {
+      const coordinates = segments[index]!;
+      if (coordinates.length < 2) continue;
+      keptSegments.push(coordinates);
+      keptElevations.push(
+        segmentElevations?.[index] ?? coordinates.map(() => null),
+      );
+    }
+    segments = keptSegments;
     if (segments.length === 0) {
       throw new BadRequestException(
         'В треке нет линии: нужны хотя бы две точки в сегменте',
@@ -4249,7 +4287,16 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         ? { type: 'LineString', coordinates: segments[0]! }
         : { type: 'MultiLineString', coordinates: segments };
 
-    return { geometry, photos, source };
+    return {
+      geometry,
+      // Nakarte высот не отдаёт; файл без единой высоты даёт SQL NULL.
+      elevationProfile:
+        segmentElevations === null
+          ? null
+          : buildElevationProfile(keptElevations),
+      photos,
+      source,
+    };
   }
 
   /** Выбрать одно фото из KMZ по имени/пути или номеру; без выбора — только если оно одно. */

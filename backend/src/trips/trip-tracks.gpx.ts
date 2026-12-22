@@ -1,4 +1,8 @@
 import type { NakartePoint } from './nakarte-track';
+import {
+  parseTrackElevation,
+  type TrackElevation,
+} from './track-elevation';
 
 /**
  * GPX трека похода (12.12.2026).
@@ -208,25 +212,41 @@ export function fitMapPosition(
   return `${Math.max(2, Math.min(16, zoom - 2))}/${centerLat.toFixed(5)}/${centerLng.toFixed(5)}`;
 }
 
+/** Сегмент загруженного GPX: точки и высоты вершин параллельно им. */
+export interface ParsedGpxSegment {
+  points: NakartePoint[];
+  elevations: TrackElevation[];
+}
+
 /**
- * Разобрать загруженный GPX (12.12.2026).
+ * Разобрать загруженный GPX (22.12.2026 — вместе с высотами).
  *
  * В отличие от `parseTrackGpx`, файл приходит от человека: атрибуты могут
  * стоять в любом порядке, кавычки — одинарные или двойные, пространства
  * имён — свои. Берём только `<trkpt lat="…" lon="…">`; если сегментов нет,
  * весь файл считается одним сегментом. Никакого XML-парсера и внешних
  * сущностей: только атрибуты точек, поэтому XXE и «бомбы» сюда не пролезут.
+ *
+ * Высота — из `<ele>` внутри того же `<trkpt>`; её отсутствие или
+ * нечисловое значение даёт `null` для этой вершины. Отбор точек и сегментов
+ * прежний, поэтому `parseUploadedGpx` (GPX походов и маршрутов) возвращает
+ * ровно то же, что и раньше, только без высот.
  */
-export function parseUploadedGpx(xml: string): NakartePoint[][] {
-  const segments: NakartePoint[][] = [];
+export function parseUploadedGpxWithElevations(
+  xml: string,
+): ParsedGpxSegment[] {
+  const segments: ParsedGpxSegment[] = [];
   const chunks = /<trkseg\b/i.test(xml)
     ? xml.split(/<trkseg\b[^>]*>/i).slice(1).map((chunk) => chunk.split(/<\/trkseg>/i)[0] ?? '')
     : [xml];
 
   for (const chunk of chunks) {
     const points: NakartePoint[] = [];
+    const elevations: TrackElevation[] = [];
+    const matches = [...chunk.matchAll(/<trkpt\b([^>]*)>/gi)];
 
-    for (const match of chunk.matchAll(/<trkpt\b([^>]*)>/gi)) {
+    for (let index = 0; index < matches.length; index += 1) {
+      const match = matches[index]!;
       const attributes = match[1] ?? '';
       const lat = readAttribute(attributes, 'lat');
       const lng = readAttribute(attributes, 'lon');
@@ -235,12 +255,45 @@ export function parseUploadedGpx(xml: string): NakartePoint[][] {
       if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
 
       points.push({ lat, lng });
+      elevations.push(
+        readTrkptElevation(chunk, match, matches[index + 1]),
+      );
     }
 
-    if (points.length > 0) segments.push(points);
+    if (points.length > 0) segments.push({ points, elevations });
   }
 
   return segments;
+}
+
+/** Прочитать GPX без высот — прежний вид для походов и маршрутов. */
+export function parseUploadedGpx(xml: string): NakartePoint[][] {
+  return parseUploadedGpxWithElevations(xml).map((segment) => segment.points);
+}
+
+/**
+ * Высота точки `<trkpt>` из его тела.
+ *
+ * Самозакрывающийся `<trkpt …/>` высоты не содержит. Иначе тело — от конца
+ * открывающего тега до следующего `<trkpt>` (или конца сегмента, если
+ * закрывающий тег потерян, как допускал прежний разбор).
+ */
+function readTrkptElevation(
+  chunk: string,
+  match: RegExpMatchArray,
+  next: RegExpMatchArray | undefined,
+): TrackElevation {
+  const attributes = match[1] ?? '';
+  if (/\/\s*$/.test(attributes)) return null;
+
+  const start = (match.index ?? 0) + match[0].length;
+  const end = next?.index ?? chunk.length;
+  const body = chunk.slice(start, end);
+  const close = body.search(/<\/trkpt>/i);
+  const element = close >= 0 ? body.slice(0, close) : body;
+  const ele = /<ele\b[^>]*>([\s\S]*?)<\/ele>/i.exec(element);
+
+  return parseTrackElevation(ele?.[1]);
 }
 
 /** Число из атрибута тега: `lat="51.5"`, `lon='103.6'` или `lat=51.5`. */

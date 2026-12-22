@@ -847,4 +847,106 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     expect(removed.body.properties.photoItems).toEqual([]);
     expect(existsSync(filePath)).toBe(false);
   });
+
+  it('высоты из KML и GPX: профиль в БД, геометрия двумерная, API без поля', async () => {
+    const elevationOf = async (
+      id: string,
+    ): Promise<{
+      profile: unknown;
+      coordinates: number[][];
+    }> => {
+      const rows = await dataSource.query(
+        `SELECT elevation_profile, ST_AsGeoJSON(geom) AS geojson
+           FROM geo_objects WHERE id = $1`,
+        [id],
+      );
+      const geometry = JSON.parse(rows[0].geojson as string) as {
+        coordinates: number[][];
+      };
+      return {
+        profile: rows[0].elevation_profile,
+        coordinates: geometry.coordinates,
+      };
+    };
+
+    const kmlWithAlt = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><LineString><coordinates>72.1,22.1,100 72.2,22.2 72.3,22.3,300</coordinates></LineString></Placemark>
+</Document></kml>`;
+    const created = await createTrack(researcherToken, 'Трек с высотами', {
+      buffer: Buffer.from(kmlWithAlt),
+      filename: 'heights.kml',
+    }).expect(201);
+    const id = String(created.body.id);
+    createdTrackIds.push(id);
+
+    // Поле наружу не отдаём: ни в корне, ни в properties.
+    expect(created.body.elevationProfile).toBeUndefined();
+    expect(created.body.properties.elevationProfile).toBeUndefined();
+
+    const stored = await elevationOf(id);
+    expect(stored.profile).toEqual([[100, null, 300]]);
+    // Топология и геометрия двумерные: у вершин только lon и lat.
+    expect(stored.coordinates.every((pair) => pair.length === 2)).toBe(true);
+
+    // GPX: высоты из <ele>, пропуск остаётся null на своей вершине.
+    const gpxWithAlt = `<?xml version="1.0"?><gpx version="1.1"><trk><trkseg>
+      <trkpt lat="22.5" lon="72.5"><ele>200</ele></trkpt>
+      <trkpt lat="22.6" lon="72.6"/>
+      <trkpt lat="22.7" lon="72.7"><ele>250.5</ele></trkpt>
+    </trkseg></trk></gpx>`;
+    const fromGpx = await createTrack(researcherToken, 'GPX с высотами', {
+      buffer: Buffer.from(gpxWithAlt),
+      filename: 'heights.gpx',
+    }).expect(201);
+    createdTrackIds.push(String(fromGpx.body.id));
+    expect((await elevationOf(String(fromGpx.body.id))).profile).toEqual([
+      [200, null, 250.5],
+    ]);
+
+    // Файл без высот — SQL NULL, а не [[null]].
+    const flatKml = `<kml><Placemark><LineString><coordinates>73.1,23.1 73.2,23.2</coordinates></LineString></Placemark></kml>`;
+    const flat = await createTrack(researcherToken, 'Трек без высот', {
+      buffer: Buffer.from(flatKml),
+      filename: 'flat.kml',
+    }).expect(201);
+    createdTrackIds.push(String(flat.body.id));
+    expect((await elevationOf(String(flat.body.id))).profile).toBeNull();
+
+    // Автор до утверждения меняет геометрию: профиль следует за ней.
+    const replacement = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .attach(
+        'file',
+        Buffer.from(
+          `<kml><Placemark><LineString><coordinates>74.1,24.1,50 74.2,24.2,60</coordinates></LineString></Placemark></kml>`,
+        ),
+        'replacement.kml',
+      )
+      .expect(200);
+    expect(replacement.body.geometry).toEqual({
+      type: 'LineString',
+      coordinates: [
+        [74.1, 24.1],
+        [74.2, 24.2],
+      ],
+    });
+    expect((await elevationOf(id)).profile).toEqual([[50, 60]]);
+
+    // Новая геометрия без высот обнуляет старый профиль в SQL NULL.
+    const flattened = await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${id}`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .attach(
+        'file',
+        Buffer.from(
+          `<kml><Placemark><LineString><coordinates>75.1,25.1 75.2,25.2</coordinates></LineString></Placemark></kml>`,
+        ),
+        'flattened.kml',
+      )
+      .expect(200);
+    expect(flattened.body.geometry.type).toBe('LineString');
+    expect((await elevationOf(id)).profile).toBeNull();
+  });
 });

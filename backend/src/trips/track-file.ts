@@ -1,7 +1,11 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 import type { NakartePoint } from './nakarte-track';
-import { parseUploadedGpx } from './trip-tracks.gpx';
+import {
+  parseTrackElevation,
+  type TrackElevation,
+} from './track-elevation';
+import { parseUploadedGpxWithElevations } from './trip-tracks.gpx';
 
 /**
  * Чтение трека из GPX, KML и KMZ (16.12.2026).
@@ -40,8 +44,15 @@ export interface TrackFilePhoto {
 
 export interface ParsedTrackFile {
   segments: NakartePoint[][];
+  /**
+   * Высоты вершин сегментов — параллельно `segments` (22.12.2026).
+   * Пропущенная высота — `null`; пустой массив, если сегментов нет.
+   */
+  segmentElevations: TrackElevation[][];
   /** Отдельные точки `<Point>` — для импорта точки в «Тропы» (18.12.2026). */
   points: NakartePoint[];
+  /** Высоты точек — параллельно `points`. */
+  pointElevations: TrackElevation[];
   photos: TrackFilePhoto[];
   format: 'gpx' | 'kml' | 'kmz';
 }
@@ -281,9 +292,13 @@ function decodeXml(value: string): string {
     .replace(/&apos;/g, "'");
 }
 
-/** Прочитать координаты KML: `lon,lat[,alt]`, пары разделены пробелами. */
-function parseKmlCoordinates(text: string): NakartePoint[] {
+/** Координаты KML — точки и параллельные им высоты (третье поле). */
+function parseKmlCoordinates(text: string): {
+  points: NakartePoint[];
+  elevations: TrackElevation[];
+} {
   const points: NakartePoint[] = [];
+  const elevations: TrackElevation[] = [];
   for (const token of text.trim().split(/\s+/)) {
     if (token === '') continue;
     const parts = token.split(',');
@@ -293,8 +308,9 @@ function parseKmlCoordinates(text: string): NakartePoint[] {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
     points.push({ lat, lng });
+    elevations.push(parseTrackElevation(parts[2]));
   }
-  return points;
+  return { points, elevations };
 }
 
 /**
@@ -302,28 +318,63 @@ function parseKmlCoordinates(text: string): NakartePoint[] {
  *
  * Берём `<LineString>`/`<LinearRing>` как сегменты, `<Point>` — как отдельные
  * точки (нужны для запасного варианта и для проверки файла). Вложенные
- * `MultiGeometry` просто дают несколько совпадений.
+ * `MultiGeometry` просто дают несколько совпадений. Высоты — из третьего
+ * поля координат, если оно есть.
  */
-export function parseKml(xml: string): { segments: NakartePoint[][]; points: NakartePoint[] } {
+export function parseKml(xml: string): {
+  segments: NakartePoint[][];
+  segmentElevations: TrackElevation[][];
+  points: NakartePoint[];
+  pointElevations: TrackElevation[];
+} {
   const segments: NakartePoint[][] = [];
+  const segmentElevations: TrackElevation[][] = [];
   const points: NakartePoint[] = [];
+  const pointElevations: TrackElevation[] = [];
 
   const geometryPattern =
     /<(LineString|LinearRing|Point)\b[^>]*>[\s\S]*?<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi;
   for (const match of xml.matchAll(geometryPattern)) {
     const kind = (match[1] ?? '').toLowerCase();
     const parsed = parseKmlCoordinates(decodeXml(match[2] ?? ''));
-    if (parsed.length === 0) continue;
+    if (parsed.points.length === 0) continue;
     if (kind === 'point') {
-      points.push(parsed[0]!);
+      points.push(parsed.points[0]!);
+      pointElevations.push(parsed.elevations[0] ?? null);
       continue;
     }
-    if (parsed.length >= 2) segments.push(parsed);
+    if (parsed.points.length >= 2) {
+      segments.push(parsed.points);
+      segmentElevations.push(parsed.elevations);
+    }
   }
 
   // Некоторые KML пишут `<trkseg>`/`<trkpt>` из GPX-конвертеров — не наш
   // случай; координаты без обёртки LineString пропускаем осознанно.
-  return { segments, points };
+  return { segments, segmentElevations, points, pointElevations };
+}
+
+/**
+ * Сегменты геометрии для трека: линии, а если их нет — две и более точки
+ * одним сегментом (прежний запасной вариант). Высоты идут параллельно.
+ */
+function collectKmlGeometry(parsed: ReturnType<typeof parseKml>): {
+  segments: NakartePoint[][];
+  segmentElevations: TrackElevation[][];
+} {
+  if (parsed.segments.length > 0) {
+    return {
+      segments: parsed.segments,
+      segmentElevations: parsed.segmentElevations,
+    };
+  }
+  if (parsed.points.length >= 2) {
+    return {
+      segments: [parsed.points],
+      segmentElevations: [parsed.pointElevations],
+    };
+  }
+  return { segments: [], segmentElevations: [] };
 }
 
 /** Сигнатура картинки по первым байтам (без доверия расширению). */
@@ -403,10 +454,13 @@ export function parseTrackFile(buffer: Buffer, fileName = ''): ParsedTrackFile {
       throw new Error('В KMZ нет файла KML');
     }
     const xml = kmlEntry.data.toString('utf8').replace(/^\uFEFF/, '');
-    const { segments, points } = parseKml(xml);
+    const parsed = parseKml(xml);
+    const { segments, segmentElevations } = collectKmlGeometry(parsed);
     return {
-      segments: segments.length > 0 ? segments : points.length >= 2 ? [points] : [],
-      points,
+      segments,
+      segmentElevations,
+      points: parsed.points,
+      pointElevations: parsed.pointElevations,
       photos: collectKmzPhotos(xml, map),
       format: 'kmz',
     };
@@ -414,13 +468,24 @@ export function parseTrackFile(buffer: Buffer, fileName = ''): ParsedTrackFile {
 
   const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
   if (/<gpx[\s>]/i.test(text)) {
-    return { segments: parseUploadedGpx(text), points: [], photos: [], format: 'gpx' };
+    const parsed = parseUploadedGpxWithElevations(text);
+    return {
+      segments: parsed.map((segment) => segment.points),
+      segmentElevations: parsed.map((segment) => segment.elevations),
+      points: [],
+      pointElevations: [],
+      photos: [],
+      format: 'gpx',
+    };
   }
   if (/<kml[\s>]/i.test(text) || /<Placemark[\s>]/i.test(text)) {
-    const { segments, points } = parseKml(text);
+    const parsed = parseKml(text);
+    const { segments, segmentElevations } = collectKmlGeometry(parsed);
     return {
-      segments: segments.length > 0 ? segments : points.length >= 2 ? [points] : [],
-      points,
+      segments,
+      segmentElevations,
+      points: parsed.points,
+      pointElevations: parsed.pointElevations,
       photos: [],
       format: 'kml',
     };
