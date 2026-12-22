@@ -40,6 +40,7 @@ vi.mock('vue-router', () => ({
 function route(overrides: Record<string, unknown> = {}) {
   return {
     id: '7',
+    objectId: '5150',
     name: 'Трёхдневка на Витязь',
     description: 'Идём к [[object:42]]',
     daysCount: 3,

@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/errors'
-import { listObjectsByIds } from '@/api/objects'
 import { getRoute, getRouteTracks } from '@/api/routes'
 import { createTrip } from '@/api/trips'
 import TripForm from '@/components/trips/TripForm.vue'
@@ -12,7 +11,6 @@ import type {
   TripFormSourceRoute,
 } from '@/components/trips/TripForm.vue'
 import type { CreateTripRequest, GeoObject } from '@/types/trips'
-import { extractObjectIds } from '@/utils/markdown'
 
 /**
  * Создание похода — отдельная страница, а не панель в списке.
@@ -24,11 +22,10 @@ import { extractObjectIds } from '@/utils/markdown'
  * **Поход на основе маршрута (21.12.2026).** С карточки маршрута сюда
  * приходит `?routeId=…`: страница читает маршрут и его треки, передаёт
  * форме готовое описание с объектами (имена подставит сама форма),
- * название маршрута в анонс и первую упомянутую цель, а в тело запроса —
- * `routeId`. Треки копирует бэкенд в той же транзакции; форме они
- * показываются списком, чтобы человек видел, что переедет в поход.
- * Даты пользователь выбирает сам: форма открывается в «Решено» с пустыми
- * датами.
+ * цель — объект-зеркало маршрута (22.12.2026) и `routeId` в тело запроса.
+ * Треки копирует бэкенд в той же транзакции; форме они показываются
+ * списком, чтобы человек видел, что переедет в поход. Даты пользователь
+ * выбирает сам: форма открывается в «Решено» с пустыми датами.
  *
  * Организатором становится владелец токена: поля с организатором в форме
  * нет намеренно, и бэкенд лишнее поле отбивает 400-м.
@@ -76,22 +73,23 @@ async function loadRoute(id: string | null): Promise<void> {
       getRouteTracks(id),
     ])
 
-    let goal: GeoObject | null = null
-    const objectIds = extractObjectIds(route.description)
-    if (objectIds.length > 0) {
-      try {
-        const objects = await listObjectsByIds([objectIds[0]!])
-        goal = objects[0] ?? null
-      } catch {
-        // Справочник не ответил — цель выберет сам человек.
-      }
+    // Цель похода по маршруту — сам маршрут (22.12.2026): в справочнике
+    // это его объект-зеркало. Первый объект описания целью больше не
+    // выдумываем; название маршрута в анонс тоже не дублируем — оно и
+    // есть имя цели.
+    const goal: GeoObject = {
+      id: route.objectId,
+      name: route.name,
+      type: 'маршрут',
+      url: null,
+      parentId: null,
+      parentName: null,
     }
 
     loadedRouteId.value = route.id
     routeName.value = route.name
     routeMapUrl.value = tracks.mapUrl
     prefill.value = {
-      announcement: route.name,
       routeText: route.description,
       goal,
       // «Осталось выбрать даты»: решённый поход показывает поля начала и

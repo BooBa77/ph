@@ -211,7 +211,7 @@ const activityTrips = ref<PublicActivityTrip[]>([])
  * Приходят тем же ответом, что активность: группировка по районам и типам
  * считается на сервере, здесь только показ.
  */
-const traces = ref<PublicTraces>({ total: 0, districts: [] })
+const traces = ref<PublicTraces>({ total: 0, routes: [], districts: [] })
 const activityLoading = ref(true)
 const activityError = ref<string | null>(null)
 

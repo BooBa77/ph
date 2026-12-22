@@ -51,6 +51,7 @@ const RouteFilterPanelStub = defineComponent({
 function route(id: number) {
   return {
     id: String(id),
+    objectId: String(5000 + id),
     name: `Маршрут ${id}`,
     description: '**Описание** с [[object:42]]',
     daysCount: 3,

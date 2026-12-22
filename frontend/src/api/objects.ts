@@ -10,9 +10,26 @@ import type { GeoObject, ObjectRelations } from '@/types/trips'
  * Возвращает только список: обёртка `{ objects: [...] }` — подробность
  * ответа бэкенда, и разворачивать её в каждом компоненте незачем.
  */
-export async function listObjects(search?: string): Promise<GeoObject[]> {
-  const query = search ? `?search=${encodeURIComponent(search)}` : ''
-  const response = await apiFetch<{ objects: GeoObject[] }>(`/objects${query}`)
+export interface ListObjectsOptions {
+  /** Показать объекты-зеркала маршрутов (фильтр цели похода). */
+  includeRoutes?: boolean
+  /** Показать мягко удалённые объекты (фильтр цели похода). */
+  includeDeleted?: boolean
+}
+
+export async function listObjects(
+  search?: string,
+  options: ListObjectsOptions = {},
+): Promise<GeoObject[]> {
+  const params = new URLSearchParams()
+  if (search) params.set('search', search)
+  if (options.includeRoutes) params.set('includeRoutes', 'true')
+  if (options.includeDeleted) params.set('includeDeleted', 'true')
+  const query = params.toString()
+
+  const response = await apiFetch<{ objects: GeoObject[] }>(
+    query ? `/objects?${query}` : '/objects',
+  )
   return response.objects
 }
 

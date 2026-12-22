@@ -96,7 +96,7 @@ function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicPro
     tripMates: [],
     sportExperience: null,
     activityTrips: [],
-    traces: { total: 0, districts: [] },
+    traces: { total: 0, routes: [], districts: [] },
     ...overrides,
   }
 }
@@ -127,6 +127,7 @@ async function mountSection(user: User = makeUser()) {
     routes: [
       { path: '/profile/sport', component: { template: '<div />' } },
       { path: '/trips/:id', name: 'trip', component: { template: '<div />' } },
+      { path: '/routes/:id', name: 'route-detail', component: { template: '<div />' } },
       { path: '/objects', name: 'objects', component: { template: '<div />' } },
     ],
   })
@@ -604,12 +605,35 @@ describe('SportExperience', () => {
       'Следов пока нет',
     )
   })
+
+  it('ручные отметки маршрутов — отдельным блоком над районами', async () => {
+    const traces = makeTraces()
+    traces.routes = [{ id: '31', name: 'Большая Байкальская Тропа' }]
+    mocked.getPublicProfileSections.mockResolvedValue(
+      makeSections({ traces }),
+    )
+
+    const wrapper = await mountSection()
+    const section = wrapper.get('[data-test="person-traces"]')
+    const routes = section.get('[data-test="person-traces-routes"]')
+
+    expect(routes.text()).toContain('Большая Байкальская Тропа')
+    expect(routes.get('[data-test="person-traces-route"]').attributes('href')).toContain(
+      '/routes/31',
+    )
+
+    const html = section.html()
+    expect(html.indexOf('data-test="person-traces-routes"')).toBeLessThan(
+      html.indexOf('data-test="person-traces-district"'),
+    )
+  })
 })
 
 /** «Следы» с одним объектом: район → тип → ссылка. */
 function makeTraces(): PublicTraces {
   return {
     total: 1,
+    routes: [],
     districts: [
       {
         id: '1760',

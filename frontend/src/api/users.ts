@@ -174,15 +174,23 @@ export interface PublicTraceDistrict {
   types: PublicTraceType[]
 }
 
+/** Ручная отметка маршрута в «Следах»: блок над районами (22.12.2026). */
+export interface PublicTraceRoute {
+  id: string
+  name: string
+}
+
 /**
  * «Следы» целиком, уже сгруппированные сервером.
  *
  * Группировка на бэкенде, а не здесь: правило «объект из закрытого похода
  * не выдаёт место» живёт рядом с запросом, и второй экран не должен его
- * повторять.
+ * повторять. `routes` — ручные отметки «Я ходил этот маршрут», без
+ * расшифровки в объекты; они идут над районами.
  */
 export interface PublicTraces {
   total: number
+  routes: PublicTraceRoute[]
   districts: PublicTraceDistrict[]
 }
 

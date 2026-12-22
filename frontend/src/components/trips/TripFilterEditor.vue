@@ -638,7 +638,13 @@ onBeforeUnmount(() => {
       </summary>
 
       <div class="flex flex-col gap-2 pt-3">
-        <GeoObjectPicker label="Найти объект" @select="chooseGoal" />
+        <GeoObjectPicker
+          label="Найти объект или маршрут"
+          placeholder="Например, Витязь или Большая Байкальская Тропа"
+          :include-routes="true"
+          :include-deleted="true"
+          @select="chooseGoal"
+        />
         <p class="text-xs text-muted">Подходит и цель похода, и упоминание в маршруте.</p>
 
         <ul v-if="store.draftValues.goalObjectIds.length > 0" class="flex flex-wrap gap-2">

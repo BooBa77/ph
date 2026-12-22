@@ -16,16 +16,26 @@ import { geoObjectLabel, type GeoObject } from '@/types/trips'
  * в маршрут. Разметка и поведение там одинаковые, а копия через месяц
  * разойдётся — в одном месте появится задержка поиска, в другом нет.
  */
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** Подпись поля. */
     label?: string
     /** Подсказка в поле ввода. */
     placeholder?: string
+    /**
+     * Показывать объекты-зеркала маршрутов (22.12.2026). Нужно фильтру
+     * цели похода; в форме похода и подсказках маршрут в «Объектах» не
+     * показывается.
+     */
+    includeRoutes?: boolean
+    /** Показывать мягко удалённые объекты — только фильтру цели. */
+    includeDeleted?: boolean
   }>(),
   {
     label: '',
     placeholder: 'Начни вводить название — например, Витязь',
+    includeRoutes: false,
+    includeDeleted: false,
   },
 )
 
@@ -57,7 +67,10 @@ async function search() {
   error.value = null
 
   try {
-    options.value = await listObjects(text)
+    options.value = await listObjects(text, {
+      includeRoutes: props.includeRoutes,
+      includeDeleted: props.includeDeleted,
+    })
   } catch {
     error.value = 'Не удалось загрузить справочник'
     options.value = []
@@ -112,6 +125,7 @@ function choose(object: GeoObject) {
         >
           {{ geoObjectLabel(object) }}
           <span class="text-muted">· {{ object.type }}</span>
+          <span v-if="object.deletedAt" class="text-muted">· удалён</span>
         </button>
       </li>
     </ul>

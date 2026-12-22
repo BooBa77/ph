@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import type { PublicTraces } from '@/api/users'
@@ -20,6 +20,10 @@ import { traceText } from '@/utils/traces'
  * бы на первой правке. Данные уже сгруппированы сервером: правило «объект
  * из закрытого похода не выдаёт место» живёт рядом с запросом.
  *
+ * Над районами — ручные отметки маршрутов «Я ходил этот маршрут» (решение
+ * 22.12.2026). Это не объекты: маршрут не раскрывается в свои объекты, а
+ * его поход виден в «Активности»; сюда попадают только такие отметки.
+ *
  * Верхняя секция помнит свёрнутость в общем ключе «Достижений» — так же,
  * как разряды. Группы района и типа живут до перезагрузки: их много,
  * и по умолчанию они свёрнуты, иначе экран открывался бы простынёй.
@@ -32,6 +36,12 @@ const props = defineProps<{
 const { isOpen: isSectionOpen, onToggle: onSectionToggle } = useSectionOpen(
   'ph.achievements.sections.open',
 )
+
+/**
+ * Старый ответ API без `routes` (или закешированный до выкатки) не должен
+ * ронять «Следы»: маршрутный блок просто пуст.
+ */
+const traceRoutes = computed(() => props.traces.routes ?? [])
 
 /** Свёрнутость вложенных групп: район и тип, по умолчанию закрыты. */
 const openGroups = ref<Record<string, boolean>>({})
@@ -76,7 +86,7 @@ function typeKey(districtId: string | null, type: string): string {
     </p>
 
     <p
-      v-if="props.traces.total === 0"
+      v-if="props.traces.total === 0 && traceRoutes.length === 0"
       class="mt-2 text-sm text-muted"
       data-test="person-traces-empty"
     >
@@ -84,6 +94,25 @@ function typeKey(districtId: string | null, type: string): string {
     </p>
 
     <div v-else class="mt-2 flex flex-col gap-2">
+      <div
+        v-if="traceRoutes.length > 0"
+        class="rounded-xl border border-border bg-surface px-3 py-2"
+        data-test="person-traces-routes"
+      >
+        <div class="text-sm font-medium text-text">Маршруты</div>
+        <ul class="mt-1 flex flex-col gap-1 pl-4">
+          <li v-for="route in traceRoutes" :key="route.id">
+            <RouterLink
+              :to="{ name: 'route-detail', params: { id: route.id } }"
+              class="text-sm text-primary underline decoration-primary/40 underline-offset-2"
+              data-test="person-traces-route"
+            >
+              {{ route.name }}
+            </RouterLink>
+          </li>
+        </ul>
+      </div>
+
       <details
         v-for="district in props.traces.districts"
         :key="districtKey(district.id)"

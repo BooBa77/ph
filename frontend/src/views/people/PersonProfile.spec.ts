@@ -137,7 +137,7 @@ function makeSections(overrides: Partial<PublicProfileSections> = {}): PublicPro
     tripMates: [],
     sportExperience: null,
     activityTrips: [],
-    traces: { total: 0, districts: [] },
+    traces: { total: 0, routes: [], districts: [] },
     ...overrides,
   }
 }
@@ -722,6 +722,7 @@ describe('PersonProfile', () => {
 function makeTraces(): PublicTraces {
   return {
     total: 1,
+    routes: [],
     districts: [
       {
         id: '1',

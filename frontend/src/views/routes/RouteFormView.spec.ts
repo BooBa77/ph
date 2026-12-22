@@ -48,6 +48,7 @@ const MarkdownEditorStub = defineComponent({
 function savedRoute(overrides: Record<string, unknown> = {}) {
   return {
     id: '99',
+    objectId: '5199',
     name: 'Сохранённый маршрут',
     description: 'Описание с [[object:42]]',
     daysCount: 4,

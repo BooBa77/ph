@@ -58,7 +58,10 @@ describe('GeoObjectPicker', () => {
     await wrapper.find('[data-test="object-search"]').setValue('Витязь')
     await waitForSearch()
 
-    expect(mocks.listObjects).toHaveBeenCalledWith('Витязь')
+    expect(mocks.listObjects).toHaveBeenCalledWith('Витязь', {
+      includeRoutes: false,
+      includeDeleted: false,
+    })
     expect(wrapper.find('[data-test="object-options"]').text()).toContain(
       'Витязь · Олхинское плато',
     )
@@ -97,5 +100,29 @@ describe('GeoObjectPicker', () => {
     await waitForSearch()
 
     expect(wrapper.text()).toContain('Не удалось загрузить справочник')
+  })
+
+  it('фильтр цели просит маршруты и удалённые и подписывает удалённый', async () => {
+    mocks.listObjects.mockResolvedValue([
+      {
+        ...VITYAZ,
+        name: 'Большая Байкальская Тропа',
+        type: 'маршрут',
+        deletedAt: '2026-12-22T00:00:00.000Z',
+      },
+    ])
+    const wrapper = mount(GeoObjectPicker, {
+      props: { includeRoutes: true, includeDeleted: true },
+    })
+
+    await wrapper.find('[data-test="object-search"]').setValue('Байкальская')
+    await waitForSearch()
+
+    expect(mocks.listObjects).toHaveBeenCalledWith('Байкальская', {
+      includeRoutes: true,
+      includeDeleted: true,
+    })
+    expect(wrapper.text()).toContain('Большая Байкальская Тропа')
+    expect(wrapper.text()).toContain('удалён')
   })
 })

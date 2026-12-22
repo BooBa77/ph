@@ -163,6 +163,8 @@ export interface GeoObject {
   author?: GeoObjectAuthor | null
   /** Дата создания; `null` — объект был в справочнике до 05.12.2026. */
   createdAt?: string | null
+  /** Мягко удалён (22.12.2026): в витринах не показывается, в истории остаётся. */
+  deletedAt?: string | null
 }
 
 /**

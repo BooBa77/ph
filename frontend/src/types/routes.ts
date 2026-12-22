@@ -56,6 +56,8 @@ export interface RouteAuthor {
 
 export interface RouteDto {
   id: string
+  /** Id объекта-зеркала: на него ссылается цель похода по маршруту. */
+  objectId: string
   name: string
   /** Markdown с токенами `[[object:N]]`. */
   description: string

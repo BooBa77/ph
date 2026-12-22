@@ -496,9 +496,10 @@ describe('CreateTrip', () => {
     expect(mocks.createTrip).not.toHaveBeenCalled()
   })
 
-  it('с маршрута предзаполняет описание, объект, анонс и треки, а даты оставляет выбрать', async () => {
+  it('с маршрута предзаполняет описание, цель-маршрут и треки, а даты оставляет выбрать', async () => {
     mocks.getRoute.mockResolvedValue({
       id: '7',
+      objectId: '5150',
       name: 'Трёхдневка на Витязь',
       description: 'Идём к [[object:10]]',
       daysCount: 3,
@@ -560,7 +561,7 @@ describe('CreateTrip', () => {
     expect(mocks.getRouteTracks).toHaveBeenCalledWith('7')
     expect(
       (wrapper.get('[data-test="announcement"]').element as HTMLInputElement).value,
-    ).toBe('Трёхдневка на Витязь')
+    ).toBe('')
     expect(wrapper.get('[data-test="trip-form-source-route-name"]').text()).toBe(
       'Трёхдневка на Витязь',
     )
@@ -572,7 +573,9 @@ describe('CreateTrip', () => {
     )
     // Даты не заданы — их выбирает человек; готовность уже «Решено».
     expect(wrapper.find('[data-test="starts-at"]').exists()).toBe(true)
-    expect(wrapper.get('[data-test="selected-goal"]').text()).toContain('Витязь')
+    expect(wrapper.get('[data-test="selected-goal"]').text()).toContain(
+      'Трёхдневка на Витязь',
+    )
 
     await setMoment(wrapper, 'starts-at', '2027-05-05T09:00')
     await setMoment(wrapper, 'ends-at', '2027-05-09T18:00')
@@ -580,8 +583,8 @@ describe('CreateTrip', () => {
 
     expect(lastPayload()).toMatchObject({
       routeId: '7',
-      goalObjectId: 10,
-      announcement: 'Трёхдневка на Витязь',
+      goalObjectId: 5150,
+      announcement: null,
       routeText: 'Идём к [[object:10]]',
       status: 'decided',
     })
