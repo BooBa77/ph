@@ -76,6 +76,18 @@ export class GeoFeature {
   })
   geom: string;
 
+  /**
+   * Высоты по вершинам геометрии (22.12.2026, миграция 152).
+   *
+   * Массив компонентов геометрии; каждый компонент — массив высот по
+   * вершинам в том же порядке: Point — `[[z]]`, LineString — `[[z1,z2,…]]`,
+   * MultiLineString — по массиву на линию. Пропущенная высота — `null`,
+   * высот нет — SQL `NULL`. Заполнение из KML/GPX — следующей сессией;
+   * топология при этом остаётся двумерной.
+   */
+  @Column({ name: 'elevation_profile', type: 'jsonb', nullable: true })
+  elevationProfile: (number | null)[][] | null;
+
   @Column({ type: 'text', nullable: true })
   description: string | null;
 

@@ -17,6 +17,7 @@ import { TripsModule } from './trips/trips.module';
 import { TripFiltersModule } from './trips/trip-filters.module';
 import { RoutesModule } from './routes/routes.module';
 import { GeoModule } from './geo/geo.module';
+import { TopologyModule } from './topology/topology.module';
 import { ChecklistsModule } from './checklists/checklists.module';
 import { GearModule } from './gear/gear.module';
 import { MealsModule } from './meals/meals.module';
@@ -80,6 +81,7 @@ import { MealsModule } from './meals/meals.module';
     TripFiltersModule,
     RoutesModule,
     GeoModule,
+    TopologyModule,
     ChecklistsModule,
     GearModule,
     MealsModule,

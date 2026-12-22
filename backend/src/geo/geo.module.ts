@@ -11,6 +11,7 @@ import { GeoAuthorDislike } from './entities/geo-author-dislike.entity';
 import { GeoFeature } from './entities/geo-feature.entity';
 import { GeoPhotoProposal } from './entities/geo-photo-proposal.entity';
 import { GeoReviewAssignment } from './entities/geo-review-assignment.entity';
+import { GeoTrackFork } from './entities/geo-track-fork.entity';
 import { GeoType } from './entities/geo-type.entity';
 
 /**
@@ -29,6 +30,7 @@ import { GeoType } from './entities/geo-type.entity';
       GeoReviewAssignment,
       GeoPhotoProposal,
       GeoAuthorDislike,
+      GeoTrackFork,
     ]),
     StorageModule,
     UsersModule,
