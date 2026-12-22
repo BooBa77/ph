@@ -238,6 +238,16 @@ const selectedGoal = ref<GeoObject | null>(
       : null),
 )
 
+/**
+ * Цель похода по маршруту зафиксирована (22.12.2026): это маршрут или
+ * объект-зеркало. Обычную цель, как и раньше, можно заменить.
+ */
+const goalLocked = computed(
+  () =>
+    selectedGoal.value?.type === 'маршрут' ||
+    (props.initial?.routeId !== undefined && props.initial?.routeId !== null),
+)
+
 function chooseGoal(object: GeoObject) {
   selectedGoal.value = object
 }
@@ -782,7 +792,13 @@ defineExpose({ validationProblem })
         >
           {{ geoObjectLabel(selectedGoal) }}
         </span>
+        <!--
+          У похода по маршруту цель — сам маршрут (22.12.2026): она не
+          меняется на объект из справочника. Обычную цель, как и раньше,
+          можно заменить.
+        -->
         <button
+          v-if="!goalLocked"
           type="button"
           class="cursor-pointer text-sm text-muted underline transition-colors hover:text-text"
           @click="selectedGoal = null"

@@ -576,6 +576,7 @@ describe('CreateTrip', () => {
     expect(wrapper.get('[data-test="selected-goal"]').text()).toContain(
       'Трёхдневка на Витязь',
     )
+    expect(wrapper.text()).not.toContain('Другая цель')
 
     await setMoment(wrapper, 'starts-at', '2027-05-05T09:00')
     await setMoment(wrapper, 'ends-at', '2027-05-09T18:00')

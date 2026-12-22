@@ -397,15 +397,6 @@ export class TripsService {
     this.assertDates(status, startsAt, endsAt);
 
     const response = await this.dataSource.transaction(async (manager) => {
-      const goal = await manager.findOne(GeoObject, {
-        where: { id: String(dto.goalObjectId), deletedAt: IsNull() },
-      });
-      if (!goal) {
-        throw new BadRequestException(
-          'Цель не найдена в справочнике географических объектов',
-        );
-      }
-
       /**
        * Существование активностей проверяем здесь, хотя в базе есть
        * внешний ключ `trip_types.activity_type_id`. Причина простая:
@@ -441,29 +432,43 @@ export class TripsService {
        */
       let tripRouteId: string | null = null;
       let tripRouteText = dto.routeText ?? '';
+      let tripGoalId = String(dto.goalObjectId);
 
       if (routeId !== null) {
         const routeRows = (await manager.query(
-          `SELECT id, description
+          `SELECT id, description, object_id AS "objectId"
              FROM routes
             WHERE id = $1 AND deleted_at IS NULL`,
           [routeId],
-        )) as { id: string; description: string }[];
+        )) as { id: string; description: string; objectId: string }[];
 
         if (routeRows.length === 0) {
           throw new BadRequestException('Маршрут не найден');
         }
 
         tripRouteId = routeId;
+        // Цель похода по маршруту — сам маршрут (22.12.2026): в справочнике
+        // это его объект-зеркало. Присланную клиентом цель не используем —
+        // она могла остаться от старой формы с первым объектом описания.
+        tripGoalId = String(routeRows[0]!.objectId);
         if (dto.routeText === undefined) {
           tripRouteText = routeRows[0]?.description ?? '';
         }
       }
 
+      const goal = await manager.findOne(GeoObject, {
+        where: { id: tripGoalId, deletedAt: IsNull() },
+      });
+      if (!goal) {
+        throw new BadRequestException(
+          'Цель не найдена в справочнике географических объектов',
+        );
+      }
+
       const trip = await manager.save(
         manager.create(Trip, {
           organizerUserId,
-          goalObjectId: String(dto.goalObjectId),
+          goalObjectId: tripGoalId,
           announcement: dto.announcement ?? null,
           routeText: tripRouteText,
           requirementsText: dto.requirementsText ?? null,
@@ -2526,6 +2531,24 @@ export class TripsService {
 
         if (dto.goalObjectId !== undefined) {
           const goalId = String(dto.goalObjectId);
+          // Цель похода по маршруту — сам маршрут (22.12.2026). Сменить её
+          // на чужую нельзя; вернуть цель на маршрут, если она когда-то
+          // разошлась, можно.
+          if (trip.routeId && goalId !== trip.goalObjectId) {
+            const routeRows = (await manager.query(
+              'SELECT object_id FROM routes WHERE id = $1',
+              [trip.routeId],
+            )) as { object_id: string }[];
+            const routeObjectId = routeRows[0]
+              ? String(routeRows[0].object_id)
+              : null;
+            if (routeObjectId !== null && goalId !== routeObjectId) {
+              throw new BadRequestException(
+                'Цель похода на основе маршрута — сам маршрут, сменить её нельзя',
+              );
+            }
+          }
+
           // При правке цель могла быть мягко удалена (22.12.2026): поход с
           // удалённой целью можно по-прежнему править, если цель не меняют.
           // Новую цель из удалённых выбрать нельзя.

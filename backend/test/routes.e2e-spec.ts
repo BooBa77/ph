@@ -844,6 +844,8 @@ describe('Маршруты: API (e2e)', () => {
       routeId: route.id,
     });
     expect(created.status).toBe(201);
+    // Цель похода по маршруту — сам маршрут, даже если клиент прислал другую.
+    expect(created.body.goalObject?.id).toBe(route.objectId);
 
     expect(created.body.routeText).toBe(route.description);
     const tripId = String(created.body.id);
@@ -925,6 +927,13 @@ describe('Маршруты: API (e2e)', () => {
     });
     expect(created.status).toBe(201);
     const tripId = String(created.body.id);
+
+    // Цель похода по маршруту сменить на объект нельзя.
+    await request(app.getHttpServer())
+      .patch(`/api/trips/${tripId}`)
+      .set(auth(authorToken))
+      .send({ goalObjectId: Number(goalObjectId) })
+      .expect(400);
 
     await request(app.getHttpServer())
       .delete(`/api/routes/${route.id}`)
