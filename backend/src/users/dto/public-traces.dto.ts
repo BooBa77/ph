@@ -65,6 +65,22 @@ export class PublicTraceObjectDto {
   visitDay: number | null;
 }
 
+/**
+ * Ручная отметка маршрута в «Следах» (22.12.2026).
+ *
+ * Отдельным блоком над районами: маршрут — не место, и его объекты в
+ * «Следы» не тянутся. Строка только у ручной отметки «Я ходил этот
+ * маршрут»; поход по маршруту виден в «Активности», а его объекты — в
+ * районах ниже.
+ */
+export class PublicTraceRouteDto {
+  @ApiProperty({ example: '31', description: 'ID маршрута' })
+  id: string;
+
+  @ApiProperty({ example: 'Большая Байкальская Тропа' })
+  name: string;
+}
+
 /** Объекты одного типа внутри района. */
 export class PublicTraceTypeDto {
   @ApiProperty({ example: 'вершина' })
@@ -97,6 +113,12 @@ export class PublicTraceDistrictDto {
 export class PublicTracesDto {
   @ApiProperty({ description: 'Сколько объектов всего', example: 2 })
   total: number;
+
+  @ApiProperty({
+    description: 'Ручные отметки маршрутов: строки над районами',
+    type: [PublicTraceRouteDto],
+  })
+  routes: PublicTraceRouteDto[];
 
   @ApiProperty({ type: [PublicTraceDistrictDto] })
   districts: PublicTraceDistrictDto[];

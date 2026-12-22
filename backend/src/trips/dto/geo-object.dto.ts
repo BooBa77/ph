@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsInt,
   IsOptional,
   IsString,
@@ -154,6 +155,17 @@ export class GeoObjectDto {
   })
   createdAt: string | null;
 
+  /**
+   * Мягкое удаление (22.12.2026): `null` — объект в справочнике, дата —
+   * удалён и виден только в истории (имя цели, следы, старые фильтры).
+   */
+  @ApiProperty({
+    description: 'Когда объект мягко удалён; null — действующий',
+    example: null,
+    nullable: true,
+  })
+  deletedAt: string | null;
+
   static from(object: GeoObject): GeoObjectDto {
     return {
       id: object.id,
@@ -169,6 +181,7 @@ export class GeoObjectDto {
       parentName: object.parent?.name ?? null,
       author: object.author ? GeoObjectAuthorDto.from(object.author) : null,
       createdAt: object.createdAt?.toISOString() ?? null,
+      deletedAt: object.deletedAt?.toISOString() ?? null,
     };
   }
 }
@@ -251,6 +264,41 @@ export class GeoObjectQueryDto {
   @IsOptional()
   @IsUUID('4', { message: 'Id автора должен быть UUID' })
   author?: string;
+
+  /**
+   * Маршруты — объекты-зеркала (22.12.2026). В «Объектах» и обычном
+   * выборе их нет; флаг нужен фильтру цели похода, где маршрут выбирается
+   * наравне с объектом.
+   */
+  @ApiProperty({
+    description: 'Включить объекты-зеркала маршрутов',
+    required: false,
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return value;
+  })
+  @IsBoolean({ message: 'Флаг «включить маршруты» должен быть true или false' })
+  includeRoutes?: boolean;
+
+  /**
+   * Удалённые объекты нужны фильтру цели похода: у старых походов цель
+   * может быть снята с витрины, а найти их всё равно надо.
+   */
+  @ApiProperty({
+    description: 'Включить мягко удалённые объекты',
+    required: false,
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return value;
+  })
+  @IsBoolean({ message: 'Флаг «включить удалённые» должен быть true или false' })
+  includeDeleted?: boolean;
 
   @ApiProperty({
     description: 'Сколько объектов вернуть',

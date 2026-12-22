@@ -61,6 +61,12 @@ export class RouteDto {
   @ApiProperty({ description: 'Id маршрута' })
   id: string;
 
+  @ApiProperty({
+    description:
+      'Id объекта-зеркала в справочнике: на него ссылается цель похода по маршруту',
+  })
+  objectId: string;
+
   @ApiProperty({ description: 'Название маршрута' })
   name: string;
 

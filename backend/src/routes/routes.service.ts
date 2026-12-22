@@ -99,14 +99,40 @@ export class RoutesService {
     const hasTents = dto.hasTents === true;
 
     const routeId = await this.dataSource.transaction(async (manager) => {
+      // Объект-зеркало маршрута (22.12.2026, миграция 151): цель похода —
+      // всегда объект справочника, и поход по маршруту ссылается на эту
+      // строку. Объект и маршрут создаются одной транзакцией: маршрут без
+      // зеркала не должен пережить сбой на середине.
+      const mirror = returningRows<{ id: string }>(
+        await manager.query(
+          `INSERT INTO objects (name, type, author_user_id, created_at)
+           VALUES ($1, 'маршрут', $2, now())
+           RETURNING id`,
+          [name, userId],
+        ),
+      );
+
+      if (!mirror[0]) {
+        throw new Error('Объект-зеркало маршрута не создался');
+      }
+
       const inserted = returningRows<{ id: string }>(
         await manager.query(
           `INSERT INTO routes
-             (author_user_id, name, description, days_count, pace, season,
-              has_tents)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+             (object_id, author_user_id, name, description, days_count, pace,
+              season, has_tents)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            RETURNING id`,
-          [userId, name, description, daysCount, pace, season, hasTents],
+          [
+            String(mirror[0].id),
+            userId,
+            name,
+            description,
+            daysCount,
+            pace,
+            season,
+            hasTents,
+          ],
         ),
       );
 
@@ -182,7 +208,7 @@ export class RoutesService {
   async getRoute(viewerId: string, routeId: string | number): Promise<RouteDto> {
     const rows = (await this.dataSource.query(
       `${ROUTE_SELECT_SQL}
-        WHERE r.id = $2`,
+        WHERE r.id = $2 AND r.deleted_at IS NULL`,
       [viewerId, String(routeId)],
     )) as RouteRow[];
 
@@ -209,7 +235,7 @@ export class RoutesService {
     const id = String(routeId);
 
     await this.dataSource.transaction(async (manager) => {
-      await this.assertAuthor(manager, id, userId);
+      const objectId = await this.assertAuthor(manager, id, userId);
 
       const sets: string[] = [];
       const values: unknown[] = [];
@@ -218,7 +244,16 @@ export class RoutesService {
         sets.push(`${column} = $${values.length}`);
       };
 
-      if (dto.name !== undefined) add('name', normalizeRouteName(dto.name));
+      if (dto.name !== undefined) {
+        const name = normalizeRouteName(dto.name);
+        add('name', name);
+        // Имя похода — это имя цели, а цель похода — объект-зеркало
+        // маршрута. Переименование маршрута поэтому меняет и имя объекта.
+        await manager.query('UPDATE objects SET name = $1 WHERE id = $2', [
+          name,
+          objectId,
+        ]);
+      }
       if (dto.description !== undefined) {
         add('description', normalizeDescription(dto.description));
       }
@@ -265,16 +300,43 @@ export class RoutesService {
   /**
    * Удалить маршрут — только автор.
    *
-   * Строки треков уходят каскадом, но файлы GPX лежат на диске — их
-   * собираем до удаления и убираем после коммита. Ошибка уборки не
-   * отменяет удаление: маршрута уже нет, а мусорный файл доберёт уборка.
-   * Походы с `trips.route_id` остаются: внешний ключ обнуляет ссылку.
+   * Если маршрутом пользовались (походы ссылаются на него как на основу
+   * или на его объект-цель, объект упомянут в текстах), он удаляется
+   * мягко: `deleted_at` получают и маршрут, и объект-зеркало. Тогда у
+   * походов остаётся имя цели и ссылка `trips.route_id`, а фильтр по цели
+   * находит удалённый маршрут. Ручные отметки «Я ходил этот маршрут»
+   * снимаются в любом случае (решение 22.12.2026).
+   *
+   * Если ссылок нет, маршрут и зеркало удаляются физически, как раньше:
+   * строки треков уходят каскадом, файлы GPX собираем до удаления и
+   * убираем после коммита. Ошибка уборки не отменяет удаление.
    */
   async remove(userId: string, routeId: string | number): Promise<void> {
     const id = String(routeId);
 
-    const trackIds = await this.dataSource.transaction(async (manager) => {
-      await this.assertAuthor(manager, id, userId);
+    const result = await this.dataSource.transaction(async (manager) => {
+      const objectId = await this.assertAuthor(manager, id, userId);
+      const referenced = await this.hasReferences(manager, id, objectId);
+
+      // Ручные отметки не переживают удаление маршрута — даже мягкое.
+      await manager.query('DELETE FROM route_visits WHERE route_id = $1', [
+        id,
+      ]);
+
+      if (referenced) {
+        await manager.query(
+          `UPDATE routes
+              SET deleted_at = now(), updated_at = now()
+            WHERE id = $1`,
+          [id],
+        );
+        await manager.query(
+          'UPDATE objects SET deleted_at = now() WHERE id = $1',
+          [objectId],
+        );
+
+        return { soft: true, trackIds: [] as string[] };
+      }
 
       const deleted = returningRows<{ id: string }>(
         await manager.query(
@@ -283,15 +345,21 @@ export class RoutesService {
         ),
       );
       await manager.query('DELETE FROM routes WHERE id = $1', [id]);
+      await manager.query('DELETE FROM objects WHERE id = $1', [objectId]);
 
-      return deleted.map((row) => String(row.id));
+      return {
+        soft: false,
+        trackIds: deleted.map((row) => String(row.id)),
+      };
     });
 
-    await Promise.all(
-      trackIds.map((trackId) =>
-        this.storage.deleteRouteTrackGpx(id, trackId).catch(() => undefined),
-      ),
-    );
+    if (!result.soft) {
+      await Promise.all(
+        result.trackIds.map((trackId) =>
+          this.storage.deleteRouteTrackGpx(id, trackId).catch(() => undefined),
+        ),
+      );
+    }
 
     this.events.emit(id, 'route', userId);
   }
@@ -369,7 +437,7 @@ export class RoutesService {
                 WHERE route_id = $1 AND user_id = $2) AS "myVote",
               r.author_user_id AS "authorUserId"
          FROM routes r
-        WHERE r.id = $1`,
+        WHERE r.id = $1 AND r.deleted_at IS NULL`,
       [routeId, userId],
     )) as {
       rating: number;
@@ -545,10 +613,12 @@ export class RoutesService {
 
   // ─── private ───
 
-  /** Маршрут есть; возвращает id его автора. */
+  /** Маршрут есть (и не удалён); возвращает id его автора. */
   private async assertRouteExists(routeId: string): Promise<string> {
     const rows = (await this.dataSource.query(
-      'SELECT author_user_id AS "authorUserId" FROM routes WHERE id = $1',
+      `SELECT author_user_id AS "authorUserId"
+         FROM routes
+        WHERE id = $1 AND deleted_at IS NULL`,
       [routeId],
     )) as { authorUserId: string }[];
 
@@ -557,6 +627,47 @@ export class RoutesService {
     }
 
     return rows[0]!.authorUserId;
+  }
+
+  /**
+   * Есть ли у маршрута или его объекта-зеркала следы в данных: походы,
+   * упоминания в текстах, дочерние объекты. Если есть — удаляем мягко.
+   *
+   * Ручные отметки маршрута сюда не входят: по решению 22.12.2026 они
+   * удаляются вместе с маршрутом и не продлевают ему жизнь. Ручные отметки
+   * объектов тоже не считаем: это не поход.
+   */
+  private async hasReferences(
+    manager: EntityManager,
+    routeId: string,
+    objectId: string,
+  ): Promise<boolean> {
+    const token = `%[[object:${objectId}]]%`;
+    const rows = (await manager.query(
+      `SELECT 1
+         FROM trips t
+        WHERE t.route_id = $1
+           OR t.goal_object_id = $2
+           OR t.route_text LIKE $3
+       UNION ALL
+       SELECT 1
+         FROM trip_route_elements e
+        WHERE e.object_id = $2
+       UNION ALL
+       SELECT 1
+         FROM routes other
+        WHERE other.id <> $1
+          AND other.deleted_at IS NULL
+          AND other.description LIKE $3
+       UNION ALL
+       SELECT 1
+         FROM objects child
+        WHERE child.parent_id = $2
+       LIMIT 1`,
+      [routeId, objectId, token],
+    )) as unknown[];
+
+    return rows.length > 0;
   }
 
   /**
@@ -570,14 +681,14 @@ export class RoutesService {
     manager: EntityManager,
     routeId: string,
     userId: string,
-  ): Promise<void> {
+  ): Promise<string> {
     const rows = (await manager.query(
-      `SELECT author_user_id AS "authorUserId"
+      `SELECT author_user_id AS "authorUserId", object_id AS "objectId"
          FROM routes
-        WHERE id = $1
+        WHERE id = $1 AND deleted_at IS NULL
         FOR UPDATE`,
       [routeId],
-    )) as { authorUserId: string }[];
+    )) as { authorUserId: string; objectId: string }[];
 
     if (rows.length === 0) {
       throw new NotFoundException('Маршрут не найден');
@@ -586,6 +697,8 @@ export class RoutesService {
     if (rows[0]!.authorUserId !== userId) {
       throw new ForbiddenException('Править и удалять маршрут может только его автор');
     }
+
+    return String(rows[0]!.objectId);
   }
 
   /**
@@ -597,7 +710,9 @@ export class RoutesService {
     query: RouteListQueryDto,
   ): { conditions: string[]; params: unknown[] } {
     const params: unknown[] = [viewerId];
-    const conditions: string[] = [];
+    // Удалённые маршруты не показываются в ленте. Фильтр цели похода —
+    // другое место и видит их через объект-зеркало.
+    const conditions: string[] = ['r.deleted_at IS NULL'];
 
     if (query.daysMin !== undefined && query.daysMax !== undefined) {
       if (query.daysMin > query.daysMax) {
@@ -673,6 +788,7 @@ export class RoutesService {
 
     return {
       id: String(row.id),
+      objectId: String(row.objectId),
       name: row.name,
       description: row.description ?? '',
       daysCount: Number(row.daysCount),
@@ -720,6 +836,7 @@ export class RoutesService {
  */
 const ROUTE_SELECT_SQL = `
   SELECT r.id,
+         r.object_id AS "objectId",
          r.name,
          r.description,
          r.days_count AS "daysCount",
@@ -800,6 +917,7 @@ const ROUTE_SELECT_SQL = `
 
 interface RouteRow {
   id: string;
+  objectId: string;
   name: string;
   description: string | null;
   daysCount: number;

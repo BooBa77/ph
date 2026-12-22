@@ -32,6 +32,7 @@ describe('Маршруты: API (e2e)', () => {
   let otherId: string;
   let goalObjectId: string;
   let lastCode: string | null = null;
+  const extraObjectIds: string[] = [];
 
   const prefix = `e2e-routes-${Date.now()}`;
 
@@ -137,11 +138,31 @@ describe('Маршруты: API (e2e)', () => {
         'DELETE FROM trips WHERE organizer_user_id = ANY($1::uuid[])',
         [userIds],
       );
+      const mirrors = (await dataSource.query(
+        'SELECT object_id AS "objectId" FROM routes WHERE author_user_id = ANY($1::uuid[])',
+        [userIds],
+      )) as { objectId: string }[];
       await dataSource.query(
         'DELETE FROM routes WHERE author_user_id = ANY($1::uuid[])',
         [userIds],
       );
+      if (mirrors.length > 0) {
+        await dataSource.query(
+          'DELETE FROM objects WHERE id = ANY($1::bigint[])',
+          [mirrors.map((row) => String(row.objectId))],
+        );
+      }
       await dataSource.query('DELETE FROM objects WHERE id = $1', [goalObjectId]);
+      if (extraObjectIds.length > 0) {
+        await dataSource.query(
+          'DELETE FROM objects WHERE id = ANY($1::bigint[])',
+          [extraObjectIds],
+        );
+      }
+      await dataSource.query(
+        'DELETE FROM project_history WHERE actor_user_id = ANY($1::uuid[])',
+        [userIds],
+      );
       await dataSource.query(
         'DELETE FROM users WHERE id = ANY($1::uuid[])',
         [userIds],
@@ -161,6 +182,7 @@ describe('Маршруты: API (e2e)', () => {
       hasTents: true,
     });
 
+    expect(route.objectId).toMatch(/^\d+$/);
     expect(route).toMatchObject({
       name: `${prefix} Витязь`,
       description: `Идём через [[object:${goalObjectId}]]`,
@@ -183,6 +205,22 @@ describe('Маршруты: API (e2e)', () => {
       canMarkVisited: true,
       author: { id: authorId },
     });
+
+    // Объект-зеркало: поход по маршруту ссылается на него как на цель.
+    const mirror = await dataSource.query(
+      `SELECT name, type, author_user_id AS "authorUserId",
+              deleted_at AS "deletedAt"
+         FROM objects WHERE id = $1`,
+      [route.objectId],
+    );
+    expect(mirror).toEqual([
+      {
+        name: `${prefix} Витязь`,
+        type: 'маршрут',
+        authorUserId: authorId,
+        deletedAt: null,
+      },
+    ]);
 
     const own = await request(app.getHttpServer())
       .get(`/api/routes/${route.id}`)
@@ -266,6 +304,12 @@ describe('Маршруты: API (e2e)', () => {
       pace: 'above_average',
       season: 'winter',
     });
+
+    const renamed = await dataSource.query(
+      'SELECT name FROM objects WHERE id = $1',
+      [route.objectId],
+    );
+    expect(renamed[0]?.name).toBe(`${prefix} Правка 2`);
 
     // Пустой список типов — 400, а не тихий сброс.
     await request(app.getHttpServer())
@@ -862,5 +906,247 @@ describe('Маршруты: API (e2e)', () => {
       .delete(`/api/routes/${route.id}`)
       .set(auth(authorToken))
       .expect(404);
+  });
+
+  it('маршрут с походом удаляется мягко: поход и цель сохраняют имя', async () => {
+    const name = `${prefix} Большая Байкальская Тропа`;
+    const route = await createRoute(authorToken, {
+      name,
+      description: 'Длинный маршрут',
+      movementTypes: ['walk'],
+      daysCount: 2,
+      pace: 'average',
+      season: 'summer',
+    });
+    const created = await createTrip(authorToken, {
+      status: 'idea',
+      goalObjectId: Number(route.objectId),
+      routeId: route.id,
+    });
+    expect(created.status).toBe(201);
+    const tripId = String(created.body.id);
+
+    await request(app.getHttpServer())
+      .delete(`/api/routes/${route.id}`)
+      .set(auth(authorToken))
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .get(`/api/routes/${route.id}`)
+      .set(auth(authorToken))
+      .expect(404);
+
+    const trip = await request(app.getHttpServer())
+      .get(`/api/trips/${tripId}`)
+      .set(auth(authorToken))
+      .expect(200);
+    expect(trip.body.goalObject).toMatchObject({ id: route.objectId, name });
+    expect(String(trip.body.routeId)).toBe(String(route.id));
+
+    const rows = await dataSource.query(
+      `SELECT t.route_id AS "routeId", o.deleted_at AS "deletedAt"
+         FROM trips t
+         JOIN objects o ON o.id = $2
+        WHERE t.id = $1`,
+      [tripId, route.objectId],
+    );
+    expect(String(rows[0].routeId)).toBe(String(route.id));
+    expect(rows[0].deletedAt).not.toBeNull();
+
+    // Фильтр цели находит удалённый маршрут: иначе старые походы не найти.
+    const found = await request(app.getHttpServer())
+      .get(
+        `/api/objects?search=${encodeURIComponent(name)}&includeRoutes=true&includeDeleted=true`,
+      )
+      .set(auth(authorToken))
+      .expect(200);
+    expect(found.body.objects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: route.objectId,
+          name,
+          type: 'маршрут',
+          deletedAt: expect.any(String),
+        }),
+      ]),
+    );
+  });
+
+  it('ручная отметка маршрута видна в «Следах» над районами', async () => {
+    const name = `${prefix} Ручная отметка`;
+    const route = await createRoute(authorToken, {
+      name,
+      description: `Идём через [[object:${goalObjectId}]]`,
+      movementTypes: ['walk'],
+      daysCount: 1,
+      pace: 'average',
+      season: 'summer',
+    });
+
+    const readSections = async () =>
+      (
+        await request(app.getHttpServer())
+          .get(`/api/users/${authorId}/public-sections`)
+          .set(auth(otherToken))
+          .expect(200)
+      ).body as {
+        traces: {
+          routes: Array<{ id: string; name: string }>;
+          districts: Array<{
+            types: Array<{ objects: Array<{ id: string }> }>;
+          }>;
+        };
+      };
+    const traceIdsOf = (sections: Awaited<ReturnType<typeof readSections>>) =>
+      sections.traces.districts.flatMap((district) =>
+        district.types.flatMap((type) =>
+          type.objects.map((object) => String(object.id)),
+        ),
+      );
+
+    const before = traceIdsOf(await readSections());
+
+    await request(app.getHttpServer())
+      .post(`/api/routes/${route.id}/visit`)
+      .set(auth(authorToken))
+      .expect(200);
+
+    const sections = await readSections();
+
+    expect(sections.traces.routes).toEqual(
+      expect.arrayContaining([{ id: String(route.id), name }]),
+    );
+    // Ручная отметка не раскрывает маршрут в его объекты.
+    expect(traceIdsOf(sections)).toEqual(before);
+  });
+
+  it('состоявшийся поход по маршруту: имя в «Достижениях» и объекты из маршрута похода', async () => {
+    const name = `${prefix} ББТ в походе`;
+    const route = await createRoute(authorToken, {
+      name,
+      description: `Идём через [[object:${goalObjectId}]]`,
+      movementTypes: ['walk'],
+      daysCount: 1,
+      pace: 'average',
+      season: 'summer',
+    });
+    const now = Date.now();
+    const created = await createTrip(authorToken, {
+      goalObjectId: Number(route.objectId),
+      routeId: route.id,
+      status: 'decided',
+      startsAt: new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString(),
+      endsAt: new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    expect(created.status).toBe(201);
+    const tripId = String(created.body.id);
+
+    await request(app.getHttpServer())
+      .post(`/api/trips/${tripId}/complete`)
+      .set(auth(authorToken))
+      .expect(200);
+
+    const sections = await request(app.getHttpServer())
+      .get(`/api/users/${authorId}/public-sections`)
+      .set(auth(otherToken))
+      .expect(200);
+
+    const activity = (sections.body.activityTrips as Array<{ id: string; goalName: string }>).find(
+      (trip) => String(trip.id) === tripId,
+    );
+    expect(activity?.goalName).toBe(name);
+
+    const traceIds = sections.body.traces.districts.flatMap(
+      (district: { types: Array<{ objects: Array<{ id: string }> }> }) =>
+        district.types.flatMap((type) =>
+          type.objects.map((object) => String(object.id)),
+        ),
+    );
+    expect(traceIds).toContain(String(goalObjectId));
+    expect(traceIds).not.toContain(String(route.objectId));
+  });
+
+  it('объект-цель похода удаляется мягко и остаётся именем похода', async () => {
+    const name = `${prefix} Объект-цель`;
+    const inserted = await dataSource.query(
+      `INSERT INTO objects (name, type, author_user_id)
+       VALUES ($1, 'вершина', $2)
+       RETURNING id`,
+      [name, authorId],
+    );
+    const objectId = String(inserted[0].id);
+    extraObjectIds.push(objectId);
+
+    const created = await createTrip(authorToken, {
+      status: 'idea',
+      goalObjectId: Number(objectId),
+    });
+    expect(created.status).toBe(201);
+    const tripId = String(created.body.id);
+
+    await request(app.getHttpServer())
+      .delete(`/api/objects/${objectId}`)
+      .set(auth(authorToken))
+      .expect(204);
+
+    const rows = await dataSource.query(
+      'SELECT deleted_at AS "deletedAt" FROM objects WHERE id = $1',
+      [objectId],
+    );
+    expect(rows[0].deletedAt).not.toBeNull();
+
+    const trip = await request(app.getHttpServer())
+      .get(`/api/trips/${tripId}`)
+      .set(auth(authorToken))
+      .expect(200);
+    expect(trip.body.goalObject.name).toBe(name);
+
+    const hidden = await request(app.getHttpServer())
+      .get(`/api/objects?search=${encodeURIComponent(name)}`)
+      .set(auth(authorToken))
+      .expect(200);
+    expect(hidden.body.objects).toHaveLength(0);
+
+    const visibleForFilter = await request(app.getHttpServer())
+      .get(
+        `/api/objects?search=${encodeURIComponent(name)}&includeDeleted=true`,
+      )
+      .set(auth(authorToken))
+      .expect(200);
+    expect(visibleForFilter.body.objects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: objectId,
+          name,
+          deletedAt: expect.any(String),
+        }),
+      ]),
+    );
+  });
+
+  it('маршрут без ссылок удаляется физически вместе с объектом-зеркалом', async () => {
+    const route = await createRoute(authorToken, {
+      name: `${prefix} Удаление без походов`,
+      movementTypes: ['walk'],
+      daysCount: 2,
+      pace: 'average',
+      season: 'summer',
+    });
+
+    await request(app.getHttpServer())
+      .delete(`/api/routes/${route.id}`)
+      .set(auth(authorToken))
+      .expect(204);
+
+    const routes = await dataSource.query(
+      'SELECT 1 FROM routes WHERE id = $1',
+      [route.id],
+    );
+    const objects = await dataSource.query(
+      'SELECT 1 FROM objects WHERE id = $1',
+      [route.objectId],
+    );
+    expect(routes).toHaveLength(0);
+    expect(objects).toHaveLength(0);
   });
 });

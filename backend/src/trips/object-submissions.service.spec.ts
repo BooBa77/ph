@@ -42,6 +42,7 @@ interface Harness {
   userGroups: { isMember: ReturnType<typeof vi.fn> };
   tracks: { resolve: ReturnType<typeof vi.fn> };
   dataSource: { transaction: ReturnType<typeof vi.fn> };
+  manager: { query: ReturnType<typeof vi.fn> };
 }
 
 function harness(): Harness {
@@ -54,6 +55,7 @@ function harness(): Harness {
     findOne: vi.fn(),
     count: vi.fn().mockResolvedValue(0),
     save: vi.fn(async (entity: GeoObject) => entity),
+    update: vi.fn().mockResolvedValue({ affected: 1 }),
     delete: vi.fn().mockResolvedValue({ affected: 1 }),
     create: vi.fn((values: Partial<GeoObject>) => values),
     createQueryBuilder: vi.fn(() => objectQb),
@@ -85,6 +87,7 @@ function harness(): Harness {
 
   const manager = {
     getRepository: (entity: unknown) => repositories.get(entity),
+    query: vi.fn().mockResolvedValue([]),
   };
   const dataSource = {
     transaction: vi.fn(async (callback: (m: unknown) => unknown) =>
@@ -112,6 +115,7 @@ function harness(): Harness {
     userGroups,
     tracks,
     dataSource,
+    manager,
   };
 }
 
@@ -271,22 +275,35 @@ describe('ObjectSubmissionsService: удаление автором', () => {
     expect(h.objectRepo.delete).not.toHaveBeenCalled();
   });
 
-  it('объект-цель похода не удаляется: 409', async () => {
+  it('объект-цель похода удаляется мягко: строка остаётся для истории', async () => {
     h.objectRepo.findOne.mockResolvedValueOnce(makeObject());
-    h.tripRepo.count.mockResolvedValueOnce(1);
+    h.manager.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM trips t') ? [{ exists: 1 }] : [],
+    );
 
-    await expect(h.service.deleteObject(AUTHOR, '10')).rejects.toBeInstanceOf(
-      ConflictException,
+    await h.service.deleteObject(AUTHOR, '10');
+
+    expect(h.objectRepo.update).toHaveBeenCalledWith(
+      { id: '10' },
+      { deletedAt: expect.any(Date) },
     );
     expect(h.objectRepo.delete).not.toHaveBeenCalled();
+    expect(h.historyRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'object_deleted', objectId: '10' }),
+    );
   });
 
-  it('объект в маршруте не удаляется: 409', async () => {
+  it('объект, упомянутый в маршруте, удаляется мягко', async () => {
     h.objectRepo.findOne.mockResolvedValueOnce(makeObject());
-    h.tripQb.getCount.mockResolvedValueOnce(1);
+    h.manager.query.mockImplementation(async (sql: string) =>
+      sql.includes('trip_route_elements') ? [{ exists: 1 }] : [],
+    );
 
-    await expect(h.service.deleteObject(AUTHOR, '10')).rejects.toBeInstanceOf(
-      ConflictException,
+    await h.service.deleteObject(AUTHOR, '10');
+
+    expect(h.objectRepo.update).toHaveBeenCalledWith(
+      { id: '10' },
+      { deletedAt: expect.any(Date) },
     );
     expect(h.objectRepo.delete).not.toHaveBeenCalled();
   });

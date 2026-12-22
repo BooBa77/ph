@@ -22,10 +22,12 @@ import { RoutesService } from './routes.service';
 const AUTHOR = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const OTHER = '9c858901-8a57-4791-81fe-4c455b099bc9';
 const ROUTE_ID = '7';
+const OBJECT_ID = '42';
 
 function routeRow(overrides: Record<string, unknown> = {}) {
   return {
     id: ROUTE_ID,
+    objectId: OBJECT_ID,
     name: 'Трёхдневка на Витязь',
     description: 'Идём на [[object:42]]',
     daysCount: 3,
@@ -85,8 +87,9 @@ describe('RoutesService', () => {
     );
   }
 
-  it('создаёт маршрут и типы движения одной транзакцией, схлопывая дубли', async () => {
+  it('создаёт маршрут, объект-зеркало и типы движения одной транзакцией, схлопывая дубли', async () => {
     managerQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO objects')) return [{ id: OBJECT_ID }];
       if (sql.includes('INSERT INTO routes')) return [{ id: ROUTE_ID }];
       return [];
     });
@@ -102,8 +105,13 @@ describe('RoutesService', () => {
     });
 
     expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO objects'),
+      ['Трёхдневка на Витязь', AUTHOR],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO routes'),
       [
+        OBJECT_ID,
         AUTHOR,
         'Трёхдневка на Витязь',
         'Идём на [[object:42]]',
@@ -118,6 +126,7 @@ describe('RoutesService', () => {
       [ROUTE_ID, ['walk', 'ski']],
     );
     expect(result.id).toBe(ROUTE_ID);
+    expect(result.objectId).toBe(OBJECT_ID);
     expect(result.movementTypes).toEqual(['walk', 'ski']);
   });
 
@@ -163,7 +172,9 @@ describe('RoutesService', () => {
 
   it('обновляет поля и заменяет типы движения целиком', async () => {
     managerQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT author_user_id')) return [{ authorUserId: AUTHOR }];
+      if (sql.includes('SELECT author_user_id')) {
+        return [{ authorUserId: AUTHOR, objectId: OBJECT_ID }];
+      }
       return [];
     });
     queryReturns('FROM routes r', [routeRow()]);
@@ -200,7 +211,9 @@ describe('RoutesService', () => {
 
   it('удаляет маршрут только автор; файлы треков убираются после коммита', async () => {
     managerQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT author_user_id')) return [{ authorUserId: AUTHOR }];
+      if (sql.includes('SELECT author_user_id')) {
+        return [{ authorUserId: AUTHOR, objectId: OBJECT_ID }];
+      }
       if (sql.includes('DELETE FROM route_tracks')) return [{ id: '9' }, { id: '10' }];
       return [];
     });
@@ -216,7 +229,9 @@ describe('RoutesService', () => {
 
     managerQuery.mockClear();
     managerQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT author_user_id')) return [{ authorUserId: AUTHOR }];
+      if (sql.includes('SELECT author_user_id')) {
+        return [{ authorUserId: AUTHOR, objectId: OBJECT_ID }];
+      }
       if (sql.includes('DELETE FROM route_tracks')) return [{ id: '9' }, { id: '10' }];
       return [];
     });
@@ -226,8 +241,37 @@ describe('RoutesService', () => {
     expect(managerQuery).toHaveBeenCalledWith('DELETE FROM routes WHERE id = $1', [
       ROUTE_ID,
     ]);
+    expect(managerQuery).toHaveBeenCalledWith('DELETE FROM objects WHERE id = $1', [
+      OBJECT_ID,
+    ]);
     expect(storage.deleteRouteTrackGpx).toHaveBeenCalledWith(ROUTE_ID, '9');
     expect(storage.deleteRouteTrackGpx).toHaveBeenCalledWith(ROUTE_ID, '10');
+  });
+
+  it('маршрут со ссылками удаляется мягко: объект и походы сохраняют имя', async () => {
+    managerQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT author_user_id')) {
+        return [{ authorUserId: AUTHOR, objectId: OBJECT_ID }];
+      }
+      if (sql.includes('FROM trips t')) return [{ exists: 1 }];
+      return [];
+    });
+
+    await service.remove(AUTHOR, ROUTE_ID);
+
+    expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE routes'),
+      [ROUTE_ID],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'UPDATE objects SET deleted_at = now() WHERE id = $1',
+      [OBJECT_ID],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM route_visits WHERE route_id = $1',
+      [ROUTE_ID],
+    );
+    expect(storage.deleteRouteTrackGpx).not.toHaveBeenCalled();
   });
 
   it('голос ставится, меняется и снимается; рейтинг — сумма', async () => {
@@ -298,7 +342,7 @@ describe('RoutesService', () => {
 
   it('ручная отметка: проектное прохождение главнее — строка снимается, 409', async () => {
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('FROM routes WHERE id')) return [{ exists: 1 }];
+      if (sql.includes('FROM routes')) return [{ authorUserId: AUTHOR }];
       if (sql.includes('FROM trips t')) return [{ exists: 1 }];
       return [];
     });
@@ -318,7 +362,7 @@ describe('RoutesService', () => {
 
   it('ручная отметка ставится, если проектного прохождения нет', async () => {
     dataSource.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('FROM routes WHERE id')) return [{ exists: 1 }];
+      if (sql.includes('FROM routes')) return [{ authorUserId: AUTHOR }];
       return [];
     });
 
@@ -332,7 +376,7 @@ describe('RoutesService', () => {
 
   it('отметку можно снять; маршрута нет — 404', async () => {
     dataSource.query.mockImplementation(async (sql: string) =>
-      sql.includes('FROM routes WHERE id') ? [{ exists: 1 }] : [],
+      sql.includes('FROM routes') ? [{ authorUserId: AUTHOR }] : [],
     );
 
     await service.cancelVisit(OTHER, ROUTE_ID);

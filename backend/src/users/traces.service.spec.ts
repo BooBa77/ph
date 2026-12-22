@@ -103,15 +103,23 @@ describe('groupTraceRows', () => {
 });
 
 describe('TracesService', () => {
-  it('передаёт смотрящего и человека и группирует ответ', async () => {
-    const query = vi.fn().mockResolvedValue([tripRow()]);
+  it('передаёт смотрящего и человека, группирует объекты и добавляет ручные маршруты', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([tripRow()])
+      .mockResolvedValueOnce([{ id: '31', name: 'Большая Байкальская Тропа' }]);
     const service = new TracesService({ query } as never);
 
     const result = await service.tracesOf('viewer-id', 'person-id');
 
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
     expect(query.mock.calls[0]![1]).toEqual(['viewer-id', 'person-id']);
+    expect(query.mock.calls[1]![0]).toContain('FROM route_visits');
+    expect(query.mock.calls[1]![1]).toEqual(['person-id']);
     expect(result.total).toBe(1);
     expect(result.districts[0]!.types[0]!.objects[0]!.id).toBe('1774');
+    expect(result.routes).toEqual([
+      { id: '31', name: 'Большая Байкальская Тропа' },
+    ]);
   });
 });

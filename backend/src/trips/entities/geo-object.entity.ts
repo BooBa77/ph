@@ -191,4 +191,16 @@ export class GeoObject {
    */
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt: Date | null;
+
+  /**
+   * Мягкое удаление (22.12.2026).
+   *
+   * Удалённый объект убирается из справочника и витрин, но остаётся в
+   * истории: имя цели похода, «Следы», тексты маршрутов читают его по id.
+   * Если на объект никто не ссылается, сервис удаляет строку физически.
+   * Не `DeleteDateColumn`: исторические чтения должны видеть удалённые —
+   * фильтр `IS NULL` ставят только витрины.
+   */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 }

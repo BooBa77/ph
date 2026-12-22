@@ -398,7 +398,7 @@ export class TripsService {
 
     const response = await this.dataSource.transaction(async (manager) => {
       const goal = await manager.findOne(GeoObject, {
-        where: { id: String(dto.goalObjectId) },
+        where: { id: String(dto.goalObjectId), deletedAt: IsNull() },
       });
       if (!goal) {
         throw new BadRequestException(
@@ -444,7 +444,9 @@ export class TripsService {
 
       if (routeId !== null) {
         const routeRows = (await manager.query(
-          'SELECT id, description FROM routes WHERE id = $1',
+          `SELECT id, description
+             FROM routes
+            WHERE id = $1 AND deleted_at IS NULL`,
           [routeId],
         )) as { id: string; description: string }[];
 
@@ -2523,9 +2525,16 @@ export class TripsService {
         }
 
         if (dto.goalObjectId !== undefined) {
-          const goal = await manager.findOne(GeoObject, {
-            where: { id: String(dto.goalObjectId) },
-          });
+          const goalId = String(dto.goalObjectId);
+          // При правке цель могла быть мягко удалена (22.12.2026): поход с
+          // удалённой целью можно по-прежнему править, если цель не меняют.
+          // Новую цель из удалённых выбрать нельзя.
+          const goal =
+            goalId === trip.goalObjectId
+              ? await manager.findOne(GeoObject, { where: { id: goalId } })
+              : await manager.findOne(GeoObject, {
+                  where: { id: goalId, deletedAt: IsNull() },
+                });
           if (!goal) {
             throw new BadRequestException(
               'Цель не найдена в справочнике географических объектов',

@@ -330,7 +330,7 @@ export class RouteTracksService {
     const rows = (await this.dataSource.query(
       `SELECT author_user_id AS "authorUserId"
          FROM routes
-        WHERE id = $1`,
+        WHERE id = $1 AND deleted_at IS NULL`,
       [routeId],
     )) as { authorUserId: string }[];
 

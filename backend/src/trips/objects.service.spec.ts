@@ -65,7 +65,7 @@ describe('ObjectsService: дочерние объекты', () => {
     const result = await service.children('1760');
 
     expect(repository.find).toHaveBeenCalledWith({
-      where: { parentId: '1760' },
+      where: { parentId: '1760', deletedAt: expect.anything() },
       relations: { parent: true, author: true },
       order: { type: 'ASC', name: 'ASC' },
     });
@@ -146,13 +146,35 @@ describe('ObjectsService: объекты одного автора', () => {
       'NULLS LAST',
     );
     expect(authorQb.addOrderBy).toHaveBeenCalledWith('object.name', 'ASC');
+    expect(authorQb.andWhere).toHaveBeenCalledWith('object.deletedAt IS NULL');
+    expect(authorQb.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('NOT EXISTS (SELECT 1 FROM routes route_mirror'),
+    );
   });
 
-  it('без автора сортирует по имени', async () => {
+  it('без автора сортирует по имени и прячет удалённые и маршруты', async () => {
     await service.list({});
 
-    expect(authorQb.andWhere).not.toHaveBeenCalled();
+    expect(authorQb.andWhere).toHaveBeenCalledWith('object.deletedAt IS NULL');
+    expect(authorQb.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('route_mirror'),
+    );
+    expect(authorQb.andWhere).not.toHaveBeenCalledWith(
+      'object.authorUserId = :author',
+      expect.anything(),
+    );
     expect(authorQb.orderBy).toHaveBeenCalledWith('object.name', 'ASC');
+  });
+
+  it('фильтр цели похода показывает удалённые и маршрутные объекты', async () => {
+    await service.list({ includeRoutes: true, includeDeleted: true });
+
+    expect(authorQb.andWhere).not.toHaveBeenCalledWith(
+      'object.deletedAt IS NULL',
+    );
+    expect(authorQb.andWhere).not.toHaveBeenCalledWith(
+      expect.stringContaining('route_mirror'),
+    );
   });
 });
 
@@ -168,18 +190,21 @@ describe('ObjectsService: походы и люди вокруг объекта',
     return [{ total, viewerVisited }];
   }
 
-  it('несуществующий объект — 404, запросов нет', async () => {
-    repository.existsBy.mockResolvedValue(false);
+  it('несуществующий объект — 404, дальше запросов нет', async () => {
+    dataSource.query.mockResolvedValueOnce([]);
 
     await expect(
       service.relations('999999', 'viewer-uuid'),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(dataSource.query).not.toHaveBeenCalled();
+    expect(dataSource.query).toHaveBeenCalledTimes(1);
+    expect(dataSource.query.mock.calls[0]?.[0]).toContain('FROM objects o');
+    expect(dataSource.query.mock.calls[0]?.[0]).toContain('FROM routes r');
   });
 
   it('отдаёт походы и людей с датами ISO и total отдельно от items', async () => {
     repository.existsBy.mockResolvedValue(true);
     dataSource.query
+      .mockResolvedValueOnce([{ '?column?': 1 }])
       .mockResolvedValueOnce([
         {
           id: '193',
@@ -256,20 +281,22 @@ describe('ObjectsService: походы и люди вокруг объекта',
       viewerVisited: false,
     });
 
-    expect(dataSource.query).toHaveBeenCalledTimes(3);
-    expect(dataSource.query.mock.calls[0]?.[1]).toEqual(['viewer-uuid', '1']);
+    expect(dataSource.query).toHaveBeenCalledTimes(4);
+    expect(dataSource.query.mock.calls[0]?.[1]).toEqual(['1']);
     expect(dataSource.query.mock.calls[1]?.[1]).toEqual(['viewer-uuid', '1']);
-    expect(dataSource.query.mock.calls[2]?.[1]).toEqual(['1', 'viewer-uuid']);
+    expect(dataSource.query.mock.calls[2]?.[1]).toEqual(['viewer-uuid', '1']);
+    expect(dataSource.query.mock.calls[3]?.[1]).toEqual(['1', 'viewer-uuid']);
   });
 
   it('видимость похода спрашивается в обоих списках — та же, что у ленты', async () => {
-    repository.existsBy.mockResolvedValue(true);
-    dataSource.query.mockResolvedValue([]);
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM objects o') ? [{ '?column?': 1 }] : [],
+    );
 
     await service.relations('1', 'viewer-uuid');
 
-    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
-    const peopleSql = dataSource.query.mock.calls[1]?.[0] as string;
+    const tripsSql = dataSource.query.mock.calls[1]?.[0] as string;
+    const peopleSql = dataSource.query.mock.calls[2]?.[0] as string;
 
     for (const sql of [tripsSql, peopleSql]) {
       expect(sql).toContain("t.visibility = 'public'");
@@ -284,12 +311,13 @@ describe('ObjectsService: походы и люди вокруг объекта',
   });
 
   it('походы — только завершённые и неотменённые', async () => {
-    repository.existsBy.mockResolvedValue(true);
-    dataSource.query.mockResolvedValue([]);
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM objects o') ? [{ '?column?': 1 }] : [],
+    );
 
     await service.relations('1', 'viewer-uuid');
 
-    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    const tripsSql = dataSource.query.mock.calls[1]?.[0] as string;
     expect(tripsSql).toContain('t.completed_at IS NOT NULL');
     expect(tripsSql).toContain('t.cancelled_at IS NULL');
     // Подписи «Завершён» больше нет — значит, и поля отмены в строке нет.
@@ -300,12 +328,13 @@ describe('ObjectsService: походы и люди вокруг объекта',
   });
 
   it('в строке похода — идущие участники, организатор первым', async () => {
-    repository.existsBy.mockResolvedValue(true);
-    dataSource.query.mockResolvedValue([]);
+    dataSource.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM objects o') ? [{ '?column?': 1 }] : [],
+    );
 
     await service.relations('1', 'viewer-uuid');
 
-    const tripsSql = dataSource.query.mock.calls[0]?.[0] as string;
+    const tripsSql = dataSource.query.mock.calls[1]?.[0] as string;
     expect(tripsSql).toContain('json_agg');
     expect(tripsSql).toContain("person.status = 'going'");
     // Организатор идёт первым, если он в составе; остальные — по имени.
@@ -321,6 +350,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
   it('маршрут отдаётся короткой строкой, пустой — null', async () => {
     repository.existsBy.mockResolvedValue(true);
     dataSource.query
+      .mockResolvedValueOnce([{ '?column?': 1 }])
       .mockResolvedValueOnce([
         {
           id: '1',
@@ -359,6 +389,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
   it('люди — поход, а ручная отметка уступает походу и идёт с частями даты', async () => {
     repository.existsBy.mockResolvedValue(true);
     dataSource.query
+      .mockResolvedValueOnce([{ '?column?': 1 }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
@@ -390,7 +421,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
 
     const result = await service.relations('1', 'user-me');
 
-    const peopleSql = dataSource.query.mock.calls[1]?.[0] as string;
+    const peopleSql = dataSource.query.mock.calls[2]?.[0] as string;
     expect(peopleSql).toContain('t.completed_at IS NOT NULL');
     expect(peopleSql).toContain('t.cancelled_at IS NULL');
     expect(peopleSql).toContain("person.status = 'going'");
@@ -422,6 +453,7 @@ describe('ObjectsService: походы и люди вокруг объекта',
   it('пустые списки — это нули, а не выдуманные строки', async () => {
     repository.existsBy.mockResolvedValue(true);
     dataSource.query
+      .mockResolvedValueOnce([{ '?column?': 1 }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(usersAnswer());

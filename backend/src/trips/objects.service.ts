@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 
 import {
   GeoObjectDto,
@@ -126,6 +126,20 @@ export class ObjectsService {
       .leftJoinAndSelect('object.author', 'author')
       .take(query.limit ?? DEFAULT_LIMIT);
 
+    // Витрина «Объектов» не показывает удалённые и объекты-зеркала
+    // маршрутов (22.12.2026). Фильтр цели похода — другое место: там
+    // приходят `includeDeleted`/`includeRoutes`. Выборка по `ids` выше
+    // намеренно без этих фильтров: по ней резолвятся уже написанные токены
+    // `[[object:N]]` в старых походах и маршрутах.
+    if (query.includeDeleted !== true) {
+      qb.andWhere('object.deletedAt IS NULL');
+    }
+    if (query.includeRoutes !== true) {
+      qb.andWhere(
+        'NOT EXISTS (SELECT 1 FROM routes route_mirror WHERE route_mirror.object_id = object.id)',
+      );
+    }
+
     const search = query.search?.trim();
     if (search) {
       const escaped = search.replace(/[%_\\]/g, '\\$&');
@@ -167,11 +181,14 @@ export class ObjectsService {
    * предсказуемым, а не зависеть от порядка строк в базе.
    */
   async children(id: string): Promise<GeoObjectListDto> {
-    const exists = await this.objectsRepository.existsBy({ id });
+    const exists = await this.objectsRepository.existsBy({
+      id,
+      deletedAt: IsNull(),
+    });
     if (!exists) throw new NotFoundException('Объект не найден');
 
     const found = await this.objectsRepository.find({
-      where: { parentId: id },
+      where: { parentId: id, deletedAt: IsNull() },
       relations: { parent: true, author: true },
       order: { type: 'ASC', name: 'ASC' },
     });
@@ -221,8 +238,7 @@ export class ObjectsService {
     id: string,
     viewerUserId: string,
   ): Promise<ObjectRelationsDto> {
-    const exists = await this.objectsRepository.existsBy({ id });
-    if (!exists) throw new NotFoundException('Объект не найден');
+    await this.assertDisplayObject(id);
 
     const [trips, people] = await Promise.all([
       this.relationTrips(id, viewerUserId),
@@ -270,7 +286,7 @@ export class ObjectsService {
    */
   async visit(id: string, userId: string, dto: ObjectVisitDto): Promise<void> {
     const object = await this.objectsRepository.findOne({
-      where: { id },
+      where: { id, deletedAt: IsNull() },
       select: { id: true, type: true },
     });
 
@@ -313,13 +329,36 @@ export class ObjectsService {
    * её здесь и нет: запрос трогает только `object_visits`.
    */
   async cancelVisit(id: string, userId: string): Promise<void> {
-    const exists = await this.objectsRepository.existsBy({ id });
+    const exists = await this.objectsRepository.existsBy({
+      id,
+      deletedAt: IsNull(),
+    });
     if (!exists) throw new NotFoundException('Объект не найден');
 
     await this.dataSource.query(
       `DELETE FROM object_visits WHERE object_id = $1 AND user_id = $2`,
       [id, userId],
     );
+  }
+
+  /**
+   * Объект можно открыть в справочнике: он не удалён и не является
+   * объектом-зеркалом маршрута (22.12.2026). Маршруты в «Объектах» не
+   * показываются, а удалённые — только в истории (имена походов и следы).
+   */
+  private async assertDisplayObject(id: string): Promise<void> {
+    const rows = (await this.dataSource.query(
+      `SELECT 1
+         FROM objects o
+        WHERE o.id = $1
+          AND o.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM routes r WHERE r.object_id = o.id
+          )
+        LIMIT 1`,
+      [id],
+    )) as unknown[];
+    if (rows.length === 0) throw new NotFoundException('Объект не найден');
   }
 
   /**

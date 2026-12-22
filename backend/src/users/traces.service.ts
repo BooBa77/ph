@@ -5,6 +5,7 @@ import {
   PublicTraceDistrictDto,
   PublicTraceObjectDto,
   PublicTracesDto,
+  PublicTraceRouteDto,
   PublicTraceTypeDto,
 } from './dto/public-traces.dto';
 import { tripVisibleToViewerSql } from '../trips/trip-visibility';
@@ -71,10 +72,18 @@ const TRACES_SQL = `
       FROM my_trips m
       JOIN trips t ON t.id = m.id
      WHERE t.goal_object_id IS NOT NULL
+       -- Цель-маршрут — рамка, а не место: в «Следы» идут только объекты
+       -- из маршрута самого похода (ниже), не сам маршрут.
+       AND NOT EXISTS (
+         SELECT 1 FROM routes r WHERE r.object_id = t.goal_object_id
+       )
     UNION
     SELECT m.id, m.starts_at, m.ends_at, m.completed_at, e.object_id
       FROM my_trips m
       JOIN trip_route_elements e ON e.trip_id = m.id
+     WHERE NOT EXISTS (
+       SELECT 1 FROM routes r WHERE r.object_id = e.object_id
+     )
   ),
   latest_trip AS (
     SELECT DISTINCT ON (object_id)
@@ -129,6 +138,34 @@ const TRACES_SQL = `
    ORDER BY district.name NULLS LAST, o.type, o.name
 `;
 
+/**
+ * Ручные отметки маршрутов для блока над районами (22.12.2026).
+ *
+ * Только ручные строки `route_visits`, без проектных походов: поход по
+ * маршруту уже показан в «Активности», а его объекты — в «Следах» ниже.
+ * Проектное прохождение снимает ручную отметку, но условие оставлено и
+ * здесь: строка не должна всплыть, если удаление когда-то не прошло.
+ */
+const TRACE_ROUTES_SQL = `
+  SELECT r.id, r.name
+    FROM route_visits visit
+    JOIN routes r ON r.id = visit.route_id
+   WHERE visit.user_id = $1
+     AND r.deleted_at IS NULL
+     AND NOT EXISTS (
+       SELECT 1
+         FROM trips t
+         JOIN trip_participants person
+           ON person.trip_id = t.id
+          AND person.user_id = $1
+          AND person.status = 'going'
+        WHERE t.route_id = r.id
+          AND t.completed_at IS NOT NULL
+          AND t.cancelled_at IS NULL
+     )
+   ORDER BY r.name ASC
+`;
+
 @Injectable()
 export class TracesService {
   constructor(private readonly dataSource: DataSource) {}
@@ -137,18 +174,30 @@ export class TracesService {
    * «Следы» человека, сгруппированные по районам и типам.
    *
    * `viewerUserId` нужен для правила видимости закрытых походов:
-   * владелец профиля видит их все, гость — только открытые.
+   * владелец профиля видит их все, гость — только открытые. Ручные
+   * отметки маршрутов приходят отдельным списком над районами.
    */
   async tracesOf(
     viewerUserId: string,
     personUserId: string,
   ): Promise<PublicTracesDto> {
-    const rows = (await this.dataSource.query(TRACES_SQL, [
-      viewerUserId,
-      personUserId,
-    ])) as TraceRow[];
+    const [rows, routes] = await Promise.all([
+      this.dataSource.query(TRACES_SQL, [
+        viewerUserId,
+        personUserId,
+      ]) as Promise<TraceRow[]>,
+      this.dataSource.query(TRACE_ROUTES_SQL, [
+        personUserId,
+      ]) as Promise<PublicTraceRouteDto[]>,
+    ]);
 
-    return groupTraceRows(rows);
+    return {
+      ...groupTraceRows(rows),
+      routes: routes.map((route) => ({
+        id: String(route.id),
+        name: route.name,
+      })),
+    };
   }
 }
 
@@ -191,6 +240,7 @@ export function groupTraceRows(rows: TraceRow[]): PublicTracesDto {
 
   return {
     total: rows.length,
+    routes: [],
     districts: [...districts.values()],
   };
 }

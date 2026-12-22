@@ -10,6 +10,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+import { GeoObject } from '../../trips/entities/geo-object.entity';
 import { User } from '../../users/entities/user.entity';
 import { sqlValues } from '../../users/sport-experience.types';
 import {
@@ -64,6 +65,37 @@ export class Route {
 
   @Column({ type: 'varchar', length: 200 })
   name: string;
+
+  /**
+   * Объект-зеркало маршрута (22.12.2026, миграция 151).
+   *
+   * Маршрут — не объект справочника, но цель похода обязана быть объектом.
+   * Поэтому у каждого маршрута есть своя строка в `objects` с типом
+   * «маршрут»: на неё ссылаются `trips.goal_object_id`, фильтр по цели и
+   * «Следы». Связь уникальна и не даёт завести два маршрута на один объект.
+   * Живёт и удаляется зеркало только вместе с маршрутом.
+   */
+  @Index('UQ_routes_object_id', { unique: true })
+  @Column({ name: 'object_id', type: 'bigint' })
+  objectId: string;
+
+  @ManyToOne(() => GeoObject, { onDelete: 'RESTRICT' })
+  @JoinColumn({
+    name: 'object_id',
+    foreignKeyConstraintName: 'FK_routes_object',
+  })
+  object: GeoObject;
+
+  /**
+   * Мягкое удаление маршрута (22.12.2026).
+   *
+   * Удалённый маршрут не обязан исчезать, если им пользовались походы:
+   * по нему остаются цель-объект и ссылка `trips.route_id`, а фильтр по
+   * цели должен уметь его найти. Нет ссылок — маршрут удаляется физически.
+   * Не `DeleteDateColumn`: исторические чтения должны видеть удалённые.
+   */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 
   @Column({ type: 'text', default: '' })
   description: string;

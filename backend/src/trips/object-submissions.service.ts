@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, QueryFailedError, type EntityManager } from 'typeorm';
+import { DataSource, IsNull, QueryFailedError, type EntityManager } from 'typeorm';
 
 import { User } from '../users/entities/user.entity';
 import { USER_GROUP, UserGroupsService } from '../users/user-groups.service';
@@ -17,8 +17,6 @@ import {
 import { GeoObjectDto } from './dto/geo-object.dto';
 import { GeoObject } from './entities/geo-object.entity';
 import { ProjectHistoryEntry } from './entities/project-history.entity';
-import { Trip } from './entities/trip.entity';
-import { TripRouteElement } from './entities/trip-route-element.entity';
 import { DISTRICT_OBJECT_TYPE } from './object-types';
 import { parseNakarteLink, type NakarteLink } from './nakarte-link';
 import {
@@ -97,11 +95,11 @@ export class ObjectSubmissionsService {
     return this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
       const object = await objects.findOne({
-        where: { id: objectId },
+        where: { id: objectId, deletedAt: IsNull() },
         relations: { parent: true, author: true },
       });
 
-      if (object === null) {
+      if (object === null || (await this.isRouteMirror(manager, objectId))) {
         throw new NotFoundException('Объект не найден');
       }
 
@@ -163,6 +161,12 @@ export class ObjectSubmissionsService {
       USER_GROUP.researchers,
       'Добавлять объекты может только исследователь',
     );
+
+    if (dto.type.trim().toLowerCase() === 'маршрут') {
+      throw new BadRequestException(
+        'Тип «маршрут» служебный: маршруты заводятся в разделе «Маршруты»',
+      );
+    }
 
     const errors: string[] = [];
     const link = parseNakarteLink(dto.nakarteUrl, errors);
@@ -310,15 +314,21 @@ export class ObjectSubmissionsService {
     return this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
       const object = await objects.findOne({
-        where: { id: objectId },
+        where: { id: objectId, deletedAt: IsNull() },
         relations: { parent: true, author: true },
       });
 
-      if (object === null) {
+      if (object === null || (await this.isRouteMirror(manager, objectId))) {
         throw new NotFoundException('Объект не найден');
       }
 
       this.assertAuthor(object, userId);
+
+      if (dto.type !== undefined && dto.type.trim().toLowerCase() === 'маршрут') {
+        throw new BadRequestException(
+          'Тип «маршрут» служебный: маршруты заводятся в разделе «Маршруты»',
+        );
+      }
 
       const changes: Array<Record<string, unknown>> = [];
 
@@ -412,24 +422,29 @@ export class ObjectSubmissionsService {
   }
 
   /**
-   * Удалить свой объект.
+   * Удалить свой объект (22.12.2026: мягко, если на него ссылается история).
    *
-   * Удаление — физическое, но только когда на объект ничего не ссылается:
-   * дети (`ON DELETE RESTRICT`), цель похода, элемент маршрута и упоминание
-   * `[[object:N]]` в тексте (это ловит триггер `trg_objects_prevent_delete`).
-   * Проверяем заранее, чтобы человек получил понятное «почему нельзя»,
-   * а не 500 от базы. Гонку всё равно прикрываем: ошибку базы превращаем
-   * в 409.
+   * Дети по-прежнему запрещают удаление: пока есть дочерние объекты,
+   * район/хребет трогать нельзя. Объект-зеркало маршрута через эту ручку
+   * не удаляется — им владеет «Маршруты».
+   *
+   * Если на объект ссылаются походы (цель, упоминание в тексте) или живые
+   * маршруты, строка остаётся с `deleted_at`: имя цели похода и тексты
+   * продолжают резолвиться, из справочника и витрин объект уходит. Если
+   * ссылок нет — строка удаляется физически, как раньше.
+   *
+   * Ручные отметки «я здесь был» уходят вместе с объектом в любом случае:
+   * это не причина хранить объект (то же решение для маршрутов).
    *
    * Событие `object_deleted` пишется в той же транзакции и хранит снимок
-   * имени и данных: после удаления `project_history.object_id` станет
-   * `NULL`, и без снимка история потеряла бы смысл.
+   * имени и данных: при физическом удалении `project_history.object_id`
+   * станет `NULL`, и без снимка история потеряла бы смысл.
    */
   async deleteObject(userId: string, objectId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const objects = manager.getRepository(GeoObject);
       const object = await objects.findOne({
-        where: { id: objectId },
+        where: { id: objectId, deletedAt: IsNull() },
         relations: { parent: true, author: true },
       });
 
@@ -437,43 +452,24 @@ export class ObjectSubmissionsService {
         throw new NotFoundException('Объект не найден');
       }
 
-      this.assertAuthor(object, userId);
-
-      const [children, goalTrips, routeTrips, routeElements] =
-        await Promise.all([
-          objects.count({ where: { parentId: object.id } }),
-          manager.getRepository(Trip).count({
-            where: { goalObjectId: object.id },
-          }),
-          manager
-            .getRepository(Trip)
-            .createQueryBuilder('trip')
-            .where('trip.routeText LIKE :pattern', {
-              pattern: `%[[object:${object.id}]]%`,
-            })
-            .getCount(),
-          manager.getRepository(TripRouteElement).count({
-            where: { objectId: object.id },
-          }),
-        ]);
-
-      const blockers: string[] = [];
-      if (children > 0) {
-        blockers.push(`у него ${children} дочерних объектов`);
-      }
-      if (goalTrips > 0) {
-        blockers.push(`он указан целью ${goalTrips} походов`);
-      }
-      if (routeTrips > 0 || routeElements > 0) {
-        blockers.push('он упомянут в маршрутах походов');
-      }
-
-      if (blockers.length > 0) {
+      if (await this.isRouteMirror(manager, object.id)) {
         throw new ConflictException(
-          `Объект удалить нельзя: ${blockers.join(', ')}. Сначала уберите ссылки.`,
+          'Это объект маршрута — удаляйте сам маршрут',
         );
       }
 
+      this.assertAuthor(object, userId);
+
+      const children = await objects.count({
+        where: { parentId: object.id },
+      });
+      if (children > 0) {
+        throw new ConflictException(
+          `Объект удалить нельзя: у него ${children} дочерних объектов. Сначала уберите их.`,
+        );
+      }
+
+      const referenced = await this.objectHasHistory(manager, object.id);
       const actorName = await this.actorName(manager, userId);
 
       await manager.getRepository(ProjectHistoryEntry).save({
@@ -495,6 +491,15 @@ export class ObjectSubmissionsService {
         },
       });
 
+      await manager.query('DELETE FROM object_visits WHERE object_id = $1', [
+        object.id,
+      ]);
+
+      if (referenced) {
+        await objects.update({ id: object.id }, { deletedAt: new Date() });
+        return;
+      }
+
       try {
         await objects.delete({ id: object.id });
       } catch (error) {
@@ -506,6 +511,49 @@ export class ObjectSubmissionsService {
         throw error;
       }
     });
+  }
+
+  /** Объект-зеркало маршрута: его удаляет только `RoutesService`. */
+  private async isRouteMirror(
+    manager: EntityManager,
+    objectId: string,
+  ): Promise<boolean> {
+    const rows = (await manager.query(
+      'SELECT 1 FROM routes WHERE object_id = $1 LIMIT 1',
+      [objectId],
+    )) as unknown[];
+
+    return rows.length > 0;
+  }
+
+  /**
+   * Есть ли у объекта ссылки, ради которых его строку надо сохранить:
+   * цель или текст похода, элемент маршрута, описание живого маршрута.
+   * Ручные отметки объектов сюда не входят.
+   */
+  private async objectHasHistory(
+    manager: EntityManager,
+    objectId: string,
+  ): Promise<boolean> {
+    const rows = (await manager.query(
+      `SELECT 1
+         FROM trips t
+        WHERE t.goal_object_id = $1
+           OR t.route_text LIKE $2
+       UNION ALL
+       SELECT 1
+         FROM trip_route_elements e
+        WHERE e.object_id = $1
+       UNION ALL
+       SELECT 1
+         FROM routes r
+        WHERE r.deleted_at IS NULL
+          AND r.description LIKE $2
+       LIMIT 1`,
+      [objectId, `%[[object:${objectId}]]%`],
+    )) as unknown[];
+
+    return rows.length > 0;
   }
 
   /**

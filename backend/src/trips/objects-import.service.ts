@@ -70,12 +70,17 @@ export class ObjectsImportService {
       repository
         .createQueryBuilder('object')
         .leftJoinAndSelect('object.parent', 'parent')
+        .where('object.deletedAt IS NULL')
+        .andWhere(
+          'NOT EXISTS (SELECT 1 FROM routes route_mirror WHERE route_mirror.object_id = object.id)',
+        )
         .orderBy('object.name', 'ASC')
         .getMany(),
       repository
         .createQueryBuilder('object')
         .select(['object.id', 'object.name'])
         .where('object.type = :type', { type: 'район' })
+        .andWhere('object.deletedAt IS NULL')
         .orderBy('object.name', 'ASC')
         .getMany(),
     ]);
@@ -205,7 +210,14 @@ export class ObjectsImportService {
   private async planFor(
     rows: Awaited<ReturnType<typeof parseObjectsWorkbook>>,
   ): Promise<ObjectsImportPlan> {
-    const objects = await this.dataSource.getRepository(GeoObject).find();
+    const objects = await this.dataSource
+      .getRepository(GeoObject)
+      .createQueryBuilder('object')
+      .where('object.deletedAt IS NULL')
+      .andWhere(
+        'NOT EXISTS (SELECT 1 FROM routes route_mirror WHERE route_mirror.object_id = object.id)',
+      )
+      .getMany();
 
     const existing = new Map<string, ExistingObject>(
       objects.map((object) => [
