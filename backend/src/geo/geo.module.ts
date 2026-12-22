@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { StorageModule } from '../storage/storage.module';
+import { TopologyModule } from '../topology/topology.module';
 import { TripsModule } from '../trips/trips.module';
 import { UsersModule } from '../users/users.module';
 import { GeoController } from './geo.controller';
@@ -34,6 +35,9 @@ import { GeoType } from './entities/geo-type.entity';
     ]),
     StorageModule,
     UsersModule,
+    // Граф «Троп» пересобирается при утверждении/удалении принятого трека;
+    // GeoModule зависит от TopologyModule, обратной зависимости нет.
+    TopologyModule,
     // Уведомления, события и разбор nakarte уже живут в домене походов;
     // гео-слой переиспользует их, не копируя.
     TripsModule,

@@ -41,6 +41,7 @@ import {
   type ElevationProfile,
   type TrackElevation,
 } from '../trips/track-elevation';
+import { TopologyService } from '../topology/topology.service';
 import { adminUserIds } from '../calendar/admin';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoEventsService } from './geo-events.service';
@@ -414,6 +415,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     private readonly events: ConversationEventsService,
     private readonly nakarteTracks: NakarteTrackService,
     private readonly geoEvents: GeoEventsService,
+    private readonly topology: TopologyService,
   ) {}
 
   onModuleInit(): void {
@@ -1169,6 +1171,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           params,
         );
 
+        // У утверждённого линейного объекта геометрия не меняется, но
+        // топограф может сменить тип — это меняет сеть/тип рёбер графа.
+        if (!isPoint && locked[0].approved_at !== null && typeChanged) {
+          await this.topology.rebuild(manager);
+        }
+
         const changedFields: string[] = [];
         if (name !== current.name) changedFields.push('name');
         if (type.id !== String(current.type_id)) changedFields.push('type');
@@ -1301,6 +1309,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         [id, userId],
       );
       approved = true;
+      // Принятый линейный трек сразу попадает в граф «Троп»; точки в
+      // топологию не входят. Пересборка в той же транзакции, что и
+      // утверждение: граф не может разойтись с approved_at.
+      if (row.geometry_kind === 'line') {
+        await this.topology.rebuild(manager);
+      }
 
       const dropped = await this.notifications.dropGeoTopographerCards(
         manager,
@@ -1960,6 +1974,16 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       eventDetails: Record<string, unknown>;
     },
   ): Promise<string[]> {
+    const affected = (await manager.query(
+      `SELECT g.approved_at, t.geometry_kind
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [params.id],
+    )) as Array<{
+      approved_at: Date | string | null;
+      geometry_kind: GeoGeometryKind;
+    }>;
     const photos = await manager.query(
       `SELECT p.url
          FROM geo_objects g
@@ -1998,6 +2022,17 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       },
     });
     await manager.query('DELETE FROM geo_objects WHERE id = $1', [params.id]);
+
+    // Утверждённый линейный трек уходит из графа вместе с рёбрами; оставшиеся
+    // узлы и степени пересчитываются той же пересборкой.
+    const deleted = affected[0];
+    if (
+      deleted !== undefined &&
+      deleted.approved_at !== null &&
+      deleted.geometry_kind === 'line'
+    ) {
+      await this.topology.rebuild(manager);
+    }
 
     return [
       ...new Set([...droppedReview, ...droppedDelete, ...authorCards]),

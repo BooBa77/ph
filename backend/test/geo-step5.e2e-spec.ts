@@ -10,6 +10,7 @@ import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
 import { GeoEventsService } from './../src/geo/geo-events.service';
 import { GeoService } from './../src/geo/geo.service';
+import { TopologyService } from './../src/topology/topology.service';
 
 /**
  * «Тропы», шаг 5 (e2e на живой БД, 18.12.2026).
@@ -182,6 +183,9 @@ describe('Тропы: шаг 5 — приёмка, SSE, <!>, удаление, 3
       await dataSource.query('DELETE FROM geo_objects WHERE type_id = $1', [
         lineTypeId,
       ]);
+      // Тестовые принятые треки удалены прямым SQL — пересобираем граф,
+      // чтобы рёбра не держали тестовый тип и не искажали данные стенда.
+      await new TopologyService(dataSource).rebuild();
       await dataSource.query('DELETE FROM geo_types WHERE id = $1', [
         lineTypeId,
       ]);

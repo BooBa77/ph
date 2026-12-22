@@ -15,6 +15,7 @@ import { UPLOADS_DIR } from './../src/config/uploads.config';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
 import { buildZip, readZipEntries } from './../src/trips/track-file';
+import { TopologyService } from './../src/topology/topology.service';
 
 /**
  * «Тропы»: доработки 16.12.2026 (e2e на живой БД).
@@ -100,7 +101,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     token: string,
     name: string,
     file: { buffer: Buffer; filename: string },
-    extra: { description?: string; kmzPhoto?: string } = {},
+    extra: { description?: string; kmzPhoto?: string; typeCode?: string } = {},
   ) {
     const buffer =
       file.filename === 'line.kml' && file.buffer.equals(Buffer.from(LINE_KML))
@@ -110,7 +111,7 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .post('/api/geo/tracks')
       .set('Authorization', `Bearer ${token}`)
       .field('name', name)
-      .field('typeCode', lineCode)
+      .field('typeCode', extra.typeCode ?? lineCode)
       .field('description', extra.description ?? 'Описание e2e')
       .attach('file', buffer, file.filename);
     if (extra.kmzPhoto !== undefined) {
@@ -270,9 +271,13 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
         [trackIds, allUserIds],
       );
       await dataSource.query(
-        'DELETE FROM geo_objects WHERE type_id = ANY($1::bigint[])',
-        [[lineTypeId, lineTypeId2, pointTypeId]],
+        `DELETE FROM geo_objects
+          WHERE type_id = ANY($1::bigint[]) OR id = ANY($2::bigint[])`,
+        [[lineTypeId, lineTypeId2, pointTypeId], trackIds],
       );
+      // Принятые треки удалены прямым SQL — пересобираем граф, чтобы
+      // рёбра не держали тестовые типы и не искажали данные стенда.
+      await new TopologyService(dataSource).rebuild();
       await dataSource.query(
         'DELETE FROM geo_types WHERE id = ANY($1::bigint[])',
         [[lineTypeId, lineTypeId2, pointTypeId]],
@@ -948,5 +953,195 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .expect(200);
     expect(flattened.body.geometry.type).toBe('LineString');
     expect((await elevationOf(id)).profile).toBeNull();
+  });
+
+  it('топология собирается из принятых треков: узлы, рёбра, сети и пересчёт при удалении', async () => {
+    const lineKml = (coordinates: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><LineString><coordinates>${coordinates}</coordinates></LineString></Placemark>
+</Document></kml>`;
+
+    const approve = async (trackId: string): Promise<void> => {
+      await request(app.getHttpServer())
+        .post(`/api/geo/tracks/${trackId}/approve`)
+        .set('Authorization', `Bearer ${topographers[0]!.token}`)
+        .expect(200);
+    };
+
+    const box = (): Promise<Array<{ network: string; lng: number; lat: number }>> =>
+      dataSource.query(
+        `SELECT network, ST_X(geom) AS lng, ST_Y(geom) AS lat
+           FROM topology_nodes
+          WHERE geom && ST_MakeEnvelope(79.99, 29.89, 80.21, 30.11, 4326)`,
+      );
+    const edgesInBox = (): Promise<Array<{ network: string; type_id: string }>> =>
+      dataSource.query(
+        `SELECT network, type_id::text AS type_id
+           FROM topology_edges
+          WHERE geom && ST_MakeEnvelope(79.99, 29.89, 80.21, 30.11, 4326)`,
+      );
+
+    const horizontal = await createTrack(
+      researcherToken,
+      'Топология: горизонталь',
+      {
+        buffer: Buffer.from(lineKml('80.0,30.0 80.2,30.0')),
+        filename: 'topo-h.kml',
+      },
+    ).expect(201);
+    const horizontalId = String(horizontal.body.id);
+    createdTrackIds.push(horizontalId);
+    const vertical = await createTrack(researcherToken, 'Топология: вертикаль', {
+      buffer: Buffer.from(lineKml('80.1,29.9 80.1,30.1')),
+      filename: 'topo-v.kml',
+    }).expect(201);
+    const verticalId = String(vertical.body.id);
+    createdTrackIds.push(verticalId);
+
+    // Сырые треки в граф не входят.
+    expect(await box()).toHaveLength(0);
+    expect(await edgesInBox()).toHaveLength(0);
+
+    await approve(horizontalId);
+    await approve(verticalId);
+
+    const nodes = await box();
+    expect(nodes).toHaveLength(5);
+    expect(nodes.filter((node) => node.network === 'main')).toHaveLength(5);
+    expect(
+      nodes.filter(
+        (node) =>
+          Math.abs(Number(node.lng) - 80.1) < 1e-6 &&
+          Math.abs(Number(node.lat) - 30.0) < 1e-6,
+      ),
+    ).toHaveLength(1);
+    const edges = await edgesInBox();
+    expect(edges).toHaveLength(4);
+    expect(
+      edges.every(
+        (edge) => edge.network === 'main' && edge.type_id === lineTypeId,
+      ),
+    ).toBe(true);
+
+    // Лыжная линия пересекает основную, но сети не делят узел.
+    const skiTypeRows = await dataSource.query(
+      `SELECT id::text AS id FROM geo_types WHERE code = 'ski_track'`,
+    );
+    const skiTypeId = String(skiTypeRows[0]?.id ?? '');
+    const ski = await createTrack(
+      researcherToken,
+      'Топология: лыжня',
+      {
+        buffer: Buffer.from(lineKml('80.05,30.05 80.15,30.05')),
+        filename: 'topo-ski.kml',
+      },
+      { typeCode: 'ski_track' },
+    ).expect(201);
+    const skiId = String(ski.body.id);
+    createdTrackIds.push(skiId);
+    await approve(skiId);
+
+    const nodesWithSki = await box();
+    expect(nodesWithSki).toHaveLength(7);
+    expect(nodesWithSki.filter((node) => node.network === 'main')).toHaveLength(
+      5,
+    );
+    expect(nodesWithSki.filter((node) => node.network === 'ski')).toHaveLength(
+      2,
+    );
+    expect(
+      nodesWithSki.some(
+        (node) =>
+          Math.abs(Number(node.lng) - 80.1) < 1e-6 &&
+          Math.abs(Number(node.lat) - 30.05) < 1e-6,
+      ),
+    ).toBe(false);
+    const edgesWithSki = await edgesInBox();
+    expect(edgesWithSki).toHaveLength(5);
+    expect(edgesWithSki.filter((edge) => edge.network === 'main')).toHaveLength(
+      4,
+    );
+    const skiEdges = edgesWithSki.filter((edge) => edge.network === 'ski');
+    expect(skiEdges).toHaveLength(1);
+    expect(skiEdges[0]!.type_id).toBe(skiTypeId);
+
+    // Удаление принятого трека пересчитывает граф: его рёбра и ненужные
+    // узлы уходят, оставшаяся вертикаль снова целая (один отрезок).
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${horizontalId}/delete-request`)
+      .set('Authorization', `Bearer ${topographers[0]!.token}`)
+      .expect(204);
+    const assignments = await dataSource.query(
+      `SELECT a.user_id
+         FROM geo_delete_request_assignments a
+         JOIN geo_delete_requests r ON r.id = a.request_id
+        WHERE r.geo_object_id = $1 AND r.status = 'pending'
+          AND a.round = r.round`,
+      [horizontalId],
+    );
+    const assignedIds = (assignments as Array<{ user_id: string }>).map(
+      (row) => row.user_id,
+    );
+    const confirmer = topographers.find((item) =>
+      assignedIds.includes(item.id),
+    )!;
+    expect(confirmer).toBeDefined();
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${horizontalId}/delete-request/approve`)
+      .set('Authorization', `Bearer ${confirmer.token}`)
+      .expect(204);
+
+    const nodesAfterDelete = await box();
+    expect(nodesAfterDelete).toHaveLength(4);
+    expect(
+      nodesAfterDelete.filter((node) => node.network === 'main'),
+    ).toHaveLength(2);
+    expect(
+      nodesAfterDelete.filter((node) => node.network === 'ski'),
+    ).toHaveLength(2);
+    expect(
+      nodesAfterDelete.some(
+        (node) =>
+          Math.abs(Number(node.lng) - 80.0) < 1e-6 &&
+          Math.abs(Number(node.lat) - 30.0) < 1e-6,
+      ),
+    ).toBe(false);
+    const edgesAfterDelete = await edgesInBox();
+    expect(edgesAfterDelete).toHaveLength(2);
+    expect(
+      edgesAfterDelete.filter((edge) => edge.network === 'main'),
+    ).toHaveLength(1);
+    expect(
+      edgesAfterDelete.filter((edge) => edge.network === 'ski'),
+    ).toHaveLength(1);
+
+    // Топограф меняет тип утверждённого трека: вертикаль уходит в лыжную
+    // сеть, пересекается с лыжнёй и пересобирает граф уже как ski.
+    await request(app.getHttpServer())
+      .patch(`/api/geo/tracks/${verticalId}`)
+      .set('Authorization', `Bearer ${topographers[0]!.token}`)
+      .field('typeCode', 'ski_track')
+      .expect(200);
+
+    const nodesAfterType = await box();
+    expect(nodesAfterType).toHaveLength(5);
+    expect(nodesAfterType.every((node) => node.network === 'ski')).toBe(true);
+    expect(
+      nodesAfterType.some(
+        (node) =>
+          Math.abs(Number(node.lng) - 80.1) < 1e-6 &&
+          Math.abs(Number(node.lat) - 30.05) < 1e-6,
+      ),
+    ).toBe(true);
+    const edgesAfterType = await edgesInBox();
+    expect(edgesAfterType).toHaveLength(4);
+    expect(
+      edgesAfterType.every(
+        (edge) =>
+          edge.network === 'ski' &&
+          edge.type_id === skiTypeId,
+      ),
+    ).toBe(true);
   });
 });

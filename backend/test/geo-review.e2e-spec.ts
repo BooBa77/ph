@@ -10,6 +10,7 @@ import { configureApp } from './../src/app.setup';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
 import { GeoService } from './../src/geo/geo.service';
+import { TopologyService } from './../src/topology/topology.service';
 
 /**
  * Приёмка треков топографами (e2e, 15.12.2026).
@@ -195,6 +196,9 @@ describe('Приёмка гео-треков (e2e)', () => {
       await dataSource.query('DELETE FROM geo_objects WHERE type_id = $1', [
         typeId,
       ]);
+      // Тестовые принятые треки удалены прямым SQL — пересобираем граф,
+      // чтобы рёбра не держали тестовый тип и не искажали данные стенда.
+      await new TopologyService(dataSource).rebuild();
       await dataSource.query('DELETE FROM geo_types WHERE id = $1', [typeId]);
       await dataSource.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
         allUserIds,

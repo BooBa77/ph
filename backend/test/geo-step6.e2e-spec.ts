@@ -10,6 +10,7 @@ import { configureApp } from './../src/app.setup';
 import { EmailCodeService } from './../src/email/services/email-code.service';
 import { SmtpService } from './../src/email/services/smtp.service';
 import { GeoEventsService } from './../src/geo/geo-events.service';
+import { TopologyService } from './../src/topology/topology.service';
 
 const ADMIN_ID = 'a0000000-0000-4000-8000-0000000000ad';
 
@@ -255,6 +256,9 @@ describe('Тропы: шаг 6 — фото-предложения, правка
         'DELETE FROM geo_objects WHERE author_user_id = ANY($1::uuid[])',
         [allUserIds],
       );
+      // Тестовые принятые треки удалены прямым SQL — пересобираем граф,
+      // чтобы рёбра не держали тестовые типы и не искажали данные стенда.
+      await new TopologyService(dataSource).rebuild();
       await dataSource.query('DELETE FROM geo_types WHERE id = ANY($1::bigint[])', [
         typeIds,
       ]);
