@@ -41,6 +41,7 @@ import {
   type ElevationProfile,
   type TrackElevation,
 } from '../trips/track-elevation';
+import { TopologyEventsService } from '../topology/topology-events.service';
 import { TopologyService } from '../topology/topology.service';
 import { adminUserIds } from '../calendar/admin';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
@@ -416,6 +417,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     private readonly nakarteTracks: NakarteTrackService,
     private readonly geoEvents: GeoEventsService,
     private readonly topology: TopologyService,
+    private readonly topologyEvents: TopologyEventsService,
   ) {}
 
   onModuleInit(): void {
@@ -1104,6 +1106,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const savedPhotoUrls: string[] = [];
     let notified: string[] = [];
     let chatChanged = false;
+    let topologyChanged = false;
 
     try {
       await this.dataSource.transaction(async (manager) => {
@@ -1175,6 +1178,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         // топограф может сменить тип — это меняет сеть/тип рёбер графа.
         if (!isPoint && locked[0].approved_at !== null && typeChanged) {
           await this.topology.rebuild(manager);
+          topologyChanged = true;
         }
 
         const changedFields: string[] = [];
@@ -1254,6 +1258,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (notified.length > 0) this.events.emitNotifications(notified);
     this.geoEvents.emitObjectChanged(id, userId);
     if (chatChanged) this.geoEvents.emitChatChanged(id, userId);
+    // Граф пересобирался внутри транзакции; сигнал уходит только после
+    // коммита, чтобы клиент не перечитал старые узлы и рёбра.
+    if (topologyChanged) this.topologyEvents.emitGraphChanged(userId);
     return this.getObject(id);
   }
 
@@ -1273,6 +1280,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const actorName = await this.userName(this.dataSource.manager, userId);
     let notified: string[] = [];
     let approved = false;
+    let topologyChanged = false;
 
     await this.dataSource.transaction(async (manager) => {
       const rows = await manager.query(
@@ -1314,6 +1322,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       // утверждение: граф не может разойтись с approved_at.
       if (row.geometry_kind === 'line') {
         await this.topology.rebuild(manager);
+        topologyChanged = true;
       }
 
       const dropped = await this.notifications.dropGeoTopographerCards(
@@ -1359,6 +1368,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     // по этому кадру пропадает «Редактировать» и закрывается открытая
     // форма правки (19.12.2026).
     if (approved) this.geoEvents.emitObjectChanged(id, userId);
+    if (topologyChanged) this.topologyEvents.emitGraphChanged(userId);
     return this.getObject(id);
   }
 
@@ -1665,6 +1675,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     const actorName = await this.userName(this.dataSource.manager, userId);
     const photoUrls: string[] = [];
     let notified: string[] = [];
+    let topologyChanged = false;
 
     await this.dataSource.transaction(async (manager) => {
       const rows = await manager.query(
@@ -1718,7 +1729,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         [request.id],
       );
 
-      notified = await this.deleteTrackAndNotify(manager, {
+      const deleted = await this.deleteTrackAndNotify(manager, {
         id,
         name: row.name,
         authorUserId: row.author_user_id,
@@ -1731,6 +1742,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           requesterId: request.requested_by_user_id,
         },
       });
+      notified = deleted.recipients;
+      topologyChanged = deleted.topologyChanged;
     });
 
     for (const url of photoUrls) {
@@ -1738,6 +1751,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     }
     if (notified.length > 0) this.events.emitNotifications(notified);
     this.geoEvents.emitObjectRemoved(id, userId);
+    if (topologyChanged) this.topologyEvents.emitGraphChanged(userId);
   }
 
   /** Отклонить запрос на удаление: объект остаётся, автор и заявитель знают. */
@@ -1960,7 +1974,8 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
    * Удалить трек, сообщить автору и убрать карточки проверки/запроса.
    *
    * Используется и подтверждением запроса, и немедленным удалением тем же
-   * топографом, который утверждал трек. Возвращает получателей уведомлений.
+   * топографом, который утверждал трек. Возвращает получателей уведомлений
+   * и признак пересборки графа: сигнал SSE уходит после коммита снаружи.
    */
   private async deleteTrackAndNotify(
     manager: EntityManager,
@@ -1973,7 +1988,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photoUrls: string[];
       eventDetails: Record<string, unknown>;
     },
-  ): Promise<string[]> {
+  ): Promise<{ recipients: string[]; topologyChanged: boolean }> {
     const affected = (await manager.query(
       `SELECT g.approved_at, t.geometry_kind
          FROM geo_objects g
@@ -2026,17 +2041,20 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     // Утверждённый линейный трек уходит из графа вместе с рёбрами; оставшиеся
     // узлы и степени пересчитываются той же пересборкой.
     const deleted = affected[0];
-    if (
+    const topologyChanged =
       deleted !== undefined &&
       deleted.approved_at !== null &&
-      deleted.geometry_kind === 'line'
-    ) {
+      deleted.geometry_kind === 'line';
+    if (topologyChanged) {
       await this.topology.rebuild(manager);
     }
 
-    return [
-      ...new Set([...droppedReview, ...droppedDelete, ...authorCards]),
-    ];
+    return {
+      recipients: [
+        ...new Set([...droppedReview, ...droppedDelete, ...authorCards]),
+      ],
+      topologyChanged,
+    };
   }
 
   /**
