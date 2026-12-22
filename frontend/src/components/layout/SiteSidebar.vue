@@ -69,6 +69,11 @@ function isTripsSection(section: { to: string }): boolean {
   return section.to === '/trips' && (route.path === '/trips' || route.path.startsWith('/trips/'))
 }
 
+/** Подсветка «Троп» и на экранах топологии внутри раздела. */
+function isTracksSection(section: { to: string }): boolean {
+  return section.to === '/tracks' && (route.path === '/tracks' || route.path.startsWith('/tracks/'))
+}
+
 /**
  * Режим колонки (01.12.2026).
  *
@@ -159,7 +164,10 @@ const navLabel = computed(() => {
         :to="sectionTarget(section)"
         class="flex items-center gap-2 rounded-none px-4 py-2 text-sm text-muted no-underline transition-colors hover:bg-surface hover:text-text"
         active-class="bg-surface font-medium text-primary"
-        :class="{ 'bg-surface font-medium text-primary': isTripsSection(section) }"
+        :class="{
+          'bg-surface font-medium text-primary':
+            isTripsSection(section) || isTracksSection(section),
+        }"
         :aria-label="section.label"
       >
         <span class="h-5 w-5 shrink-0"><SidebarIcon :name="section.icon" /></span>

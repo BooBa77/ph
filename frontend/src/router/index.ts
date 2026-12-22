@@ -246,6 +246,23 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      // Топология «Троп» (22.12.2026): граф из принятых треков. Экран
+      // автора — всем, экран контролёра — только топографу; право всё
+      // равно проверяет сервер, страница показывает его 403.
+      path: '/tracks/topology',
+      name: 'tracks-topology',
+      component: () => import('@/views/tracks/TopologyView.vue'),
+      props: { mode: 'author' },
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/tracks/topology/control',
+      name: 'tracks-topology-control',
+      component: () => import('@/views/tracks/TopologyView.vue'),
+      props: { mode: 'control' },
+      meta: { requiresAuth: true },
+    },
+    {
       // «Маршруты» (21.12.2026): список, карточка и форма — вложенные адреса,
       // чтобы пункт меню подсвечивался на всём разделе. Путь `new` объявлен
       // раньше `:id`, иначе создание приняли бы за маршрут с id «new».

@@ -1826,6 +1826,13 @@ async function closeRiddleSelected(): Promise<void> {
         <span class="text-sm text-muted" data-test="geo-count">
           Объектов в видимой области: {{ features.length }}
         </span>
+        <RouterLink
+          to="/tracks/topology"
+          class="rounded-xl border border-border px-3 py-2 text-sm font-medium text-text no-underline transition-colors hover:bg-surface"
+          data-test="tracks-topology-link"
+        >
+          Топология
+        </RouterLink>
         <button
           type="button"
           class="rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"

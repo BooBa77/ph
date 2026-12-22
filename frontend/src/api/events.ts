@@ -75,6 +75,17 @@ export interface RouteEvent {
 }
 
 /**
+ * Событие топологии «Троп» (22.12.2026): граф пересобран — автор или
+ * контролёр перечитывает снимок. Данные в кадре не едут: у каждого свои
+ * фильтры и права, а граф один целиком.
+ */
+export interface TopologyEvent {
+  scope: 'graph'
+  actorId: string
+  at: string
+}
+
+/**
  * Сигнал «лента „Анонсы“ могла измениться» (30.11.2026).
  *
  * Заказчик: «Изменения в походах, касающиеся свойств фильтра, генерируют
@@ -292,6 +303,11 @@ export function parseRouteFrame(frame: string): RouteEvent | null {
   return parseFrame(frame, 'route', isRouteEvent)
 }
 
+/** Разобрать кадр потока топологии (`event: topology`). */
+export function parseTopologyFrame(frame: string): TopologyEvent | null {
+  return parseFrame(frame, 'topology', isTopologyEvent)
+}
+
 /**
  * Известный ли это scope.
  *
@@ -346,6 +362,19 @@ function isRouteEvent(value: unknown): value is RouteEvent {
 
   return (
     ROUTE_EVENT_SCOPES.includes(event.scope as RouteEventScope) &&
+    typeof event.actorId === 'string' &&
+    typeof event.at === 'string'
+  )
+}
+
+/** Кадр топологии: только сигнал «перечитай граф». */
+function isTopologyEvent(value: unknown): value is TopologyEvent {
+  if (typeof value !== 'object' || value === null) return false
+
+  const event = value as Partial<TopologyEvent>
+
+  return (
+    event.scope === 'graph' &&
     typeof event.actorId === 'string' &&
     typeof event.at === 'string'
   )
@@ -850,6 +879,47 @@ export function subscribeRouteListEvents(
     if (shared.listeners.size > 0) return
 
     if (routeListStream === shared) routeListStream = null
+    shared.stop()
+  }
+}
+
+interface TopologyEventStream {
+  listeners: Set<(event: TopologyEvent) => void>
+  stop: () => void
+}
+
+let topologyStream: TopologyEventStream | null = null
+
+/** Общий поток топологии: граф один на приложение — одно соединение. */
+export function subscribeTopologyEvents(
+  onEvent: (event: TopologyEvent) => void,
+): () => void {
+  if (topologyStream === null) {
+    const listeners = new Set<(event: TopologyEvent) => void>()
+    const created: TopologyEventStream = {
+      listeners,
+      stop: () => undefined,
+    }
+
+    created.stop = openSseStream({
+      url: '/api/topology/events',
+      parse: parseTopologyFrame,
+      onEvent: (event) => {
+        for (const listener of [...listeners]) listener(event)
+      },
+    })
+
+    topologyStream = created
+  }
+
+  const shared = topologyStream
+  shared.listeners.add(onEvent)
+
+  return () => {
+    shared.listeners.delete(onEvent)
+    if (shared.listeners.size > 0) return
+
+    if (topologyStream === shared) topologyStream = null
     shared.stop()
   }
 }

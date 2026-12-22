@@ -103,8 +103,14 @@ const entries = computed<MobileMenuEntry[]>(() => {
     label: section.label,
     icon: section.icon,
     // «Походы» ведут в последний открытый подраздел — как и в колонке
-    // на десктопе (заказчик, 30.11.2026).
+    // на десктопе (заказчик, 30.11.2026). «Тропы» подсвечиваются и на
+    // экранах топологии (`/tracks/topology…`), как и на самой карте.
     to: section.to === '/trips' ? app.lastTripsPath : section.to,
+    active:
+      section.to === '/tracks' &&
+      (route.path === '/tracks' || route.path.startsWith('/tracks/'))
+        ? true
+        : undefined,
   }))
 })
 

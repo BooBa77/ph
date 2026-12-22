@@ -6,16 +6,19 @@ import {
   parseConversationFrame,
   parseRouteFrame,
   parseSseFrame,
+  parseTopologyFrame,
   subscribeAnnouncesEvents,
   subscribeConversationEvents,
   subscribeRouteEvents,
   subscribeRouteListEvents,
+  subscribeTopologyEvents,
   subscribeTripEvents,
 } from '@/api/events'
 import type {
   AnnouncesEvent,
   ConversationEvent,
   RouteEvent,
+  TopologyEvent,
   TripEvent,
 } from '@/api/events'
 import { useAuthStore } from '@/stores/auth'
@@ -755,5 +758,52 @@ describe('subscribeAnnouncesEvents', () => {
     const stopAgain = subscribeAnnouncesEvents(() => {})
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     stopAgain()
+  })
+})
+
+describe('поток топологии', () => {
+  const topologyEvent: TopologyEvent = {
+    scope: 'graph',
+    actorId: 'user-1',
+    at: '2026-12-22T10:00:00.000Z',
+  }
+
+  it('разбирает кадр графа и отвергает чужое', () => {
+    expect(parseTopologyFrame(frame(topologyEvent, 'topology'))).toEqual(
+      topologyEvent,
+    )
+    expect(parseTopologyFrame(frame(topologyEvent, 'route'))).toBeNull()
+    expect(
+      parseTopologyFrame(
+        frame({ scope: 'route', actorId: 'u', at: 't' }, 'topology'),
+      ),
+    ).toBeNull()
+    expect(parseTopologyFrame(': ping')).toBeNull()
+  })
+
+  it('идёт на /api/topology/events и отдаёт сигнал', async () => {
+    setActivePinia(createPinia())
+    useAuthStore().accessToken = 'token-123'
+
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        urls.push(String(input))
+        return streamResponse([
+          `${frame(topologyEvent, 'topology')}\n\n`,
+        ])
+      }),
+    )
+
+    const received: TopologyEvent[] = []
+    const stop = subscribeTopologyEvents((incoming) => received.push(incoming))
+
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]).toEqual(topologyEvent)
+    expect(urls[0]).toBe('/api/topology/events')
+
+    stop()
+    vi.unstubAllGlobals()
   })
 })
