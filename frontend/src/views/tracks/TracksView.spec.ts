@@ -1990,13 +1990,14 @@ describe('TracksView', () => {
     ).toBe('Тип не задан')
     const typeSelect = wrapper.find('[data-test="geo-form-point-type-0"]')
     expect((typeSelect.element as HTMLSelectElement).value).toBe('')
-    expect(typeSelect.findAll('option')[0]?.text()).toBe('не задан')
+    expect(typeSelect.findAll('option')[0]?.text()).toBe('пропустить')
+    expect(typeSelect.findAll('option')[1]?.text()).toBe('не задан')
     expect(
       (
         wrapper.find('[data-test="geo-form-point-description-0"]')
           .element as HTMLTextAreaElement
       ).value,
-    ).toBe('Точка с фото\n\nФотография места')
+    ).toBe('Фотография места')
     expect(map.props('draftPoints')).toEqual([
       { lat: 10.3, lng: 60.3 },
       { lat: 10.4, lng: 60.4 },
@@ -2059,14 +2060,14 @@ describe('TracksView', () => {
     expect(first).toMatchObject({
       typeCode: 'hut',
       sourceFormat: 'kmz',
-      description: 'Точка с фото\n\nФотография места',
+      description: 'Фотография места',
     })
     expect(first?.file?.name).toBe('point.kml')
     expect(first?.photos?.map((photo) => photo.name)).toEqual(['a.jpg'])
     expect(second).toMatchObject({
       typeCode: 'hut',
       sourceFormat: 'kmz',
-      description: 'Точка с голосом\n\nГолосовая заметка',
+      description: 'Голосовая заметка',
     })
     expect(second).not.toHaveProperty('photos')
     expect(createGeoObjectTrack).not.toHaveBeenCalled()
@@ -2173,8 +2174,189 @@ describe('TracksView', () => {
     expect(createGeoObjectPoint).toHaveBeenCalledTimes(1)
     expect(vi.mocked(createGeoObjectPoint).mock.calls[0]?.[0]).toMatchObject({
       typeCode: 'hut',
-      description: 'Вторая\n\nОписание второй',
+      description: 'Описание второй',
     })
+  })
+
+  it('номера секций совпадают с шариками, а описание — без имени «Точка №»', async () => {
+    const pointEntries = [
+      {
+        lng: 60.31,
+        lat: 10.31,
+        name: 'Точка 25',
+        description: 'Первое описание',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.32,
+        lat: 10.32,
+        name: 'Точка 8',
+        description: '',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.33,
+        lat: 10.33,
+        name: 'Дубинина',
+        description: 'Развилка на козью тропу',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+    ]
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: pointEntries.map(({ lng, lat }) => ({ lng, lat })),
+      pointEntries,
+      photos: [],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'numbers.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    const titles = wrapper
+      .findAll('[data-test^="geo-form-point-toggle-"]')
+      .map((button) => button.find('span.truncate').text())
+    expect(titles).toEqual(['Точка 1', 'Точка 2', 'Точка 3 — Дубинина'])
+    expect(
+      (
+        wrapper.find('[data-test="geo-form-point-description-0"]')
+          .element as HTMLTextAreaElement
+      ).value,
+    ).toBe('Первое описание')
+
+    // У точки без описания имя «Точка 8» в поле не подставляется.
+    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    expect(
+      (
+        wrapper.find('[data-test="geo-form-point-description-1"]')
+          .element as HTMLTextAreaElement
+      ).value,
+    ).toBe('')
+  })
+
+  it('точка с теми же координатами, что уже на карте, — жёсткий пропуск', async () => {
+    const pointEntries = [
+      {
+        lng: 60.21,
+        lat: 10.21,
+        name: 'Точка 1',
+        description: 'Уже есть',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.22,
+        lat: 10.22,
+        name: 'Точка 2',
+        description: 'Новая',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+    ]
+    const existing: GeoFeature = {
+      ...POINT,
+      geometry: { type: 'Point', coordinates: [60.21, 10.21] },
+    }
+    vi.mocked(listGeoObjects).mockResolvedValue(collection([existing]))
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: pointEntries.map(({ lng, lat }) => ({ lng, lat })),
+      pointEntries,
+      photos: [],
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '99',
+      properties: { ...POINT.properties, id: '99', name: 'Новая точка' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'duplicate.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    // Проверка ближайших точек идёт с bbox образца и всеми точечными типами.
+    expect(listGeoObjects).toHaveBeenCalledWith(
+      expect.objectContaining({
+        minLon: expect.closeTo(60.21, 5),
+        maxLat: expect.closeTo(10.22, 5),
+      }),
+      ['hut'],
+      [],
+      'all',
+    )
+
+    expect(wrapper.find('[data-test="geo-form-point-0"]').classes()).toContain(
+      'bg-red-50',
+    )
+    expect(
+      wrapper.find('[data-test="geo-form-point-status-0"]').text(),
+    ).toBe('Пропустить')
+    expect(
+      wrapper.find('[data-test="geo-form-point-duplicate-0"]').text(),
+    ).toBe('Эта точка уже указана на карте')
+    // Активная секция переведена на вторую точку, у дубля тела с выбором типа нет.
+    expect(wrapper.find('[data-test="geo-form-point-body-1"]').exists()).toBe(
+      true,
+    )
+    expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(
+      false,
+    )
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.find('[data-test="geo-form-point-duplicate-body-0"]').text(),
+    ).toBe('Эта точка уже указана на карте')
+    expect(wrapper.find('[data-test="geo-form-point-type-0"]').exists()).toBe(
+      false,
+    )
+
+    // Публикуется только новая вторая точка.
+    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper
+      .find('[data-test="geo-form-point-type-1"]')
+      .setValue('hut')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(1)
+    expect(buildPointKml).toHaveBeenCalledWith(
+      expect.objectContaining({ lng: 60.22, lat: 10.22 }),
+    )
   })
 
   it('Новая точка: сначала только выбор источника, фильтр сразу свёрнут', async () => {
@@ -2369,7 +2551,7 @@ describe('TracksView', () => {
 
     const payload = vi.mocked(createGeoObjectPoint).mock.calls[0]?.[0]
     expect(payload?.photos?.map((photo) => photo.name)).toEqual(['two.jpg'])
-    expect(payload?.description).toBe('Изба\n\nТёплая печь')
+    expect(payload?.description).toBe('Тёплая печь')
   })
 
   it('к точке можно добавить своё фото; в базу уходит только отмеченное', async () => {

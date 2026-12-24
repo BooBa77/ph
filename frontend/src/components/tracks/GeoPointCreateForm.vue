@@ -22,6 +22,23 @@ const props = defineProps<{
 const emit = defineEmits<{ (event: 'close'): void }>()
 
 /**
+ * Заголовок секции и шарика на карте — один и тот же номер.
+ *
+ * Номер всегда последовательный (`index + 1`), как у шарика: имя из файла
+ * вроде «Точка 8» при порядке файла «Точка 25, Точка 1, …» иначе показывало
+ * чужую нумерацию. Осмысленное имя точки добавляем после номера.
+ */
+function pointTitle(
+  draft: { entry: { name: string } | null },
+  index: number,
+): string {
+  const number = `Точка ${index + 1}`
+  const name = draft.entry?.name.trim() ?? ''
+  if (name === '' || /^Точка\s*№?\s*\d+$/i.test(name)) return number
+  return `${number} — ${name}`
+}
+
+/**
  * Подпись статуса секции: не общее «Тип задан», а выбранный тип из
  * справочника; у пропущенной точки — «Пропустить».
  */
@@ -149,6 +166,20 @@ function statusClass(draft: { typeCode: string }): string {
       >
         {{ form.fileError }}
       </p>
+      <p
+        v-if="form.duplicateChecking"
+        class="text-xs text-muted"
+        data-test="geo-form-duplicate-checking"
+      >
+        Проверяю, нет ли точек на карте…
+      </p>
+      <p
+        v-if="form.duplicateCheckError"
+        class="text-xs text-danger"
+        data-test="geo-form-duplicate-error"
+      >
+        {{ form.duplicateCheckError }}
+      </p>
     </fieldset>
 
     <div
@@ -177,21 +208,30 @@ function statusClass(draft: { typeCode: string }): string {
           :data-test="`geo-form-point-toggle-${index}`"
           @click="form.activatePoint(index)"
         >
-          <!-- Имя точки + статус типа в одну строку -->
-          <span class="flex min-w-0 items-baseline gap-2">
-            <span class="truncate text-sm font-semibold text-text">
-              {{
-                draft.entry
-                  ? draft.entry.name.trim() || `Точка ${index + 1}`
-                  : 'Точка по ссылке'
-              }}
+          <!-- Номер секции совпадает с номером шарика на карте -->
+          <span class="flex min-w-0 flex-col gap-0.5">
+            <span class="flex min-w-0 items-baseline gap-2">
+              <span class="truncate text-sm font-semibold text-text">
+                {{
+                  draft.entry
+                    ? pointTitle(draft, index)
+                    : 'Точка по ссылке'
+                }}
+              </span>
+              <span
+                class="shrink-0 text-xs"
+                :class="statusClass(draft)"
+                :data-test="`geo-form-point-status-${index}`"
+              >
+                {{ statusLabel(draft) }}
+              </span>
             </span>
             <span
-              class="shrink-0 text-xs"
-              :class="statusClass(draft)"
-              :data-test="`geo-form-point-status-${index}`"
+              v-if="draft.duplicate"
+              class="text-xs text-red-900"
+              :data-test="`geo-form-point-duplicate-${index}`"
             >
-              {{ statusLabel(draft) }}
+              Эта точка уже указана на карте
             </span>
           </span>
           <span class="shrink-0 text-xs text-muted" aria-hidden="true">
@@ -205,6 +245,14 @@ function statusClass(draft: { typeCode: string }): string {
           :class="sectionBodyClass(draft)"
           :data-test="`geo-form-point-body-${index}`"
         >
+          <p
+            v-if="draft.duplicate"
+            class="text-sm font-semibold text-red-900"
+            :data-test="`geo-form-point-duplicate-body-${index}`"
+          >
+            Эта точка уже указана на карте
+          </p>
+          <template v-else>
           <label class="flex flex-col gap-1 text-sm text-muted">
             Тип точки
             <select
@@ -213,6 +261,7 @@ function statusClass(draft: { typeCode: string }): string {
               :data-test="`geo-form-point-type-${index}`"
               @change="form.onTypeChange(draft, $event)"
             >
+              <option :value="SKIP_TYPE_CODE">пропустить</option>
               <option value="">не задан</option>
               <option
                 v-for="type in props.pointTypes"
@@ -221,7 +270,6 @@ function statusClass(draft: { typeCode: string }): string {
               >
                 {{ type.name }}
               </option>
-              <option :value="SKIP_TYPE_CODE">пропустить</option>
             </select>
           </label>
 
@@ -357,6 +405,7 @@ function statusClass(draft: { typeCode: string }): string {
               Добавить фото
             </label>
           </div>
+          </template>
         </div>
       </section>
     </div>

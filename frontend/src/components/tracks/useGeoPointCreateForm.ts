@@ -40,6 +40,14 @@ export interface GeoPointCreateFormOptions {
   onCreated: (features: GeoFeature[]) => void | Promise<void>
   /** Все точки созданы — форму можно закрывать. */
   onPublished: (features: GeoFeature[]) => void | Promise<void>
+  /**
+   * Найти на карте точки с теми же координатами, что и черновые (любых
+   * точечных типов). Такая точка становится жёстким «пропустить»: её нельзя
+   * опубликовать или выбрать другой тип.
+   */
+  findExistingPoints?: (
+    points: readonly KmzPoint[],
+  ) => Promise<readonly KmzPoint[]>
 }
 
 interface DraftPhoto {
@@ -70,6 +78,8 @@ interface PointDraft {
   selectedPhotoKey: string | null
   /** Эта точка уже создана на сервере при частичном сбое. */
   published: boolean
+  /** Точка с теми же координатами уже есть на карте: жёсткое «пропустить». */
+  duplicate: boolean
 }
 
 export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
@@ -79,6 +89,9 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
   const parsedFormat = ref<'kmz' | 'kml' | null>(null)
   const fileParsing = ref(false)
   const fileError = ref<string | null>(null)
+  /** Проверка совпадения координат с точками на карте ещё идёт. */
+  const duplicateChecking = ref(false)
+  const duplicateCheckError = ref<string | null>(null)
 
   const pointDrafts = ref<PointDraft[]>([])
   const draftPoints = ref<KmzPoint[]>([])
@@ -124,12 +137,74 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     { immediate: true },
   )
 
-  /** Тот же текст, что раньше уходил в поле «Описание»: имя, затем описание. */
+  /**
+   * Описание точки в поле «Описание»: только текст описания из трека.
+   *
+   * Имя «Точка №» — это техническая подпись Locus, в описание ей не место:
+   * иначе поле начинается с «Точка 8», и владелец видит чужую нумерацию.
+   * Если описания нет, оставляем осмысленное имя (например, «Дубинина»),
+   * но общее «Точка N» не подставляем.
+   */
   function pointDescription(entry: KmzPointEntry): string {
-    const parts: string[] = []
-    if (entry.name.trim() !== '') parts.push(entry.name.trim())
-    if (entry.description.trim() !== '') parts.push(entry.description.trim())
-    return parts.join('\n\n')
+    const description = entry.description.trim()
+    if (description !== '') return description
+    const name = entry.name.trim()
+    return /^Точка\s*№?\s*\d+$/i.test(name) ? '' : name
+  }
+
+  /** Ключ координат с той же точностью, с которой их отдаёт GeoJSON сервера. */
+  function coordinateKey(lat: number, lng: number): string {
+    return `${lng.toFixed(9)},${lat.toFixed(9)}`
+  }
+
+  /**
+   * Пометить точки, координаты которых уже есть на карте.
+   *
+   * Такая точка получает жёсткое «пропустить» (`duplicate`), тип ей больше
+   * не выбирается, и на сервер она не уходит. Активная секция, если она
+   * оказалась дублем, переводится на первую оставшуюся.
+   */
+  async function markExistingDuplicates(seq: number): Promise<void> {
+    const findExisting = options.findExistingPoints
+    if (!findExisting) return
+    const points = pointDrafts.value.flatMap((draft) =>
+      draft.entry ? [{ lat: draft.entry.lat, lng: draft.entry.lng }] : [],
+    )
+    if (points.length === 0) return
+
+    duplicateChecking.value = true
+    duplicateCheckError.value = null
+    try {
+      const existing = await findExisting(points)
+      if (seq !== parseSeq) return
+      const keys = new Set(
+        existing.map((point) => coordinateKey(point.lat, point.lng)),
+      )
+      for (const draft of pointDrafts.value) {
+        if (
+          draft.entry &&
+          keys.has(coordinateKey(draft.entry.lat, draft.entry.lng))
+        ) {
+          draft.duplicate = true
+          draft.typeCode = SKIP_TYPE_CODE
+        }
+      }
+      if (draftActiveIndex.value !== null) {
+        const active = pointDrafts.value[draftActiveIndex.value]
+        if (active?.duplicate) {
+          const next = pointDrafts.value.findIndex((draft) => !draft.duplicate)
+          draftActiveIndex.value = next >= 0 ? next : null
+        }
+      }
+    } catch (error) {
+      if (seq !== parseSeq) return
+      duplicateCheckError.value =
+        error instanceof Error
+          ? error.message
+          : 'Не удалось проверить, есть ли точки на карте'
+    } finally {
+      if (seq === parseSeq) duplicateChecking.value = false
+    }
   }
 
   function releasePhoto(photo: DraftPhoto): void {
@@ -165,6 +240,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     parsedFormat.value = null
     fileParsing.value = false
     fileError.value = null
+    duplicateChecking.value = false
+    duplicateCheckError.value = null
     errorMessage.value = null
   }
 
@@ -190,6 +267,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       photos,
       selectedPhotoKey: photos.length === 1 ? photos[0]!.key : null,
       published: false,
+      duplicate: false,
     }
   }
 
@@ -203,6 +281,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       photos: [],
       selectedPhotoKey: null,
       published: false,
+      duplicate: false,
     }
   }
 
@@ -296,6 +375,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
    * и краснеет, а точка не уходит на сервер.
    */
   function onTypeChange(draft: PointDraft, event: Event): void {
+    // У точки, которая уже есть на карте, типа быть не должно: жёсткий пропуск.
+    if (draft.duplicate) return
     draft.typeCode = (event.target as HTMLSelectElement).value
     if (draft.typeCode === SKIP_TYPE_CODE) draftActiveIndex.value = null
   }
@@ -342,6 +423,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       parsedFormat.value = parsed.format
       pointDrafts.value = entries.map(makeDraftFromEntry)
       draftActiveIndex.value = 0
+      void markExistingDuplicates(seq)
     } catch (error) {
       if (seq !== parseSeq) return
       sourceFile.value = null
@@ -464,6 +546,14 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       errorMessage.value = 'Файл ещё читается — подожди немного'
       return
     }
+    if (duplicateChecking.value) {
+      errorMessage.value = 'Проверяю, нет ли точек на карте — подожди немного'
+      return
+    }
+    if (duplicateCheckError.value !== null) {
+      errorMessage.value = duplicateCheckError.value
+      return
+    }
     if (source.value === 'file' && !sourceFile.value) {
       errorMessage.value = 'Выберите KMZ/KML-файл'
       return
@@ -550,6 +640,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     sourceFile,
     fileParsing,
     fileError,
+    duplicateChecking,
+    duplicateCheckError,
     pointDrafts,
     draftPoints,
     draftActiveIndex,

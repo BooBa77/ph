@@ -1737,9 +1737,48 @@ async function onPointsPublished(created: GeoFeature[]): Promise<void> {
  * при переключении полного экрана форма переезжает через `Teleport` и
  * пересоздаётся, а черновые точки KMZ должны сохраниться.
  */
+/**
+ * Уже существующие на карте точки для жёсткого пропуска черновых.
+ *
+ * Берём один bbox по всем точкам файла с запасом в 1e-9 градуса и все
+ * точечные типы (включая служебные): фильтры карты не должны влиять на
+ * проверку, есть ли точка на этих же координатах. Точное сравнение
+ * координат делает `useGeoPointCreateForm`.
+ */
+async function findExistingPointsForDrafts(
+  points: readonly KmzPoint[],
+): Promise<KmzPoint[]> {
+  if (points.length === 0) return []
+  const pointCodes = types.value
+    .filter((type) => type.geometryKind === 'point')
+    .map((type) => type.code)
+  if (pointCodes.length === 0) return []
+
+  const margin = 1e-9
+  const lngs = points.map((point) => point.lng)
+  const lats = points.map((point) => point.lat)
+  const result = await listGeoObjects(
+    {
+      minLon: Math.min(...lngs) - margin,
+      minLat: Math.min(...lats) - margin,
+      maxLon: Math.max(...lngs) + margin,
+      maxLat: Math.max(...lats) + margin,
+    },
+    pointCodes,
+    [],
+    'all',
+  )
+  return result.features.flatMap((feature) => {
+    if (feature.geometry.type !== 'Point') return []
+    const [lng, lat] = feature.geometry.coordinates
+    return [{ lng, lat }]
+  })
+}
+
 const pointForm = useGeoPointCreateForm({
   onCreated: onPointsCreated,
   onPublished: onPointsPublished,
+  findExistingPoints: findExistingPointsForDrafts,
 })
 /** Для карты: черновые точки и раскрытая секция. */
 const draftPoints = computed(() => pointForm.draftPoints)
