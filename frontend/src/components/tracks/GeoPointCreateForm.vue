@@ -262,7 +262,12 @@ function statusClass(draft: { typeCode: string }): string {
               @change="form.onTypeChange(draft, $event)"
             >
               <option :value="SKIP_TYPE_CODE">пропустить</option>
-              <option value="">не задан</option>
+              <!--
+                Placeholder выбранного значения, но не пункт списка: пока тип
+                не выбран, в поле честно написано «не задан», а в раскрытом
+                списке нужно выбрать тип или явно пропустить.
+              -->
+              <option value="" disabled hidden>не задан</option>
               <option
                 v-for="type in props.pointTypes"
                 :key="type.code"

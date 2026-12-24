@@ -265,6 +265,8 @@ const filterOpen = ref(true)
 const exportOpen = ref(true)
 /** Подсветка открытой формы/редактора до первого наведения или фокуса. */
 const formHighlighted = ref(false)
+/** «Новая точка» только что открыта: секция один раз вспыхивает жёлтым. */
+const pointFormAttention = ref(false)
 const fieldHighlighted = ref(false)
 const formKind = ref<'track' | 'point'>('track')
 const formMode = ref<'create' | 'edit'>('create')
@@ -1292,10 +1294,17 @@ function revealFieldEditor(): void {
   })
 }
 
+/** Закончилась анимация привлечения внимания к секции формы. */
+function onFormAttentionEnd(): void {
+  formHighlighted.value = false
+  pointFormAttention.value = false
+}
+
 function openCreateForm(): void {
   if (isGeoBanned.value) return
   formMode.value = 'create'
   editingId.value = null
+  pointFormAttention.value = false
   resetForm('track')
   objectSectionOpen.value = true
   formOpen.value = true
@@ -1313,12 +1322,18 @@ function openCreatePointForm(): void {
   filterOpen.value = false
   objectSectionOpen.value = true
   formOpen.value = true
+  // Один раз вспыхиваем жёлтым и плавно возвращаемся к обычному фону секции.
+  pointFormAttention.value = false
+  void nextTick(() => {
+    pointFormAttention.value = true
+  })
   revealFormSection()
 }
 
 function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
+  pointFormAttention.value = false
   objectSectionOpen.value = true
   // Секция правки в полном экране открывается в левой колонке: фильтр и
   // экспорт сверху только отвлекают, поэтому сворачиваем их.
@@ -1350,6 +1365,7 @@ function openEditForm(feature: GeoFeature): void {
 function closeForm(): void {
   formOpen.value = false
   formHighlighted.value = false
+  pointFormAttention.value = false
   formError.value = null
   resetForm()
 }
@@ -1974,12 +1990,15 @@ async function closeRiddleSelected(): Promise<void> {
         class="flex flex-col gap-3 rounded-2xl border border-border bg-surface"
         :class="[
           fullscreen ? 'p-3' : 'p-4',
-          { 'geo-attention-blink': formHighlighted },
+          {
+            'geo-attention-blink': formHighlighted,
+            'geo-open-attention': pointFormAttention,
+          },
         ]"
         data-test="geo-object-section"
         @mouseenter="formHighlighted = false"
         @focusin="formHighlighted = false"
-        @animationend.self="formHighlighted = false"
+        @animationend.self="onFormAttentionEnd"
       >
         <div
           v-if="fullscreen"
@@ -3389,12 +3408,37 @@ async function closeRiddleSelected(): Promise<void> {
   }
 }
 
+/* Открытие «Новой точки»: один раз жёлтая заливка секции, затем плавно
+   к обычному фону. Не мигаем, как при правке: здесь важнее сам факт
+   появления формы и взгляд сразу на неё. */
+.geo-open-attention {
+  animation: geo-open-attention 1.1s ease-out 1;
+  border-color: #f59e0b;
+}
+
+@keyframes geo-open-attention {
+  0% {
+    background-color: rgb(251 191 36 / 0.45);
+    border-color: #f59e0b;
+  }
+  100% {
+    background-color: var(--color-surface);
+    border-color: var(--color-border);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .geo-attention-blink {
     animation: none;
     border-color: #f59e0b;
     background-color: rgb(251 191 36 / 0.2);
     box-shadow: 0 0 0 3px rgb(245 158 11 / 0.35);
+  }
+
+  .geo-open-attention {
+    animation: none;
+    border-color: var(--color-border);
+    background-color: transparent;
   }
 }
 </style>

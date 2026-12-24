@@ -569,19 +569,16 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
           : 'Нет точки для публикации'
       return
     }
+    // Точки без типа («не задан») при публикации молча пропускаются, как и
+    // явно пропущенные: пользователь не обязан проходить все секции.
     const pending = pointDrafts.value.filter(
-      (draft) => !draft.published && draft.typeCode !== SKIP_TYPE_CODE,
+      (draft) =>
+        !draft.published &&
+        draft.typeCode !== '' &&
+        draft.typeCode !== SKIP_TYPE_CODE,
     )
     if (pending.length === 0) {
       errorMessage.value = 'Все точки пропущены — нечего публиковать'
-      return
-    }
-    const untypedIndex = pointDrafts.value.findIndex(
-      (draft) => !draft.published && draft.typeCode === '',
-    )
-    if (untypedIndex >= 0) {
-      draftActiveIndex.value = untypedIndex
-      errorMessage.value = 'Укажите тип у всех точек'
       return
     }
 
@@ -589,7 +586,13 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     const created: GeoFeature[] = []
     try {
       for (const draft of [...pointDrafts.value]) {
-        if (draft.published || draft.typeCode === SKIP_TYPE_CODE) continue
+        if (
+          draft.published ||
+          draft.typeCode === '' ||
+          draft.typeCode === SKIP_TYPE_CODE
+        ) {
+          continue
+        }
         const saved = await createGeoObjectPoint(await buildPayload(draft))
         draft.published = true
         created.push(saved)

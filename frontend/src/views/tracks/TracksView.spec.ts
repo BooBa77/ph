@@ -1990,8 +1990,12 @@ describe('TracksView', () => {
     ).toBe('Тип не задан')
     const typeSelect = wrapper.find('[data-test="geo-form-point-type-0"]')
     expect((typeSelect.element as HTMLSelectElement).value).toBe('')
-    expect(typeSelect.findAll('option')[0]?.text()).toBe('пропустить')
-    expect(typeSelect.findAll('option')[1]?.text()).toBe('не задан')
+    const typeOptions = typeSelect.findAll('option')
+    expect(typeOptions[0]?.text()).toBe('пропустить')
+    // «не задан» — только placeholder выбранного значения, не пункт списка.
+    expect(typeOptions[1]?.text()).toBe('не задан')
+    expect(typeOptions[1]?.attributes('hidden')).toBeDefined()
+    expect(typeOptions[1]?.attributes('disabled')).toBeDefined()
     expect(
       (
         wrapper.find('[data-test="geo-form-point-description-0"]')
@@ -2023,15 +2027,15 @@ describe('TracksView', () => {
       wrapper.find('[data-test="geo-form-point-media-1"] audio').exists(),
     ).toBe(true)
 
-    // Пока тип не задан хотя бы у одной точки, публикация не уходит.
+    // Все точки с «не задан» молча пропускаются — публиковать нечего.
     await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
     await flushPromises()
     expect(createGeoObjectPoint).not.toHaveBeenCalled()
     expect(wrapper.find('[data-test="geo-form-error"]').text()).toContain(
-      'Укажите тип у всех точек',
+      'Все точки пропущены',
     )
-    expect(map.props('draftActiveIndex')).toBe(0)
 
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
     await wrapper
       .find('[data-test="geo-form-point-type-0"]')
       .setValue('hut')
@@ -2176,6 +2180,74 @@ describe('TracksView', () => {
       typeCode: 'hut',
       description: 'Описание второй',
     })
+  })
+
+  it('точки с типом «не задан» при публикации молча пропускаются', async () => {
+    const pointEntries = [
+      {
+        lng: 60.41,
+        lat: 10.41,
+        name: 'Без типа',
+        description: 'Не публиковать',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.42,
+        lat: 10.42,
+        name: 'С типом',
+        description: 'Опубликовать',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+    ]
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: pointEntries.map(({ lng, lat }) => ({ lng, lat })),
+      pointEntries,
+      photos: [],
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '93',
+      properties: { ...POINT.properties, id: '93', name: 'Новая точка' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'untyped.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    // Тип задан только второй точке, первая остаётся «не задан».
+    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    await wrapper
+      .find('[data-test="geo-form-point-type-1"]')
+      .setValue('hut')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-form-error"]').exists()).toBe(false)
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(1)
+    expect(buildPointKml).toHaveBeenCalledWith(
+      expect.objectContaining({ lng: 60.42, lat: 10.42 }),
+    )
+    expect(wrapper.find('[data-test="geo-action-notice"]').text()).toContain(
+      'Опубликовано точек: 1',
+    )
   })
 
   it('номера секций совпадают с шариками, а описание — без имени «Точка №»', async () => {
@@ -2365,6 +2437,12 @@ describe('TracksView', () => {
     expect(wrapper.find('[data-test="geo-types"]').exists()).toBe(true)
 
     await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    await flushPromises()
+
+    const section = wrapper.find('[data-test="geo-object-section"]')
+    expect(section.classes()).toContain('geo-open-attention')
+    await section.trigger('animationend')
+    expect(section.classes()).not.toContain('geo-open-attention')
 
     expect(wrapper.find('[data-test="geo-form-new-point"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="geo-form-source"]').exists()).toBe(true)
