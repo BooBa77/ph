@@ -1144,4 +1144,90 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       ),
     ).toBe(true);
   });
+
+  it('развилка и точка из трека: geo_track_forks, arms, track_id и права', async () => {
+    const pointKml = (lng: number, lat: number, name: string): Buffer =>
+      Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>${name}</name>
+    <Point><coordinates>${lng},${lat}</coordinates></Point>
+  </Placemark>
+</Document></kml>`,
+      );
+
+    const track = await createTrack(researcherToken, 'Трек с развилкой', {
+      buffer: Buffer.from(LINE_KML),
+      filename: 'line.kml',
+    }).expect(201);
+    const trackId = String(track.body.id);
+    createdTrackIds.push(trackId);
+
+    const fork = await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackId}/forks`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('arms', '4')
+      .field('description', 'Развилка e2e')
+      .attach('file', pointKml(60.771, 10.771, 'Развилка'), 'fork.kml')
+      .expect(201);
+    expect(fork.body).toMatchObject({
+      trackId,
+      arms: 4,
+      description: 'Развилка e2e',
+    });
+    const forkRows = await dataSource.query(
+      `SELECT track_id::text AS "trackId", arms, description,
+              ST_X(geom)::float8 AS lng, ST_Y(geom)::float8 AS lat
+         FROM geo_track_forks WHERE id = $1`,
+      [fork.body.id],
+    );
+    expect(forkRows[0]).toMatchObject({
+      trackId,
+      arms: 4,
+      description: 'Развилка e2e',
+      lng: 60.771,
+      lat: 10.771,
+    });
+    // Развилка — не geo_objects: самостоятельной точки на этих координатах нет.
+    const forkGeo = await dataSource.query(
+      `SELECT id FROM geo_objects
+        WHERE GeometryType(geom) = 'POINT'
+          AND ST_X(geom) = 60.771 AND ST_Y(geom) = 10.771`,
+    );
+    expect(forkGeo).toHaveLength(0);
+
+    // Пятилучевого варианта в схеме нет.
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackId}/forks`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('arms', '5')
+      .field('description', 'Пять лучей')
+      .attach('file', pointKml(60.773, 10.773, 'Пять'), 'fork.kml')
+      .expect(400);
+
+    // Чужой трек обрастать развилками нельзя.
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackId}/forks`)
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .field('arms', '3')
+      .field('description', 'Чужая развилка')
+      .attach('file', pointKml(60.774, 10.774, 'Чужая'), 'fork.kml')
+      .expect(403);
+
+    const point = await request(app.getHttpServer())
+      .post('/api/geo/points')
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('typeCode', pointCode)
+      .field('description', 'Точка из трека')
+      .field('trackId', trackId)
+      .attach('file', pointKml(60.772, 10.772, 'Точка'), 'point.kml')
+      .expect(201);
+    const pointObjectId = String(point.body.id);
+    createdTrackIds.push(pointObjectId);
+    const pointRows = await dataSource.query(
+      `SELECT track_id::text AS "trackId" FROM geo_objects WHERE id = $1`,
+      [pointObjectId],
+    );
+    expect(pointRows[0].trackId).toBe(trackId);
+  });
 });

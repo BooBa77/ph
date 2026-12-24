@@ -127,3 +127,13 @@ export interface GeoFeatureCollectionDto {
   type: 'FeatureCollection';
   features: GeoFeatureDto[];
 }
+
+/** Развилка трека (`geo_track_forks`), которую вернул `POST tracks/:id/forks`. */
+export interface GeoTrackForkDto {
+  id: string;
+  trackId: string;
+  arms: 3 | 4 | 6;
+  description: string | null;
+  photoUrl: string | null;
+  createdAt: string;
+}

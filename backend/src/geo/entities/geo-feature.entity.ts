@@ -130,6 +130,22 @@ export class GeoFeature {
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
 
+  /**
+   * Линейный трек, из точки которого опубликован объект (25.12.2026,
+   * миграция 153). У обычных точек `NULL`. При удалении трека связь
+   * обнуляется: точка остаётся самостоятельным объектом карты.
+   */
+  @Index('IDX_geo_objects_track_id')
+  @Column({ name: 'track_id', type: 'bigint', nullable: true })
+  trackId: string | null;
+
+  @ManyToOne(() => GeoFeature, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'track_id',
+    foreignKeyConstraintName: 'FK_geo_objects_track',
+  })
+  track: GeoFeature | null;
+
   /** Выбранное фото из общего склада; `NULL` — фото нет. */
   @Index('IDX_geo_objects_photo')
   @Column({ name: 'photo_id', type: 'uuid', nullable: true })

@@ -9,6 +9,7 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 
+import { Photo } from '../../storage/entities/photo.entity';
 import { GeoFeature } from './geo-feature.entity';
 
 /** Ожидаемая итоговая степень узла развилки: Y/У, X/Х или Ж. */
@@ -59,6 +60,25 @@ export class GeoTrackFork {
   /** Высота развилки над уровнем моря; `NULL` — высоты нет. */
   @Column({ name: 'altitude_m', type: 'double precision', nullable: true })
   altitudeM: number | null;
+
+  /** Описание развилки; `NULL` — не задано (25.12.2026, миграция 153). */
+  @Column({ type: 'text', nullable: true })
+  description: string | null;
+
+  /**
+   * Одно фото развилки из общего склада. В форму «Новый трек» оно приходит
+   * из точки трека; свои фото для развилки не добавляются. `NULL` — фото нет.
+   */
+  @Index('IDX_geo_track_forks_photo_id')
+  @Column({ name: 'photo_id', type: 'uuid', nullable: true })
+  photoId: string | null;
+
+  @ManyToOne(() => Photo, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({
+    name: 'photo_id',
+    foreignKeyConstraintName: 'FK_geo_track_forks_photo',
+  })
+  photo: Photo | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

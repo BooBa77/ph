@@ -48,6 +48,7 @@ import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoEventsService } from './geo-events.service';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoObjectEditDto } from './dto/geo-object-edit.dto';
+import { GeoTrackForkInputDto } from './dto/geo-track-fork.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import {
   findDuplicateOwnLine,
@@ -69,6 +70,7 @@ import type {
   GeoPhotoDto,
   GeoReviewAssigneeDto,
   GeoReviewDto,
+  GeoTrackForkDto,
   GeoTripParticipantDto,
   GeoTypeDto,
 } from './geo.types';
@@ -868,10 +870,14 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     let createdId: string | null = null;
     let createdName = '';
     let notified: string[] = [];
+    const trackId = (dto.trackId ?? '').trim();
 
     try {
       await this.dataSource.transaction(async (manager) => {
         await this.assertNoDuplicatePoint(manager, geometry.coordinates);
+        if (trackId !== '') {
+          await this.assertOwnLineTrack(manager, userId, trackId);
+        }
 
         const savedPhoto = photoBuffer
           ? await this.photoService.saveProcessed(photoBuffer, {
@@ -884,9 +890,9 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         const inserted = await manager.query(
           `INSERT INTO geo_objects
              (type_id, name, geom, description, author_user_id, photo_id,
-              elevation_profile, review_round, review_due_at)
+              elevation_profile, track_id, review_round, review_due_at)
            VALUES ($1, '', ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4,
-                   $5, $6::jsonb, 1, now() + interval '7 days')
+                   $5, $6::jsonb, $7, 1, now() + interval '7 days')
            RETURNING id, created_at`,
           [
             type.id,
@@ -897,6 +903,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
             resolved.elevationProfile === null
               ? null
               : JSON.stringify(resolved.elevationProfile),
+            trackId === '' ? null : trackId,
           ],
         );
         createdId = String(inserted[0].id);
@@ -956,6 +963,95 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     if (notified.length > 0) this.events.emitNotifications(notified);
     return this.getObject(createdId!);
+  }
+
+  /**
+   * Создать развилку на линейном треке (25.12.2026, миграция 153).
+   *
+   * Развилка — не `geo_objects`, а запись `geo_track_forks`: её публикует
+   * форма «Новый трек» вместе с треком. Геометрию точки клиент присылает
+   * сгенерированным KML (как для точки), описание и одно фото — из точки
+   * трека; свои фото для развилки не загружаются. Добавлять развилку может
+   * только автор трека, трек должен быть линейным.
+   */
+  async createFork(
+    userId: string,
+    trackId: string,
+    dto: GeoTrackForkInputDto,
+    files: {
+      file?: Express.Multer.File[];
+      photos?: Express.Multer.File[];
+    },
+  ): Promise<GeoTrackForkDto> {
+    await this.assertGeoPublishAllowed(userId);
+    const description = this.normalizeDescriptionForCreate(dto.description);
+    const resolved = await this.resolvePointSource(
+      dto.nakarteUrl,
+      files.file?.[0],
+      dto.sourceFormat,
+    );
+    const geometry = resolved.geometry;
+    const photoFiles = files.photos ?? [];
+    if (photoFiles.length > 1) {
+      throw new BadRequestException('У развилки может быть только одно фото');
+    }
+    const photoBuffer = photoFiles[0]
+      ? await this.photoService.processFile(photoFiles[0])
+      : null;
+
+    const savedPhotoUrls: string[] = [];
+    let created: GeoTrackForkDto | null = null;
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        await this.assertOwnLineTrack(manager, userId, trackId);
+
+        const savedPhoto = photoBuffer
+          ? await this.photoService.saveProcessed(photoBuffer, {
+              uploadedBy: userId,
+              manager,
+            })
+          : null;
+        if (savedPhoto) savedPhotoUrls.push(savedPhoto.url);
+
+        const rows = (await manager.query(
+          `INSERT INTO geo_track_forks
+             (track_id, geom, arms, altitude_m, description, photo_id)
+           VALUES ($1, ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3, $4, $5, $6)
+           RETURNING id::text AS id, track_id::text AS "trackId", arms,
+                     description, created_at AS "createdAt"`,
+          [
+            trackId,
+            JSON.stringify(geometry),
+            dto.arms,
+            null,
+            description,
+            savedPhoto?.id ?? null,
+          ],
+        )) as Array<{
+          id: string;
+          trackId: string;
+          arms: 3 | 4 | 6;
+          description: string | null;
+          createdAt: string | Date;
+        }>;
+        const row = rows[0]!;
+        created = {
+          id: row.id,
+          trackId: row.trackId,
+          arms: row.arms,
+          description: row.description,
+          photoUrl: savedPhoto?.url ?? null,
+          createdAt: new Date(row.createdAt).toISOString(),
+        };
+      });
+    } catch (error) {
+      for (const url of savedPhotoUrls) {
+        await this.photoService.deleteByUrl(url).catch(() => undefined);
+      }
+      throw error;
+    }
+
+    return created!;
   }
 
   /**
@@ -1438,6 +1534,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photoUrls.push(...(photos as Array<{ url: string }>).map((p) => p.url));
       // Предложенные фото этого объекта тоже уйдут вместе с ним.
       photoUrls.push(...(await this.proposalPhotoUrls(manager, [id])));
+      photoUrls.push(...(await this.forkPhotoUrls(manager, [id])));
 
       const dropped = await this.notifications.dropGeoTopographerCards(
         manager,
@@ -2010,6 +2107,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       ...(photos as Array<{ url: string }>).map((photo) => photo.url),
     );
     params.photoUrls.push(...(await this.proposalPhotoUrls(manager, [params.id])));
+    params.photoUrls.push(...(await this.forkPhotoUrls(manager, [params.id])));
 
     const droppedReview = await this.notifications.dropGeoTopographerCards(
       manager,
@@ -2459,6 +2557,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
       if (row.photo_url !== null) photoUrls.push(row.photo_url);
       photoUrls.push(...(await this.proposalPhotoUrls(manager, [id])));
+      photoUrls.push(...(await this.forkPhotoUrls(manager, [id])));
       notified = await this.notifications.dropGeoObjectCards(manager, id);
       await this.writeHistory(manager, {
         event: 'geo_track_deleted',
@@ -3342,6 +3441,26 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Адреса фото развилок трека (25.12.2026): при удалении трека записи
+   * `geo_track_forks` уходят каскадом, а их фото из общего склада надо
+   * убрать явно, иначе файл останется сиротой.
+   */
+  private async forkPhotoUrls(
+    manager: EntityManager,
+    trackIds: readonly string[],
+  ): Promise<string[]> {
+    if (trackIds.length === 0) return [];
+    const rows = await manager.query(
+      `SELECT p.url AS url
+         FROM geo_track_forks f
+         JOIN photos p ON p.id = f.photo_id
+        WHERE f.track_id = ANY($1::bigint[])`,
+      [trackIds],
+    );
+    return (rows as Array<{ url: string }>).map((row) => row.url);
+  }
+
+  /**
    * Порог 38 дизлайков (18.12.2026, шаг 6).
    *
    * Удаляет все неподтверждённые объекты автора (и точки, и линии), снимает
@@ -3388,6 +3507,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       photo_url: string | null;
     }>) {
       if (object.photo_url !== null) photoUrls.push(object.photo_url);
+      photoUrls.push(...(await this.forkPhotoUrls(manager, [String(object.id)])));
       notified = [
         ...new Set([
           ...notified,
@@ -4102,6 +4222,40 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       throw new ConflictException(
         `Точка с такими координатами уже есть: «${rows[0].name}»`,
       );
+    }
+  }
+
+  /**
+   * Проверить, что трек существует, линейный и принадлежит автору
+   * (25.12.2026). Нужно и точке из трека (`track_id`), и развилке: чужую
+   * линию нельзя обрастать своими точками и служебными развилками.
+   */
+  private async assertOwnLineTrack(
+    manager: EntityManager,
+    userId: string,
+    trackId: string,
+  ): Promise<void> {
+    if (!/^\d{1,18}$/.test(trackId)) {
+      throw new BadRequestException('Некорректный id трека');
+    }
+    const rows = (await manager.query(
+      `SELECT g.id::text AS id, g.author_user_id AS "authorUserId",
+              t.geometry_kind AS "geometryKind"
+         FROM geo_objects g
+         JOIN geo_types t ON t.id = g.type_id
+        WHERE g.id = $1`,
+      [trackId],
+    )) as Array<{
+      id: string;
+      authorUserId: string;
+      geometryKind: string;
+    }>;
+    const row = rows[0];
+    if (!row || row.geometryKind !== 'line') {
+      throw new BadRequestException('Трек не найден');
+    }
+    if (row.authorUserId !== userId) {
+      throw new ForbiddenException('Это чужой трек');
     }
   }
 

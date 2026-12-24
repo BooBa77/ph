@@ -60,4 +60,13 @@ export class GeoTrackInputDto {
   @IsOptional()
   @IsIn(['gpx', 'kml', 'kmz'])
   sourceFormat?: 'gpx' | 'kml' | 'kmz';
+
+  @ApiPropertyOptional({
+    description:
+      'Id линейного трека, из которого опубликована точка (новая форма трека)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(18)
+  trackId?: string;
 }

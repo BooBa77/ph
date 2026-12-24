@@ -36,6 +36,7 @@ import { MAX_UPLOAD_BYTES } from '../config/uploads.config';
 import { GeoMessageInputDto } from './dto/geo-message.dto';
 import { GeoObjectEditDto } from './dto/geo-object-edit.dto';
 import { GeoRejectDto } from './dto/geo-reject.dto';
+import { GeoTrackForkInputDto } from './dto/geo-track-fork.dto';
 import { GeoTrackInputDto } from './dto/geo-track.dto';
 import { GeoQueryDto } from './dto/geo-query.dto';
 import { GeoEventsService } from './geo-events.service';
@@ -45,6 +46,7 @@ import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
   GeoMessageDto,
+  GeoTrackForkDto,
   GeoTypeDto,
 } from './geo.types';
 
@@ -259,6 +261,23 @@ export class GeoController {
     files: { file?: Express.Multer.File[]; photos?: Express.Multer.File[] },
   ): Promise<GeoFeatureDto> {
     return this.geo.createTrack(authUser.id, dto, files ?? {});
+  }
+
+  @Post('tracks/:id/forks')
+  @UseInterceptors(TRACK_FILES_INTERCEPTOR)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Создать служебную развилку на своём линейном треке',
+  })
+  @ApiOkResponse({ description: 'Созданная развилка' })
+  async createFork(
+    @CurrentUser() authUser: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: GeoTrackForkInputDto,
+    @UploadedFiles()
+    files: { file?: Express.Multer.File[]; photos?: Express.Multer.File[] },
+  ): Promise<GeoTrackForkDto> {
+    return this.geo.createFork(authUser.id, id, dto, files ?? {});
   }
 
   @Patch('tracks/:id')
