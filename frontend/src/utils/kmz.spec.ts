@@ -241,6 +241,37 @@ describe('разбор KMZ в браузере', () => {
     expect(pointKml).toContain('<Point><coordinates>60.123456789,10.987654321</coordinates></Point>')
   })
 
+  it('служебный блок Locus (высота, азимут, точность, время) в описание не попадает', async () => {
+    const kml = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Дубинина</name>
+        <description><![CDATA[<!-- desc_gen:start -->
+        <table><tr><td>Высота</td><td>530 m</td></tr>
+        <tr><td>Азимут</td><td>93 °</td></tr>
+        <tr><td>Точность</td><td>3,8 m</td></tr>
+        <tr><td>Создано</td><td>2026-12-20 12:28:18</td></tr></table>
+        <!-- desc_gen:end -->]]></description>
+        <Point><coordinates>104.325874,52.325895</coordinates></Point></Placemark>
+      <Placemark><name>Без блока</name>
+        <description><![CDATA[<p>52.325895, 104.325874</p><p>Высота 530 m</p>
+        <p>Азимут 93 °</p><p>Точность 3,8 m</p>
+        <p>Создано 2026-12-20 12:28:18</p>]]></description>
+        <Point><coordinates>104.4,52.4</coordinates></Point></Placemark>
+      <Placemark><name>Обычное описание</name>
+        <description>Координаты ориентира: 52.325895, 104.325874</description>
+        <Point><coordinates>104.5,52.5</coordinates></Point></Placemark>
+    </Document></kml>`
+    const file = new File([kml], 'locus.kml', {
+      type: 'application/vnd.google-earth.kml+xml',
+    })
+
+    const parsed = await parseKmlFile(file)
+    expect(parsed.pointEntries?.map((entry) => entry.description)).toEqual([
+      '',
+      '',
+      'Координаты ориентира: 52.325895, 104.325874',
+    ])
+  })
+
   it('собранный KML не округляет координаты и склеивает сегменты', () => {
     const kml = buildTrackKml([
       [

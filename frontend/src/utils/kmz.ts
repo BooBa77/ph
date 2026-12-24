@@ -384,9 +384,39 @@ function collectMediaPaths(block: string): {
   return { images, audio, video }
 }
 
-/** HTML/CDATA описания -> простой текст для поля «Описание». */
+/** Строка служебного блока Locus и подобных приложений — в описание не идёт. */
+function isServiceLabelLine(line: string): boolean {
+  return (
+    /^(?:Высота|Скорость|Азимут|Точность)\s*:?\s*[-+]?\d+(?:[.,]\d+)?\s*(?:m|м|km\/h|км\/ч|°|deg)?$/i.test(
+      line,
+    ) ||
+    /^Создано\s*:?\s*\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/i.test(
+      line,
+    )
+  )
+}
+
+function isCoordinateLine(line: string): boolean {
+  return /^[-+]?\d+(?:[.,]\d+)?\s*,\s*[-+]?\d+(?:[.,]\d+)?$/.test(line)
+}
+
+/**
+ * HTML/CDATA описания -> простой текст для поля «Описание».
+ *
+ * Служебный блок, который Locus дописывает к точке (высота, скорость, азимут,
+ * точность, время создания и координаты), человеку не нужен: секции точек
+ * показывают только осмысленный текст. Сначала вырезаем сам блок
+ * `desc_gen`, а оставшиеся строки-метки с координатами убираем, если среди
+ * них есть хотя бы одна служебная метка — так не пострадает обычное описание
+ * из одной строки координат.
+ */
 function htmlToText(raw: string): string {
-  let text = raw.trim()
+  let text = raw
+    .trim()
+    .replace(
+      /<!--\s*desc_gen:start\s*-->[\s\S]*?<!--\s*desc_gen:end\s*-->/gi,
+      '',
+    )
   const cdata = [...text.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)]
     .map((match) => match[1] ?? '')
     .join('\n')
@@ -397,10 +427,17 @@ function htmlToText(raw: string): string {
     .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
   text = decodeXml(text)
-  return text
+  const lines = text
     .split('\n')
     .map((line) => line.replace(/[ \t]+/g, ' ').trim())
     .filter((line) => line !== '')
+  const hasServiceLabel = lines.some(isServiceLabelLine)
+  return lines
+    .filter(
+      (line) =>
+        !isServiceLabelLine(line) &&
+        !(hasServiceLabel && isCoordinateLine(line)),
+    )
     .join('\n')
     .trim()
 }
