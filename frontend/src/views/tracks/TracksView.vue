@@ -33,11 +33,14 @@ import { subscribeGeoEvents } from '@/api/events'
 import GeoMap from '@/components/tracks/GeoMap.vue'
 import GeoFilterPanel from '@/components/tracks/GeoFilterPanel.vue'
 import GeoExportPanel from '@/components/tracks/GeoExportPanel.vue'
+import GeoPointCreateForm from '@/components/tracks/GeoPointCreateForm.vue'
+import { useGeoPointCreateForm } from '@/components/tracks/useGeoPointCreateForm'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
   NON_CREATABLE_LINE_TYPE_CODES,
+  NON_CREATABLE_POINT_TYPE_CODES,
   defaultSelectedTypeCodes,
 } from '@/utils/geo-tracks'
 import { toSquarePhoto } from '@/utils/photo'
@@ -332,9 +335,16 @@ const editTypeOptions = computed(() =>
     ? pointTypes.value
     : lineTypes.value,
 )
-/** Типы для формы точки — все точечные, включая «Загадку». */
+/**
+ * Типы для формы точки — все точечные, включая «Загадку», кроме служебных.
+ * «Развилка» — объект трека, а не самостоятельная точка, и не предлагается.
+ */
 const pointTypes = computed(() =>
-  types.value.filter((type) => type.geometryKind === 'point'),
+  types.value.filter(
+    (type) =>
+      type.geometryKind === 'point' &&
+      !NON_CREATABLE_POINT_TYPE_CODES.includes(type.code),
+  ),
 )
 const selectedPointEntry = computed(() =>
   selectedPointIndex.value === null
@@ -1239,6 +1249,7 @@ function pointDescription(entry: KmzPointEntry): string {
 
 function resetForm(kind: 'track' | 'point' = 'track'): void {
   localParseSeq += 1
+  pointForm.reset()
   clearPointMedia()
   clearFilePhotoCandidates()
   clearAllPhotoCandidates()
@@ -1297,6 +1308,9 @@ function openCreatePointForm(): void {
   formMode.value = 'create'
   editingId.value = null
   resetForm('point')
+  // Форма новой точки теперь занимает много места, а точки из KMZ видны на
+  // карте: фильтр сразу сворачиваем, чтобы карта оставалась на экране.
+  filterOpen.value = false
   objectSectionOpen.value = true
   formOpen.value = true
   revealFormSection()
@@ -1695,6 +1709,42 @@ async function submitForm(): Promise<void> {
   }
 }
 
+/**
+ * Часть точек из KMZ уже опубликована (успех или частичный сбой): показать
+ * последнюю созданную и перечитать карту. Форму при частичном сбое не
+ * закрываем — оставшиеся секции ждут исправления.
+ */
+async function onPointsCreated(created: GeoFeature[]): Promise<void> {
+  const last = created[created.length - 1]
+  if (!last) return
+  selectedFeature.value = last
+  focusFeature.value = last
+  actionNotice.value = null
+  void loadMessages(last.id)
+  await loadObjects()
+}
+
+/** Все точки из KMZ опубликованы: закрыть форму и сообщить число точек. */
+async function onPointsPublished(created: GeoFeature[]): Promise<void> {
+  await onPointsCreated(created)
+  actionNotice.value = `Опубликовано точек: ${created.length}.`
+  formOpen.value = false
+  resetForm()
+}
+
+/**
+ * Состояние формы «Новая точка» живёт здесь, а не внутри компонента:
+ * при переключении полного экрана форма переезжает через `Teleport` и
+ * пересоздаётся, а черновые точки KMZ должны сохраниться.
+ */
+const pointForm = useGeoPointCreateForm({
+  onCreated: onPointsCreated,
+  onPublished: onPointsPublished,
+})
+/** Для карты: черновые точки и раскрытая секция. */
+const draftPoints = computed(() => pointForm.draftPoints)
+const draftActiveIndex = computed(() => pointForm.draftActiveIndex)
+
 async function approveSelected(): Promise<void> {
   const feature = selectedFeature.value
   if (!feature || !canApproveSelected.value || actionBusy.value) return
@@ -1869,7 +1919,10 @@ async function closeRiddleSelected(): Promise<void> {
       экране Teleport переносит её в левую панель поверх карты. Цель
       Teleport всегда есть в DOM (панель скрыта через v-show), а до
       монтирования страницы Teleport выключен, чтобы не искать цель раньше
-      времени при восстановленном полном экране.
+      времени при восстановленном полном экране. При включении/выключении
+      полного экрана Teleport пересоздаётся по `:key`, чтобы заново разрешить
+      цель. Черновые точки «Новой точки» поэтому живут в состоянии страницы
+      (`useGeoPointCreateForm`) и переживают пересоздание формы.
     -->
     <Teleport
       :key="fullscreen && teleportReady ? 'fullscreen' : 'inline'"
@@ -1948,6 +2001,20 @@ async function closeRiddleSelected(): Promise<void> {
         }}
       </h2>
 
+      <!--
+        Новая точка из KMZ: на каждую точку своя секция. Форма живёт
+        отдельным компонентом, а черновые точки и активную секцию получает
+        карта через v-model.
+      -->
+      <GeoPointCreateForm
+        v-if="formKind === 'point' && formMode === 'create'"
+        :form="pointForm"
+        :point-types="pointTypes"
+        :disabled="isGeoBanned"
+        @close="closeForm"
+      />
+
+      <template v-else>
       <p
         v-if="formSemanticOnly"
         class="rounded-xl border border-amber-400/60 bg-amber-50 p-2 text-xs text-amber-900"
@@ -2324,6 +2391,7 @@ async function closeRiddleSelected(): Promise<void> {
           Отмена
         </button>
       </div>
+      </template>
           </div>
         </div>
       </section>
@@ -2393,6 +2461,8 @@ async function closeRiddleSelected(): Promise<void> {
           :features="features"
           :focus="focusFeature"
           :focus-point="pointFocus"
+          :draft-points="draftPoints"
+          :draft-active-index="draftActiveIndex"
           :fullscreen="fullscreen"
           :initial-view="initialView"
           :selected="selectedFeature"
