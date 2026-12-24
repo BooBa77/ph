@@ -28,6 +28,22 @@ import type { GeoFeature } from '@/types/geo'
 export const SKIP_TYPE_CODE = '__skip'
 
 /**
+ * Описание точки в поле «Описание»: только текст описания из трека.
+ *
+ * Имя «Точка №» — это техническая подпись Locus, в описание ей не место:
+ * иначе поле начинается с «Точка 8», и владелец видит чужую нумерацию.
+ * Если описания нет, оставляем осмысленное имя (например, «Дубинина»),
+ * но общее «Точка N» не подставляем. Общая функция для формы «Новая точка»
+ * и секций точек трека в форме «Новый трек» (25.12.2026).
+ */
+export function pointDescriptionText(entry: KmzPointEntry): string {
+  const description = entry.description.trim()
+  if (description !== '') return description
+  const name = entry.name.trim()
+  return /^Точка\s*№?\s*\d+$/i.test(name) ? '' : name
+}
+
+/**
  * Состояние формы «Новая точка» (24.12.2026).
  *
  * Логика живёт в странице, а не в компоненте формы: при переключении
@@ -146,10 +162,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
    * но общее «Точка N» не подставляем.
    */
   function pointDescription(entry: KmzPointEntry): string {
-    const description = entry.description.trim()
-    if (description !== '') return description
-    const name = entry.name.trim()
-    return /^Точка\s*№?\s*\d+$/i.test(name) ? '' : name
+    return pointDescriptionText(entry)
   }
 
   /** Ключ координат с той же точностью, с которой их отдаёт GeoJSON сервера. */

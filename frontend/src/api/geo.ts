@@ -120,6 +120,10 @@ export interface GeoTrackPayload {
    * получает сгенерированный KML, а в историю пишется KMZ/KML/GPX.
    */
   sourceFormat?: 'gpx' | 'kml' | 'kmz'
+  /** Трек, из точки которого публикуется точка из «Нового трека». */
+  trackId?: string
+  /** Количество лучей развилки: 3 = Y/У, 4 = X/Х, 6 = Ж. */
+  arms?: 3 | 4 | 6
 }
 
 function geoTrackForm(payload: GeoTrackPayload): FormData {
@@ -135,6 +139,8 @@ function geoTrackForm(payload: GeoTrackPayload): FormData {
   if (payload.sourceFormat !== undefined) {
     body.append('sourceFormat', payload.sourceFormat)
   }
+  if (payload.trackId !== undefined) body.append('trackId', payload.trackId)
+  if (payload.arms !== undefined) body.append('arms', String(payload.arms))
   if (payload.file) body.append('file', payload.file)
   for (const photo of payload.photos ?? []) body.append('photos', photo)
   if ((payload.removePhotoIds ?? []).length > 0) {
@@ -161,6 +167,36 @@ export function createGeoObjectPoint(
     method: 'POST',
     body: geoTrackForm(payload),
   })
+}
+
+/** Созданная служебная развилка трека (`geo_track_forks`). */
+export interface GeoTrackForkResult {
+  id: string
+  trackId: string
+  arms: 3 | 4 | 6
+  description: string | null
+  photoUrl: string | null
+  createdAt: string
+}
+
+/**
+ * Создать развилку на линейном треке (25.12.2026).
+ *
+ * Развилка — не гео-объект: она лежит в `geo_track_forks` и связана с
+ * треком. Геометрия точки едет сгенерированным KML, фото — одно из точки
+ * трека.
+ */
+export function createGeoObjectFork(
+  trackId: string,
+  payload: GeoTrackPayload,
+): Promise<GeoTrackForkResult> {
+  return apiFetch<GeoTrackForkResult>(
+    `/geo/tracks/${encodeURIComponent(trackId)}/forks`,
+    {
+      method: 'POST',
+      body: geoTrackForm(payload),
+    },
+  )
 }
 
 /** Автор закрыл загадку: удаляются точка, чат, фото и уведомления. */

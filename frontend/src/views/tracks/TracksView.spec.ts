@@ -49,6 +49,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         fullscreen: { type: Boolean, default: false },
         initialView: { type: Object, default: null },
         selected: { type: Object, default: null },
+        mini: { type: Boolean, default: false },
       },
       emits: [
         'bbox-change',
@@ -86,6 +87,7 @@ vi.mock('@/api/geo', () => ({
   getGeoStatus: vi.fn(),
   createGeoObjectTrack: vi.fn(),
   createGeoObjectPoint: vi.fn(),
+  createGeoObjectFork: vi.fn(),
   updateGeoObjectTrack: vi.fn(),
   editGeoObject: vi.fn(),
   approveGeoObjectTrack: vi.fn(),
@@ -133,6 +135,7 @@ import {
   approveGeoObjectTrack,
   clearGeoChatPresence,
   closeGeoRiddle,
+  createGeoObjectFork,
   createGeoObjectPoint,
   createGeoObjectTrack,
   declineGeoPhotoProposal,
@@ -1421,6 +1424,477 @@ describe('TracksView', () => {
     expect(payload?.file).toBeUndefined()
     expect(payload?.photos).toHaveLength(1)
     expect(payload?.photos?.[0]?.name).toBe('b.jpg')
+  })
+
+  it('Новый трек: вспышка при открытии не повторяется в полном экране', async () => {
+    const wrapper = mountView([], true)
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    await flushPromises()
+
+    expect(
+      wrapper.find('[data-test="geo-object-section"]').classes(),
+    ).toContain('geo-open-attention')
+
+    wrapper.findComponent({ name: 'GeoMap' }).vm.$emit('toggle-fullscreen')
+    await flushPromises()
+    expect(
+      wrapper.find('[data-test="geo-object-section"]').classes(),
+    ).not.toContain('geo-open-attention')
+  })
+
+  it('Новый трек: миниатюры фото без подписей, секция «Фото» сворачивается', async () => {
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [],
+      photos: [
+        {
+          name: 'one.jpg',
+          path: 'files/one.jpg',
+          mime: 'image/jpeg',
+          data: new Uint8Array([1]),
+        },
+        {
+          name: 'two.jpg',
+          path: 'files/two.jpg',
+          mime: 'image/jpeg',
+          data: new Uint8Array([2]),
+        },
+      ],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'with-photos.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    const candidates = wrapper.findAll(
+      '[data-test^="geo-form-photo-candidate-"]',
+    )
+    expect(candidates).toHaveLength(2)
+    expect(candidates[0]?.text()).not.toContain('Из KMZ')
+    expect(candidates[0]?.text()).not.toContain('one.jpg')
+    expect(candidates[0]?.find('img').attributes('alt')).toBe('one.jpg')
+
+    const toggle = wrapper.find('[data-test="geo-form-photos-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    await toggle.trigger('click')
+    expect(
+      wrapper.find('[data-test="geo-form-photo-candidates"]').exists(),
+    ).toBe(false)
+    expect(
+      wrapper.find('[data-test="geo-form-photos-button"]').exists(),
+    ).toBe(false)
+    await toggle.trigger('click')
+    expect(
+      wrapper.find('[data-test="geo-form-photo-candidates"]').exists(),
+    ).toBe(true)
+  })
+
+  it('Новый трек: секции точек, «Развилка» первой, публикация вместе с треком', async () => {
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '92',
+      properties: { ...LINE.properties, id: '92', name: 'Трек с точками' },
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '301',
+      properties: { ...POINT.properties, id: '301' },
+    })
+    vi.mocked(createGeoObjectFork).mockResolvedValue({
+      id: '501',
+      trackId: '92',
+      arms: 4,
+      description: 'Развилка на тропу',
+      photoUrl: null,
+      createdAt: '2026-12-25T00:00:00.000Z',
+    })
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    const photo = {
+      name: 'fork.jpg',
+      path: 'files/fork.jpg',
+      mime: 'image/jpeg',
+      data: new Uint8Array([1]),
+    }
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [
+        { lng: 60.11, lat: 10.11 },
+        { lng: 60.12, lat: 10.12 },
+      ],
+      pointEntries: [
+        {
+          lng: 60.11,
+          lat: 10.11,
+          name: 'Точка 1',
+          description: 'Старая изба у ручья',
+          photos: [photo],
+          audio: [],
+          video: [],
+        },
+        {
+          lng: 60.12,
+          lat: 10.12,
+          name: 'Узел',
+          description: 'Развилка на тропу',
+          photos: [photo],
+          audio: [],
+          video: [],
+        },
+      ],
+      photos: [photo],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'with-points.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(
+      wrapper.find('[data-test="geo-track-points-section"]').exists(),
+    ).toBe(true)
+    expect(
+      wrapper.findAll('[data-test^="geo-form-track-point-toggle-"]'),
+    ).toHaveLength(2)
+
+    const select0 = wrapper.find('[data-test="geo-form-track-point-type-0"]')
+    const options = select0.findAll('option')
+    expect(options[0]?.text()).toBe('Развилка')
+    expect(options[1]?.text()).toBe('пропустить')
+    const placeholder = options.find((option) => option.text() === 'не задан')
+    expect(placeholder?.attributes('disabled')).toBeDefined()
+    expect(placeholder?.attributes('hidden')).toBeDefined()
+    expect((select0.element as HTMLSelectElement).value).toBe('')
+    expect(
+      (
+        wrapper.find(
+          '[data-test="geo-form-track-point-description-0"]',
+        ).element as HTMLTextAreaElement
+      ).value,
+    ).toBe('Старая изба у ручья')
+
+    await select0.setValue('hut')
+    await wrapper.find('[data-test="geo-form-track-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper
+      .find('[data-test="geo-form-track-point-type-1"]')
+      .setValue('__fork')
+    await wrapper
+      .find('[data-test="geo-form-track-point-arms-1-4"]')
+      .setValue(true)
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-photos-1"]').exists(),
+    ).toBe(false)
+
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectPoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        typeCode: 'hut',
+        trackId: '92',
+        description: 'Старая изба у ручья',
+      }),
+    )
+    expect(createGeoObjectFork).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[0]).toBe('92')
+    expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[1]).toMatchObject({
+      arms: 4,
+      description: 'Развилка на тропу',
+    })
+    expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[1]).not.toHaveProperty(
+      'typeCode',
+    )
+    expect(
+      vi.mocked(createGeoObjectFork).mock.calls[0]?.[1]?.photos?.[0]?.name,
+    ).toBe('fork.jpg')
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(false)
+  })
+
+  it('Новый трек: пропущенные и «не задан» точки не отправляются', async () => {
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '93',
+      properties: { ...LINE.properties, id: '93', name: 'Трек без точек' },
+    })
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [
+        { lng: 60.11, lat: 10.11 },
+        { lng: 60.12, lat: 10.12 },
+      ],
+      pointEntries: [
+        {
+          lng: 60.11,
+          lat: 10.11,
+          name: 'Точка 1',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+        {
+          lng: 60.12,
+          lat: 10.12,
+          name: 'Точка 2',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+      ],
+      photos: [],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'skip.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-form-track-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper
+      .find('[data-test="geo-form-track-point-type-1"]')
+      .setValue('__skip')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectPoint).not.toHaveBeenCalled()
+    expect(createGeoObjectFork).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(false)
+  })
+
+  it('Новый трек: при частичном сбое трек не создаётся заново, оставшаяся секция ждёт', async () => {
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '94',
+      properties: { ...LINE.properties, id: '94', name: 'Трек с точками' },
+    })
+    vi.mocked(createGeoObjectPoint)
+      .mockResolvedValueOnce({
+        ...POINT,
+        id: '311',
+        properties: { ...POINT.properties, id: '311' },
+      })
+      .mockRejectedValueOnce(new Error('Сервер недоступен'))
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [
+        { lng: 60.11, lat: 10.11 },
+        { lng: 60.12, lat: 10.12 },
+      ],
+      pointEntries: [
+        {
+          lng: 60.11,
+          lat: 10.11,
+          name: 'Точка 1',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+        {
+          lng: 60.12,
+          lat: 10.12,
+          name: 'Точка 2',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+      ],
+      photos: [],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'partial.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await wrapper.find('[data-test="geo-form-track-point-type-0"]').setValue('hut')
+    await wrapper.find('[data-test="geo-form-track-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="geo-form-track-point-type-1"]').setValue('hut')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-test="geo-form-track-published-hint"]').exists(),
+    ).toBe(true)
+    expect(wrapper.find('[data-test="geo-form-error"]').text()).toContain(
+      'Трек опубликован',
+    )
+    expect(wrapper.find('[data-test="geo-form-error"]').text()).toContain(
+      'Сервер недоступен',
+    )
+    expect(
+      wrapper.findAll('[data-test^="geo-form-track-point-toggle-"]'),
+    ).toHaveLength(1)
+
+    vi.mocked(createGeoObjectPoint).mockResolvedValueOnce({
+      ...POINT,
+      id: '312',
+      properties: { ...POINT.properties, id: '312' },
+    })
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-test="geo-track-form"]').exists()).toBe(false)
+  })
+
+  it('Новый трек: дубль координат — жёсткий пропуск, но развилкой стать может', async () => {
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 60.1, lat: 10.1 },
+          { lng: 60.2, lat: 10.2 },
+        ],
+      ],
+      points: [
+        { lng: 60.11, lat: 10.11 },
+        { lng: 60.12, lat: 10.12 },
+      ],
+      pointEntries: [
+        {
+          lng: 60.11,
+          lat: 10.11,
+          name: 'Точка 1',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+        {
+          lng: 60.12,
+          lat: 10.12,
+          name: 'Точка 2',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        },
+      ],
+      photos: [],
+    })
+    vi.mocked(listGeoObjects).mockResolvedValue(
+      collection([
+        {
+          ...POINT,
+          geometry: { type: 'Point', coordinates: [60.11, 10.11] },
+        },
+      ]),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'duplicate.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-status-0"]').text(),
+    ).toBe('Пропустить')
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-duplicate-0"]').exists(),
+    ).toBe(true)
+
+    await wrapper.find('[data-test="geo-form-track-point-toggle-0"]').trigger('click')
+    await flushPromises()
+    const select0 = wrapper.find('[data-test="geo-form-track-point-type-0"]')
+    expect(select0.find('option[value="hut"]').attributes('disabled')).toBeDefined()
+    await select0.setValue('__fork')
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-status-0"]').text(),
+    ).toBe('Развилка')
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-duplicate-0"]').exists(),
+    ).toBe(false)
   })
 
   it('участник без особой роли добавляет трек ссылкой nakarte', async () => {

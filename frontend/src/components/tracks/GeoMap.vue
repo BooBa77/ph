@@ -43,6 +43,11 @@ const props = withDefaults(
     initialView?: { center: [number, number]; zoom: number } | null
     /** Выбранный объект: карточка открыта, на карте он красный и мигает. */
     selected?: GeoFeature | null
+    /**
+     * Мини-карта внутри секции точки (25.12.2026): ниже, без зума, выбора
+     * слоёв и кнопки полного экрана; остальные жесты карты остаются.
+     */
+    mini?: boolean
   }>(),
   {
     focus: null,
@@ -52,6 +57,7 @@ const props = withDefaults(
     fullscreen: false,
     initialView: null,
     selected: null,
+    mini: false,
   },
 )
 
@@ -343,7 +349,7 @@ onMounted(() => {
   map = L.map(container.value, {
     center: props.initialView?.center ?? [52.9, 106.8],
     zoom: props.initialView?.zoom ?? 6,
-    zoomControl: true,
+    zoomControl: !props.mini,
   })
 
   const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -359,13 +365,15 @@ onMounted(() => {
   )
 
   osm.addTo(map)
-  L.control
-    .layers(
-      { OpenStreetMap: osm, OpenTopoMap: openTopoMap },
-      undefined,
-      { position: 'topright' },
-    )
-    .addTo(map)
+  if (!props.mini) {
+    L.control
+      .layers(
+        { OpenStreetMap: osm, OpenTopoMap: openTopoMap },
+        undefined,
+        { position: 'topright' },
+      )
+      .addTo(map)
+  }
 
   featureLayer = L.layerGroup().addTo(map)
   draftLayer = L.layerGroup().addTo(map)
@@ -437,13 +445,17 @@ watch(
     :class="
       props.fullscreen
         ? 'relative h-full w-full overflow-hidden bg-surface'
-        : 'relative h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface'
+        : props.mini
+          ? 'relative h-44 w-full overflow-hidden rounded-xl border border-border bg-surface'
+          : 'relative h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface'
     "
     data-test="geo-map"
+    :data-mini="String(props.mini)"
     aria-label="Карта гео-объектов"
   >
     <div ref="container" class="h-full w-full" />
     <button
+      v-if="!props.mini"
       type="button"
       class="absolute bottom-2 right-2 z-[1000] rounded-lg border border-border bg-surface/95 px-2.5 py-1.5 text-xs font-medium text-text shadow-sm transition-colors hover:bg-surface"
       :aria-label="

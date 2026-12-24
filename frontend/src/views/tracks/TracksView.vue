@@ -34,7 +34,9 @@ import GeoMap from '@/components/tracks/GeoMap.vue'
 import GeoFilterPanel from '@/components/tracks/GeoFilterPanel.vue'
 import GeoExportPanel from '@/components/tracks/GeoExportPanel.vue'
 import GeoPointCreateForm from '@/components/tracks/GeoPointCreateForm.vue'
+import GeoTrackPointsForm from '@/components/tracks/GeoTrackPointsForm.vue'
 import { useGeoPointCreateForm } from '@/components/tracks/useGeoPointCreateForm'
+import { useGeoTrackPointsForm } from '@/components/tracks/useGeoTrackPointsForm'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -265,9 +267,16 @@ const filterOpen = ref(true)
 const exportOpen = ref(true)
 /** Подсветка открытой формы/редактора до первого наведения или фокуса. */
 const formHighlighted = ref(false)
-/** «Новая точка» только что открыта: секция один раз вспыхивает жёлтым. */
-const pointFormAttention = ref(false)
+/** Форма только что открыта: секция один раз вспыхивает жёлтым. */
+const openFormAttention = ref(false)
 const fieldHighlighted = ref(false)
+/** Сворачиваемые секции «Фото» и «Точки на треке» формы трека. */
+const photosOpen = ref(true)
+const trackPointsOpen = ref(true)
+/** Трек уже создан при частичном сбое: осталось опубликовать точки. */
+const publishedTrackFeature = ref<GeoFeature | null>(null)
+const trackPublishedPoints = ref(0)
+const trackPublishedForks = ref(0)
 const formKind = ref<'track' | 'point'>('track')
 const formMode = ref<'create' | 'edit'>('create')
 const editingId = ref<string | null>(null)
@@ -1018,6 +1027,7 @@ onBeforeUnmount(() => {
   stopChatPresence()
   stopGeoEvents()
   clearPointMedia()
+  trackPointsForm.reset()
 })
 
 watch(fullscreen, (value) => {
@@ -1027,6 +1037,9 @@ watch(fullscreen, (value) => {
   } else {
     document.body.style.overflow = previousBodyOverflow
   }
+  // Полный экран пересоздаёт форму через `Teleport`: вспышку открытия
+  // заново не запускаем, даже если анимация ещё не успела закончиться.
+  openFormAttention.value = false
 })
 
 watch(
@@ -1229,6 +1242,7 @@ function clearFileSource(): void {
   localParseSeq += 1
   clearFilePhotoCandidates()
   clearPointFileState()
+  trackPointsForm.reset()
   formFile.value = null
   parsedFileGeometry.value = null
   formFileParsing.value = false
@@ -1252,6 +1266,7 @@ function pointDescription(entry: KmzPointEntry): string {
 function resetForm(kind: 'track' | 'point' = 'track'): void {
   localParseSeq += 1
   pointForm.reset()
+  trackPointsForm.reset()
   clearPointMedia()
   clearFilePhotoCandidates()
   clearAllPhotoCandidates()
@@ -1274,6 +1289,11 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
   formFileHasLine.value = true
   formError.value = null
   formSemanticOnly.value = false
+  photosOpen.value = true
+  trackPointsOpen.value = true
+  publishedTrackFeature.value = null
+  trackPublishedPoints.value = 0
+  trackPublishedForks.value = 0
 }
 
 /** Показать открытую секцию формы: в полном экране — прокрутить левую панель. */
@@ -1297,17 +1317,21 @@ function revealFieldEditor(): void {
 /** Закончилась анимация привлечения внимания к секции формы. */
 function onFormAttentionEnd(): void {
   formHighlighted.value = false
-  pointFormAttention.value = false
+  openFormAttention.value = false
 }
 
 function openCreateForm(): void {
   if (isGeoBanned.value) return
   formMode.value = 'create'
   editingId.value = null
-  pointFormAttention.value = false
+  openFormAttention.value = false
   resetForm('track')
   objectSectionOpen.value = true
   formOpen.value = true
+  // Как у «Новой точки»: один раз жёлтая заливка и плавно к обычному фону.
+  void nextTick(() => {
+    openFormAttention.value = true
+  })
   revealFormSection()
 }
 
@@ -1323,9 +1347,9 @@ function openCreatePointForm(): void {
   objectSectionOpen.value = true
   formOpen.value = true
   // Один раз вспыхиваем жёлтым и плавно возвращаемся к обычному фону секции.
-  pointFormAttention.value = false
+  openFormAttention.value = false
   void nextTick(() => {
-    pointFormAttention.value = true
+    openFormAttention.value = true
   })
   revealFormSection()
 }
@@ -1333,7 +1357,7 @@ function openCreatePointForm(): void {
 function openEditForm(feature: GeoFeature): void {
   formMode.value = 'edit'
   editingId.value = feature.id
-  pointFormAttention.value = false
+  openFormAttention.value = false
   objectSectionOpen.value = true
   // Секция правки в полном экране открывается в левой колонке: фильтр и
   // экспорт сверху только отвлекают, поэтому сворачиваем их.
@@ -1365,7 +1389,7 @@ function openEditForm(feature: GeoFeature): void {
 function closeForm(): void {
   formOpen.value = false
   formHighlighted.value = false
-  pointFormAttention.value = false
+  openFormAttention.value = false
   formError.value = null
   resetForm()
 }
@@ -1526,6 +1550,22 @@ async function onFormFile(event: Event): Promise<void> {
       return
     }
 
+    // У трека из KMZ/KML тоже могут быть точки: показываем их секциями
+    // «Точки на треке», чтобы опубликовать вместе с треком (25.12.2026).
+    if (formMode.value === 'create') {
+      const entries: KmzPointEntry[] =
+        parsed.pointEntries ??
+        parsed.points.map((point) => ({
+          ...point,
+          name: '',
+          description: '',
+          photos: [],
+          audio: [],
+          video: [],
+        }))
+      trackPointsForm.setEntries(entries)
+    }
+
     const lastKey = addFilePhotoCandidates(parsed.photos)
     // Одно фото в KMZ — как раньше, подставляем сразу; при нескольких
     // ждём, пока человек отметит нужное.
@@ -1583,12 +1623,19 @@ async function submitForm(): Promise<void> {
   if (formBusy.value) return
   formError.value = null
   const isPointForm = formKind.value === 'point'
+  const isTrackCreate = !isPointForm && formMode.value === 'create'
+  const trackPoints = isTrackCreate ? trackPointsForm : null
+  const trackAlreadyPublished = publishedTrackFeature.value !== null
 
   if (formTypeCode.value === '') {
     formError.value = isPointForm ? 'Выберите тип точки' : 'Выберите тип трека'
     return
   }
-  if (formMode.value === 'create' && !formSemanticOnly.value) {
+  if (
+    formMode.value === 'create' &&
+    !formSemanticOnly.value &&
+    !trackAlreadyPublished
+  ) {
     if (formSource.value === 'file' && !formFile.value) {
       formError.value = isPointForm
         ? 'Выберите KMZ/KML-файл'
@@ -1600,7 +1647,11 @@ async function submitForm(): Promise<void> {
       return
     }
   }
-  if (!formSemanticOnly.value && formSource.value === 'file') {
+  if (
+    !trackAlreadyPublished &&
+    !formSemanticOnly.value &&
+    formSource.value === 'file'
+  ) {
     if (formFileParsing.value) {
       formError.value = 'Файл ещё читается — подожди немного'
       return
@@ -1630,82 +1681,147 @@ async function submitForm(): Promise<void> {
       return
     }
   }
-
-  const payload: GeoTrackPayload = {
-    typeCode: formTypeCode.value,
-    description: formDescription.value,
-  }
-  if (!formSemanticOnly.value) {
-    if (formSource.value === 'file') {
-      if (isPointForm) {
-        const entry = selectedPointEntry.value
-        if (entry) {
-          // На сервер едет только выбранная точка; медиа остаются в браузере.
-          payload.file = new File([buildPointKml(entry)], 'point.kml', {
-            type: 'application/vnd.google-earth.kml+xml',
-          })
-          payload.sourceFormat =
-            parsedFileGeometry.value?.format ?? 'kml'
-        }
-      } else if (parsedFileGeometry.value !== null) {
-        // Геометрию уже разобрал браузер: на сервер едет только она.
-        const segments = lineSegmentsOf(parsedFileGeometry.value)
-        payload.file = new File(
-          [buildTrackKml(segments)],
-          'track.kml',
-          { type: 'application/vnd.google-earth.kml+xml' },
-        )
-        payload.sourceFormat = parsedFileGeometry.value.format
-      } else if (formFile.value) {
-        payload.file = formFile.value
-        if (/\.gpx$/i.test(formFile.value.name)) payload.sourceFormat = 'gpx'
-      }
-    } else if (formLink.value.trim() !== '') {
-      payload.nakarteUrl = formLink.value
+  if (trackPoints !== null) {
+    if (trackPoints.duplicateChecking) {
+      formError.value = 'Проверяю, нет ли точек на карте — подожди немного'
+      return
+    }
+    if (trackPoints.duplicateCheckError !== null) {
+      formError.value = trackPoints.duplicateCheckError
+      return
     }
   }
 
-  // У точки с аудио/видео фото не добавляется даже из ручных кандидатов.
-  if (!pointHasAudioVideo.value) {
-    const selected =
-      photoCandidates.value.find(
-        (candidate) => candidate.key === selectedPhotoKey.value,
-      ) ?? null
-    if (selected && selected.kind !== 'existing') {
-      try {
-        let uploadFile: File | null = null
-        if (selected.prepared && selected.file) {
-          uploadFile = selected.file
-        } else if (selected.file) {
-          const square = await toSquarePhoto(selected.file)
-          uploadFile = new File([square], selected.name, {
-            type: 'image/jpeg',
-          })
+  let payload: GeoTrackPayload | null = null
+  if (!trackAlreadyPublished) {
+    payload = {
+      typeCode: formTypeCode.value,
+      description: formDescription.value,
+    }
+    if (!formSemanticOnly.value) {
+      if (formSource.value === 'file') {
+        if (isPointForm) {
+          const entry = selectedPointEntry.value
+          if (entry) {
+            // На сервер едет только выбранная точка; медиа остаются в браузере.
+            payload.file = new File([buildPointKml(entry)], 'point.kml', {
+              type: 'application/vnd.google-earth.kml+xml',
+            })
+            payload.sourceFormat =
+              parsedFileGeometry.value?.format ?? 'kml'
+          }
+        } else if (parsedFileGeometry.value !== null) {
+          // Геометрию уже разобрал браузер: на сервер едет только она.
+          const segments = lineSegmentsOf(parsedFileGeometry.value)
+          payload.file = new File(
+            [buildTrackKml(segments)],
+            'track.kml',
+            { type: 'application/vnd.google-earth.kml+xml' },
+          )
+          payload.sourceFormat = parsedFileGeometry.value.format
+        } else if (formFile.value) {
+          payload.file = formFile.value
+          if (/\.gpx$/i.test(formFile.value.name)) payload.sourceFormat = 'gpx'
         }
-        if (uploadFile) payload.photos = [uploadFile]
-      } catch (error) {
-        formError.value =
-          error instanceof Error ? error.message : 'Не удалось подготовить фото'
-        return
+      } else if (formLink.value.trim() !== '') {
+        payload.nakarteUrl = formLink.value
       }
-    } else if (!selected) {
-      const existing = photoCandidates.value.find(
-        (candidate) => candidate.kind === 'existing',
-      )
-      if (existing?.existingId) {
-        payload.removePhotoIds = [existing.existingId]
+    }
+
+    // У точки с аудио/видео фото не добавляется даже из ручных кандидатов.
+    if (!pointHasAudioVideo.value) {
+      const selected =
+        photoCandidates.value.find(
+          (candidate) => candidate.key === selectedPhotoKey.value,
+        ) ?? null
+      if (selected && selected.kind !== 'existing') {
+        try {
+          let uploadFile: File | null = null
+          if (selected.prepared && selected.file) {
+            uploadFile = selected.file
+          } else if (selected.file) {
+            const square = await toSquarePhoto(selected.file)
+            uploadFile = new File([square], selected.name, {
+              type: 'image/jpeg',
+            })
+          }
+          if (uploadFile) payload.photos = [uploadFile]
+        } catch (error) {
+          formError.value =
+            error instanceof Error
+              ? error.message
+              : 'Не удалось подготовить фото'
+          return
+        }
+      } else if (!selected) {
+        const existing = photoCandidates.value.find(
+          (candidate) => candidate.kind === 'existing',
+        )
+        if (existing?.existingId) {
+          payload.removePhotoIds = [existing.existingId]
+        }
       }
     }
   }
 
   formBusy.value = true
   try {
-    const saved =
-      formMode.value === 'create'
-        ? formKind.value === 'point'
-          ? await createGeoObjectPoint(payload)
-          : await createGeoObjectTrack(payload)
-        : await updateGeoObjectTrack(editingId.value!, payload)
+    if (formMode.value === 'create') {
+      if (isPointForm) {
+        const saved = await createGeoObjectPoint(payload!)
+        formOpen.value = false
+        resetForm()
+        selectedFeature.value = saved
+        focusFeature.value = saved
+        actionNotice.value = null
+        void loadMessages(saved.id)
+        await loadObjects()
+        return
+      }
+
+      // Трек и его точки/развилки публикуются вместе. Трек создаётся
+      // первым; при частичном сбое он остаётся опубликованным и повтор
+      // отправляет только оставшиеся секции.
+      let savedTrack = publishedTrackFeature.value
+      if (!savedTrack) {
+        savedTrack = await createGeoObjectTrack(payload!)
+        publishedTrackFeature.value = savedTrack
+      }
+      const result =
+        trackPoints !== null
+          ? await trackPoints.publishRemaining(savedTrack.id)
+          : { points: [], forks: 0, error: null }
+      trackPublishedPoints.value += result.points.length
+      trackPublishedForks.value += result.forks
+      if (result.error !== null) {
+        formError.value =
+          `Трек опубликован. Опубликовано точек: ${trackPublishedPoints.value}, ` +
+          `развилок: ${trackPublishedForks.value}. ` +
+          `Не удалось сохранить следующую: ${result.error}`
+        selectedFeature.value = savedTrack
+        focusFeature.value = savedTrack
+        actionNotice.value = null
+        void loadMessages(savedTrack.id)
+        await loadObjects()
+        return
+      }
+
+      const points = trackPublishedPoints.value
+      const forks = trackPublishedForks.value
+      formOpen.value = false
+      resetForm()
+      selectedFeature.value = savedTrack
+      focusFeature.value = savedTrack
+      actionNotice.value =
+        points + forks > 0
+          ? `Опубликовано: трек, точек — ${points}, развилок — ${forks}.`
+          : null
+      void loadMessages(savedTrack.id)
+      await loadObjects()
+      return
+    }
+
+    const saved = await updateGeoObjectTrack(editingId.value!, payload!)
     formOpen.value = false
     resetForm()
     selectedFeature.value = saved
@@ -1796,9 +1912,33 @@ const pointForm = useGeoPointCreateForm({
   onPublished: onPointsPublished,
   findExistingPoints: findExistingPointsForDrafts,
 })
+/** Секции точек трека в форме «Новый трек» (25.12.2026). */
+const trackPointsForm = useGeoTrackPointsForm({
+  findExistingPoints: findExistingPointsForDrafts,
+  getSourceFile: () => formFile.value,
+  getSourceFormat: () => parsedFileGeometry.value?.format ?? 'kml',
+})
 /** Для карты: черновые точки и раскрытая секция. */
 const draftPoints = computed(() => pointForm.draftPoints)
 const draftActiveIndex = computed(() => pointForm.draftActiveIndex)
+/** На главной карте — точки того черновика, чья форма сейчас открыта. */
+const mapDraftPoints = computed(() =>
+  formOpen.value && formKind.value === 'track' && formMode.value === 'create'
+    ? trackPointsForm.markers
+    : draftPoints.value,
+)
+const mapDraftActiveIndex = computed(() =>
+  formOpen.value && formKind.value === 'track' && formMode.value === 'create'
+    ? trackPointsForm.activeIndex
+    : draftActiveIndex.value,
+)
+function onDraftPointClick(index: number): void {
+  if (formOpen.value && formKind.value === 'track' && formMode.value === 'create') {
+    trackPointsForm.openPoint(index)
+    return
+  }
+  pointForm.openPoint(index)
+}
 
 async function approveSelected(): Promise<void> {
   const feature = selectedFeature.value
@@ -1992,7 +2132,7 @@ async function closeRiddleSelected(): Promise<void> {
           fullscreen ? 'p-3' : 'p-4',
           {
             'geo-attention-blink': formHighlighted,
-            'geo-open-attention': pointFormAttention,
+            'geo-open-attention': openFormAttention,
           },
         ]"
         data-test="geo-object-section"
@@ -2081,13 +2221,22 @@ async function closeRiddleSelected(): Promise<void> {
         Объект утверждён: доступны тип, описание и фото. Геометрия не
         меняется, имя меняется вместе с типом.
       </p>
+      <p
+        v-if="publishedTrackFeature"
+        class="rounded-xl border border-emerald-500/60 bg-emerald-50 p-2 text-xs text-emerald-900"
+        data-test="geo-form-track-published-hint"
+      >
+        Трек уже опубликован — осталось опубликовать оставшиеся точки и
+        развилки.
+      </p>
 
       <div class="grid gap-3 md:grid-cols-2">
         <label class="flex flex-col gap-1 text-sm text-muted">
           {{ formKind === 'point' ? 'Тип точки' : 'Тип трека' }}
           <select
             v-model="formTypeCode"
-            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
+            :disabled="publishedTrackFeature !== null"
+            class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary disabled:opacity-60"
             data-test="geo-form-type"
           >
             <option
@@ -2105,9 +2254,10 @@ async function closeRiddleSelected(): Promise<void> {
         Описание
         <textarea
           v-model="formDescription"
+          :disabled="publishedTrackFeature !== null"
           rows="3"
           maxlength="5000"
-          class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
+          class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary disabled:opacity-60"
           data-test="geo-form-description"
           @input="formDescriptionFromPoint = false"
         />
@@ -2115,6 +2265,7 @@ async function closeRiddleSelected(): Promise<void> {
 
       <fieldset
         v-if="!formSemanticOnly"
+        :disabled="publishedTrackFeature !== null"
         class="flex flex-col gap-2 text-sm text-text"
         data-test="geo-form-source"
       >
@@ -2352,68 +2503,130 @@ async function closeRiddleSelected(): Promise<void> {
         class="flex flex-col gap-2 text-sm"
         data-test="geo-form-photos-block"
       >
-        <span class="text-muted">Фото</span>
-        <span class="text-xs text-muted">
-          Можно добавить несколько, но выбрать нужно одно
-        </span>
-        <div
-          v-if="photoCandidates.length > 0"
-          class="flex flex-wrap gap-2"
-          data-test="geo-form-photo-candidates"
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+          :aria-expanded="photosOpen"
+          data-test="geo-form-photos-toggle"
+          @click="photosOpen = !photosOpen"
         >
-          <label
-            v-for="(photo, index) in photoCandidates"
-            :key="photo.key"
-            class="relative inline-flex max-w-full cursor-pointer flex-col items-center gap-1 rounded-xl border p-1.5"
-            :class="
-              selectedPhotoKey === photo.key
-                ? 'border-primary bg-primary/5'
-                : 'border-border'
-            "
-            :data-test="`geo-form-photo-candidate-${index}`"
+          <span class="text-muted">Фото</span>
+          <span class="text-xs text-muted" aria-hidden="true">
+            {{ photosOpen ? '▾' : '▸' }}
+          </span>
+        </button>
+        <template v-if="photosOpen">
+          <span class="text-xs text-muted">
+            Можно добавить несколько, но выбрать нужно одно
+          </span>
+          <div
+            v-if="photoCandidates.length > 0"
+            class="flex flex-wrap gap-2"
+            data-test="geo-form-photo-candidates"
           >
-            <input
-              type="checkbox"
-              class="sr-only"
-              :checked="selectedPhotoKey === photo.key"
-              :data-test="`geo-form-photo-check-${index}`"
-              @change="onCandidateChange(photo, $event)"
-            />
-            <span
-              class="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border text-xs font-bold"
+            <label
+              v-for="(photo, index) in photoCandidates"
+              :key="photo.key"
+              class="relative inline-flex max-w-full cursor-pointer flex-col items-center gap-1 rounded-xl border p-1.5"
               :class="
                 selectedPhotoKey === photo.key
-                  ? 'border-primary bg-primary text-white'
-                  : 'border-border bg-surface/90 text-transparent'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border'
               "
-              aria-hidden="true"
+              :data-test="`geo-form-photo-candidate-${index}`"
             >
-              ✓
-            </span>
-            <img
-              :src="photo.src"
-              :alt="photo.name"
-              class="h-20 w-20 rounded object-cover"
+              <input
+                type="checkbox"
+                class="sr-only"
+                :checked="selectedPhotoKey === photo.key"
+                :data-test="`geo-form-photo-check-${index}`"
+                @change="onCandidateChange(photo, $event)"
+              />
+              <span
+                class="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border text-xs font-bold"
+                :class="
+                  selectedPhotoKey === photo.key
+                    ? 'border-primary bg-primary text-white'
+                    : 'border-border bg-surface/90 text-transparent'
+                "
+                aria-hidden="true"
+              >
+                ✓
+              </span>
+              <!-- Подписи под миниатюрами нет: имя остаётся только в alt. -->
+              <img
+                :src="photo.src"
+                :alt="photo.name"
+                class="h-20 w-20 rounded object-cover"
+              />
+            </label>
+          </div>
+          <label
+            class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
+            data-test="geo-form-photos-button"
+          >
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              class="sr-only"
+              data-test="geo-form-photos"
+              @change="onFormPhotos"
             />
-            <span class="max-w-24 break-all text-xs text-muted">
-              {{ photo.kind === 'file' ? `Из KMZ: ${photo.name}` : photo.name }}
-            </span>
+            Добавить фото
           </label>
-        </div>
-        <label
-          class="inline-flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-primary px-3 py-2 text-sm font-semibold text-primary transition-colors hover:bg-primary/5"
-          data-test="geo-form-photos-button"
+        </template>
+      </div>
+
+      <!--
+        Точки, которые пришли вместе с треком (KMZ/KML). Каждая — секция
+        как в «Новой точке»; первым типом предлагается «Развилка».
+        Показываем только у нового трека: при правке геометрия меняется
+        отдельно.
+      -->
+      <div
+        v-if="
+          formKind === 'track' &&
+          formMode === 'create' &&
+          trackPointsForm.drafts.length > 0
+        "
+        class="flex flex-col gap-2 text-sm"
+        data-test="geo-track-points-section"
+      >
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+          :aria-expanded="trackPointsOpen"
+          data-test="geo-track-points-toggle"
+          @click="trackPointsOpen = !trackPointsOpen"
         >
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            class="sr-only"
-            data-test="geo-form-photos"
-            @change="onFormPhotos"
+          <span class="text-muted">
+            Точки на треке ({{ trackPointsForm.drafts.length }})
+          </span>
+          <span class="text-xs text-muted" aria-hidden="true">
+            {{ trackPointsOpen ? '▾' : '▸' }}
+          </span>
+        </button>
+        <template v-if="trackPointsOpen">
+          <p
+            v-if="trackPointsForm.duplicateChecking"
+            class="text-xs text-muted"
+            data-test="geo-form-track-points-checking"
+          >
+            Проверяю, нет ли точек на карте…
+          </p>
+          <p
+            v-if="trackPointsForm.duplicateCheckError"
+            class="text-xs text-danger"
+            data-test="geo-form-track-points-check-error"
+          >
+            {{ trackPointsForm.duplicateCheckError }}
+          </p>
+          <GeoTrackPointsForm
+            :form="trackPointsForm"
+            :point-types="pointTypes"
           />
-          Добавить фото
-        </label>
+        </template>
       </div>
 
       <p
@@ -2519,15 +2732,15 @@ async function closeRiddleSelected(): Promise<void> {
           :features="features"
           :focus="focusFeature"
           :focus-point="pointFocus"
-          :draft-points="draftPoints"
-          :draft-active-index="draftActiveIndex"
+          :draft-points="mapDraftPoints"
+          :draft-active-index="mapDraftActiveIndex"
           :fullscreen="fullscreen"
           :initial-view="initialView"
           :selected="selectedFeature"
           @bbox-change="onBboxChange"
           @view-change="onViewChange"
           @select="onSelect"
-          @draft-point-click="pointForm.openPoint"
+          @draft-point-click="onDraftPointClick"
           @toggle-fullscreen="toggleFullscreen"
         />
         <p
