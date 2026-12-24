@@ -33,6 +33,10 @@ const props = withDefaults(
     focus?: GeoFeature | null
     /** Точка из выбранной записи KMZ/KML: центрируем карту на ней. */
     focusPoint?: { lat: number; lng: number } | null
+    /** Черновые точки формы «Новая точка»: красные шарики на карте. */
+    draftPoints?: { lat: number; lng: number }[]
+    /** Индекс раскрытой секции черновой точки; `null` — все свёрнуты. */
+    draftActiveIndex?: number | null
     /** Развёрнута ли карта страницей на весь экран. */
     fullscreen?: boolean
     /** Восстановленный центр и зум из состояния «Троп». */
@@ -43,6 +47,8 @@ const props = withDefaults(
   {
     focus: null,
     focusPoint: null,
+    draftPoints: () => [],
+    draftActiveIndex: null,
     fullscreen: false,
     initialView: null,
     selected: null,
@@ -65,6 +71,8 @@ const container = ref<HTMLDivElement | null>(null)
 /** Карта и слой объектов — не реактивные значения, обычные переменные setup. */
 let map: L.Map | null = null
 let featureLayer: L.LayerGroup | null = null
+/** Черновые точки из KMZ: отдельный слой, чтобы не смешивать с объектами. */
+let draftLayer: L.LayerGroup | null = null
 
 /** Атрибуция обязательна при использовании чужих тайлов. */
 const OSM_ATTRIBUTION =
@@ -130,6 +138,57 @@ function focusOn(feature: GeoFeature | null | undefined): void {
 function focusOnPoint(point: { lat: number; lng: number } | null | undefined): void {
   if (!map || !point) return
   map.setView([point.lat, point.lng], Math.max(map.getZoom(), 14))
+}
+
+/**
+ * Черновые точки формы «Новая точка» (24.12.2026).
+ *
+ * Все точки из KMZ — красные шарики; активная секция обводится янтарным
+ * кольцом. Слой не перехватывает клики: картой по-прежнему пользуются как
+ * обычно, а точки пока только подсказывают, где они лежат.
+ */
+function drawDraftPoints(): void {
+  if (!draftLayer) return
+  draftLayer.clearLayers()
+  for (const [index, point] of props.draftPoints.entries()) {
+    const active = index === props.draftActiveIndex
+    const marker = L.circleMarker([point.lat, point.lng], {
+      radius: active ? 9 : 7,
+      color: active ? '#f59e0b' : '#ffffff',
+      weight: active ? 3 : 2,
+      fillColor: '#ef4444',
+      fillOpacity: 0.95,
+      interactive: false,
+    })
+    marker.addTo(draftLayer)
+  }
+}
+
+/** Показать сразу все точки из KMZ: после загрузки файла карта под них подстраивается. */
+function fitDraftPoints(): void {
+  if (!map || props.draftPoints.length === 0) return
+  if (props.draftPoints.length === 1) {
+    const only = props.draftPoints[0]!
+    map.setView([only.lat, only.lng], Math.max(map.getZoom(), 14))
+    return
+  }
+  map.fitBounds(
+    L.latLngBounds(props.draftPoints.map((point) => [point.lat, point.lng])),
+    { padding: [24, 24], maxZoom: 14 },
+  )
+}
+
+/**
+ * Подвести карту к точке раскрытой секции, не меняя зум: так остальные
+ * красные точки из KMZ не уезжают за край окна, а активная оказывается в
+ * центре. Зум после загрузки файла уже подобрал `fitDraftPoints`.
+ */
+function focusDraftPoint(): void {
+  const index = props.draftActiveIndex
+  if (!map || index === null) return
+  const point = props.draftPoints[index]
+  if (!point) return
+  map.setView([point.lat, point.lng], map.getZoom())
 }
 
 /**
@@ -300,9 +359,11 @@ onMounted(() => {
     .addTo(map)
 
   featureLayer = L.layerGroup().addTo(map)
+  draftLayer = L.layerGroup().addTo(map)
 
   map.on('moveend', emitBbox)
   drawFeatures()
+  drawDraftPoints()
   emitBbox()
   focusOn(props.focus)
   focusOnPoint(props.focusPoint)
@@ -312,12 +373,18 @@ onBeforeUnmount(() => {
   map?.remove()
   map = null
   featureLayer = null
+  draftLayer = null
 })
 
 watch(
   () => props.fullscreen,
   () => {
-    void nextTick(() => map?.invalidateSize())
+    void nextTick(() => {
+      map?.invalidateSize()
+      // После смены размера карты черновые точки из KMZ снова показываем
+      // все: иначе при входе в полный экран они уезжают под левую панель.
+      if (props.draftPoints.length > 0) fitDraftPoints()
+    })
   },
 )
 
@@ -339,6 +406,20 @@ watch(
 watch(
   () => props.focusPoint,
   (point) => focusOnPoint(point),
+)
+
+watch(
+  [() => props.draftPoints, () => props.draftActiveIndex],
+  ([points, activeIndex], [oldPoints, oldActiveIndex]) => {
+    drawDraftPoints()
+    // Новый набор точек (загрузка KMZ или частичная публикация) — показываем
+    // все точки. Смена только активной секции — подводим карту к её точке.
+    if (points !== oldPoints) {
+      fitDraftPoints()
+      return
+    }
+    if (activeIndex !== oldActiveIndex) focusDraftPoint()
+  },
 )
 </script>
 

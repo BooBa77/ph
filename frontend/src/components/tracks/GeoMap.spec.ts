@@ -29,6 +29,8 @@ const leaflet = vi.hoisted(() => {
     getZoom: vi.fn(() => 6),
     invalidateSize: vi.fn(),
     remove: vi.fn(),
+    setView: vi.fn(),
+    fitBounds: vi.fn(),
   }
 
   const layerGroup = {
@@ -92,6 +94,7 @@ const leaflet = vi.hoisted(() => {
 
   const layersControl = { addTo: vi.fn() }
   const divIcon = vi.fn((options: unknown) => ({ options }))
+  const latLngBounds = vi.fn((points: unknown) => ({ points }))
 
   const L = {
     map: vi.fn(() => map),
@@ -104,6 +107,7 @@ const leaflet = vi.hoisted(() => {
     marker,
     polyline,
     divIcon,
+    latLngBounds,
   }
 
   return {
@@ -489,5 +493,56 @@ describe('GeoMap', () => {
       clearBefore,
     )
     expect(leaflet.marker).toHaveBeenCalledTimes(1)
+  })
+
+  it('черновые точки из KMZ — красные шарики, активная секция ведёт карту к точке', async () => {
+    const wrapper = mount(GeoMap, {
+      props: {
+        features: [],
+        draftPoints: [
+          { lat: 10.3, lng: 60.3 },
+          { lat: 10.4, lng: 60.4 },
+        ],
+        draftActiveIndex: 0,
+      },
+    })
+
+    const draftCalls = (
+      leaflet.circleMarker.mock.calls as Array<
+        [unknown, Record<string, unknown>]
+      >
+    ).filter((call) => call[1].fillColor === '#ef4444')
+    expect(draftCalls).toHaveLength(2)
+    expect(draftCalls[0]?.[0]).toEqual([10.3, 60.3])
+    expect(draftCalls[0]?.[1]).toMatchObject({
+      color: '#f59e0b',
+      radius: 9,
+      interactive: false,
+    })
+    expect(draftCalls[1]?.[1]).toMatchObject({
+      color: '#ffffff',
+      radius: 7,
+    })
+
+    await wrapper.setProps({ draftActiveIndex: 1 })
+    expect(leaflet.map.setView).toHaveBeenCalledWith([10.4, 60.4], 6)
+    expect(leaflet.map.fitBounds).not.toHaveBeenCalled()
+
+    // Новый набор точек (загрузка файла) — карта показывает все сразу.
+    await wrapper.setProps({
+      draftPoints: [
+        { lat: 11, lng: 61 },
+        { lat: 12, lng: 62 },
+        { lat: 13, lng: 63 },
+      ],
+    })
+    expect(leaflet.map.fitBounds).toHaveBeenCalled()
+
+    // Смена размера карты (полный экран) снова показывает все черновые точки.
+    const fitCalls = leaflet.map.fitBounds.mock.calls.length
+    await wrapper.setProps({ fullscreen: true })
+    await flushPromises()
+    expect(leaflet.map.invalidateSize).toHaveBeenCalled()
+    expect(leaflet.map.fitBounds.mock.calls.length).toBe(fitCalls + 1)
   })
 })
