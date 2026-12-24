@@ -63,6 +63,7 @@ const emit = defineEmits<{
     zoom: number
   }): void
   (event: 'select', feature: GeoFeature): void
+  (event: 'draft-point-click', index: number): void
   (event: 'toggle-fullscreen'): void
 }>()
 
@@ -143,23 +144,31 @@ function focusOnPoint(point: { lat: number; lng: number } | null | undefined): v
 /**
  * Черновые точки формы «Новая точка» (24.12.2026).
  *
- * Все точки из KMZ — красные шарики; активная секция обводится янтарным
- * кольцом. Слой не перехватывает клики: картой по-прежнему пользуются как
- * обычно, а точки пока только подсказывают, где они лежат.
+ * Все точки из KMZ — красные шарики с номером секции: по нему секция и
+ * шарик находят друг друга. Активная секция обведена янтарным кольцом, клик
+ * по шарику открывает соответствующую секцию. Точки кликабельны, поэтому
+ * событие уходит на страницу.
  */
 function drawDraftPoints(): void {
   if (!draftLayer) return
   draftLayer.clearLayers()
   for (const [index, point] of props.draftPoints.entries()) {
     const active = index === props.draftActiveIndex
-    const marker = L.circleMarker([point.lat, point.lng], {
-      radius: active ? 9 : 7,
-      color: active ? '#f59e0b' : '#ffffff',
-      weight: active ? 3 : 2,
-      fillColor: '#ef4444',
-      fillOpacity: 0.95,
-      interactive: false,
+    const number = index + 1
+    const icon = L.divIcon({
+      className: 'geo-draft-icon',
+      html: `<span class="geo-draft-marker${
+        active ? ' is-active' : ''
+      }">${number}</span>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
     })
+    const marker = L.marker([point.lat, point.lng], {
+      icon,
+      title: `Точка ${number}`,
+      keyboard: true,
+    })
+    marker.on('click', () => emit('draft-point-click', index))
     marker.addTo(draftLayer)
   }
 }
@@ -452,6 +461,35 @@ watch(
 </template>
 
 <style>
+/* Черновые точки «Новой точки»: красный шарик с номером секции (24.12.2026). */
+.geo-draft-icon {
+  background: transparent;
+  border: none;
+}
+
+.geo-draft-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #ffffff;
+  border-radius: 9999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+}
+
+.geo-draft-marker.is-active {
+  border-color: #f59e0b;
+  box-shadow:
+    0 0 0 3px rgb(245 158 11 / 0.45),
+    0 1px 3px rgb(0 0 0 / 0.35);
+}
+
 /* Выбранный объект: красная мигающая подсветка поверх карты (19.12.2026). */
 .geo-selected-pulse,
 .geo-selected-line {

@@ -2469,6 +2469,7 @@ async function closeRiddleSelected(): Promise<void> {
           @bbox-change="onBboxChange"
           @view-change="onViewChange"
           @select="onSelect"
+          @draft-point-click="pointForm.openPoint"
           @toggle-fullscreen="toggleFullscreen"
         />
         <p

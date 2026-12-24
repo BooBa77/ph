@@ -409,19 +409,36 @@ function isCoordinateLine(line: string): boolean {
  * `desc_gen`, а оставшиеся строки-метки с координатами убираем, если среди
  * них есть хотя бы одна служебная метка — так не пострадает обычное описание
  * из одной строки координат.
+ *
+ * Важно: Locus кладёт текст человека внутрь того же блока `desc_gen`, между
+ * маркерами `desc_user:start` и `desc_user:end`. Поэтому сначала вынимаем
+ * `desc_user`, а уже потом вырезаем `desc_gen`: иначе описания точек из
+ * настоящих треков пропадали бы вместе со служебной таблицей.
  */
 function htmlToText(raw: string): string {
-  let text = raw
-    .trim()
-    .replace(
-      /<!--\s*desc_gen:start\s*-->[\s\S]*?<!--\s*desc_gen:end\s*-->/gi,
-      '',
-    )
-  const cdata = [...text.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)]
-    .map((match) => match[1] ?? '')
+  let text = raw.trim()
+
+  const userBlocks = [
+    ...text.matchAll(
+      /<!--\s*desc_user:start\s*-->([\s\S]*?)<!--\s*desc_user:end\s*-->/gi,
+    ),
+  ].map((match) => match[1] ?? '')
+
+  text = text.replace(
+    /<!--\s*desc_gen:start\s*-->[\s\S]*?<!--\s*desc_gen:end\s*-->/gi,
+    '',
+  )
+
+  const unwrap = (value: string): string => {
+    const cdata = [...value.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)]
+      .map((match) => match[1] ?? '')
+      .join('\n')
+    return cdata !== '' ? cdata : decodeXml(value)
+  }
+
+  text = [unwrap(text), ...userBlocks.map(unwrap)]
+    .filter((part) => part.trim() !== '')
     .join('\n')
-  if (cdata !== '') text = cdata
-  else text = decodeXml(text)
   text = text
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')

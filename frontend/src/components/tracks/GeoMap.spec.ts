@@ -495,7 +495,7 @@ describe('GeoMap', () => {
     expect(leaflet.marker).toHaveBeenCalledTimes(1)
   })
 
-  it('черновые точки из KMZ — красные шарики, активная секция ведёт карту к точке', async () => {
+  it('черновые точки из KMZ — красные шарики с номером, клик открывает секцию', async () => {
     const wrapper = mount(GeoMap, {
       props: {
         features: [],
@@ -507,22 +507,26 @@ describe('GeoMap', () => {
       },
     })
 
-    const draftCalls = (
-      leaflet.circleMarker.mock.calls as Array<
-        [unknown, Record<string, unknown>]
-      >
-    ).filter((call) => call[1].fillColor === '#ef4444')
-    expect(draftCalls).toHaveLength(2)
-    expect(draftCalls[0]?.[0]).toEqual([10.3, 60.3])
-    expect(draftCalls[0]?.[1]).toMatchObject({
-      color: '#f59e0b',
-      radius: 9,
-      interactive: false,
-    })
-    expect(draftCalls[1]?.[1]).toMatchObject({
-      color: '#ffffff',
-      radius: 7,
-    })
+    const draftIcons = leaflet.divIcon.mock.calls.map(
+      (call) => call[0] as { html: string },
+    )
+    expect(draftIcons).toHaveLength(2)
+    expect(draftIcons[0]?.html).toContain('geo-draft-marker is-active')
+    expect(draftIcons[0]?.html).toContain('>1<')
+    expect(draftIcons[1]?.html).toContain('geo-draft-marker')
+    expect(draftIcons[1]?.html).not.toContain('is-active')
+    expect(draftIcons[1]?.html).toContain('>2<')
+    expect(leaflet.marker).toHaveBeenCalledWith(
+      [10.3, 60.3],
+      expect.objectContaining({ title: 'Точка 1' }),
+    )
+    expect(leaflet.circleMarker).not.toHaveBeenCalled()
+
+    const draftMarker = leaflet.marker.mock.results[1]?.value as {
+      handler: null | (() => void)
+    }
+    draftMarker.handler?.()
+    expect(wrapper.emitted('draft-point-click')?.[0]).toEqual([1])
 
     await wrapper.setProps({ draftActiveIndex: 1 })
     expect(leaflet.map.setView).toHaveBeenCalledWith([10.4, 60.4], 6)

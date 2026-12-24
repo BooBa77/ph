@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import type { GeoPointCreateFormApi } from '@/components/tracks/useGeoPointCreateForm'
+import { SKIP_TYPE_CODE } from '@/components/tracks/useGeoPointCreateForm'
 import type { GeoType } from '@/types/geo'
 
 /**
@@ -19,6 +20,38 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (event: 'close'): void }>()
+
+/**
+ * Подпись статуса секции: не общее «Тип задан», а выбранный тип из
+ * справочника; у пропущенной точки — «Пропустить».
+ */
+function statusLabel(draft: { typeCode: string }): string {
+  if (draft.typeCode === '') return 'Тип не задан'
+  if (draft.typeCode === SKIP_TYPE_CODE) return 'Пропустить'
+  return (
+    props.pointTypes.find((type) => type.code === draft.typeCode)?.name ??
+    draft.typeCode
+  )
+}
+
+/** Цвет секции: жёлтая без типа, зелёная с типом, красная пропущенная. */
+function sectionClass(draft: { typeCode: string }): string {
+  if (draft.typeCode === SKIP_TYPE_CODE) return 'border-red-400 bg-red-50'
+  if (draft.typeCode === '') return 'border-amber-400 bg-amber-50'
+  return 'border-emerald-500 bg-emerald-50'
+}
+
+function sectionBodyClass(draft: { typeCode: string }): string {
+  if (draft.typeCode === SKIP_TYPE_CODE) return 'border-red-300 bg-red-50/70'
+  if (draft.typeCode === '') return 'border-amber-300 bg-amber-50/70'
+  return 'border-emerald-300 bg-emerald-50/70'
+}
+
+function statusClass(draft: { typeCode: string }): string {
+  if (draft.typeCode === SKIP_TYPE_CODE) return 'text-red-900'
+  if (draft.typeCode === '') return 'text-amber-900'
+  return 'text-emerald-900'
+}
 </script>
 
 <template>
@@ -84,13 +117,23 @@ const emit = defineEmits<{ (event: 'close'): void }>()
           сайт nakarte.me
         </a>
       </div>
-      <span v-if="form.source === 'file'" class="text-xs text-muted">
-        {{
-          form.sourceFile
-            ? `Файл: ${form.sourceFile.name}`
-            : 'Файл не выбран'
-        }}
-      </span>
+
+      <!-- Имя файла + количество точек в одну строку -->
+      <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted">
+        <span v-if="form.source === 'file'" data-test="geo-form-file-name">
+          {{
+            form.sourceFile
+              ? `Файл: ${form.sourceFile.name}`
+              : 'Файл не выбран'
+          }}
+        </span>
+        <span
+          v-if="form.pointDrafts.length > 0"
+          data-test="geo-form-points-count"
+        >
+          Точек в источнике: {{ form.pointDrafts.length }}.
+        </span>
+      </div>
 
       <p
         v-if="form.fileParsing"
@@ -108,18 +151,6 @@ const emit = defineEmits<{ (event: 'close'): void }>()
       </p>
     </fieldset>
 
-    <p
-      v-if="form.pointDrafts.length > 0"
-      class="text-xs text-muted"
-      data-test="geo-form-points-count"
-    >
-      Точек в источнике: {{ form.pointDrafts.length }}.
-      <template v-if="form.untypedCount > 0">
-        Без типа: {{ form.untypedCount }} — раскрой секцию и выбери тип.
-      </template>
-      <template v-else>Типы у всех точек заданы.</template>
-    </p>
-
     <div
       v-if="form.pointDrafts.length > 0"
       class="flex flex-col gap-2"
@@ -129,13 +160,15 @@ const emit = defineEmits<{ (event: 'close'): void }>()
         v-for="(draft, index) in form.pointDrafts"
         :key="draft.key"
         class="overflow-hidden rounded-xl border"
-        :class="
-          draft.typeCode === ''
-            ? 'border-amber-400 bg-amber-50'
-            : 'border-emerald-500 bg-emerald-50'
-        "
+        :class="sectionClass(draft)"
         :data-test="`geo-form-point-${index}`"
-        :data-filled="draft.typeCode === '' ? 'false' : 'true'"
+        :data-filled="
+          draft.typeCode === ''
+            ? 'false'
+            : draft.typeCode === SKIP_TYPE_CODE
+              ? 'skipped'
+              : 'true'
+        "
       >
         <button
           type="button"
@@ -144,7 +177,8 @@ const emit = defineEmits<{ (event: 'close'): void }>()
           :data-test="`geo-form-point-toggle-${index}`"
           @click="form.activatePoint(index)"
         >
-          <span class="flex min-w-0 flex-col">
+          <!-- Имя точки + статус типа в одну строку -->
+          <span class="flex min-w-0 items-baseline gap-2">
             <span class="truncate text-sm font-semibold text-text">
               {{
                 draft.entry
@@ -153,13 +187,11 @@ const emit = defineEmits<{ (event: 'close'): void }>()
               }}
             </span>
             <span
-              class="text-xs"
-              :class="
-                draft.typeCode === '' ? 'text-amber-900' : 'text-emerald-900'
-              "
+              class="shrink-0 text-xs"
+              :class="statusClass(draft)"
               :data-test="`geo-form-point-status-${index}`"
             >
-              {{ draft.typeCode === '' ? 'Тип не задан' : 'Тип задан' }}
+              {{ statusLabel(draft) }}
             </span>
           </span>
           <span class="shrink-0 text-xs text-muted" aria-hidden="true">
@@ -170,19 +202,16 @@ const emit = defineEmits<{ (event: 'close'): void }>()
         <div
           v-if="form.draftActiveIndex === index"
           class="flex flex-col gap-3 border-t px-3 py-3"
-          :class="
-            draft.typeCode === ''
-              ? 'border-amber-300 bg-amber-50/70'
-              : 'border-emerald-300 bg-emerald-50/70'
-          "
+          :class="sectionBodyClass(draft)"
           :data-test="`geo-form-point-body-${index}`"
         >
           <label class="flex flex-col gap-1 text-sm text-muted">
             Тип точки
             <select
-              v-model="draft.typeCode"
+              :value="draft.typeCode"
               class="rounded-xl border border-border bg-field px-3 py-2 text-base text-text outline-none focus:border-primary"
               :data-test="`geo-form-point-type-${index}`"
+              @change="form.onTypeChange(draft, $event)"
             >
               <option value="">не задан</option>
               <option
@@ -192,6 +221,7 @@ const emit = defineEmits<{ (event: 'close'): void }>()
               >
                 {{ type.name }}
               </option>
+              <option :value="SKIP_TYPE_CODE">пропустить</option>
             </select>
           </label>
 
@@ -261,8 +291,7 @@ const emit = defineEmits<{ (event: 'close'): void }>()
           <div class="flex flex-col gap-2 text-sm">
             <span class="text-muted">Фото</span>
             <span class="text-xs text-muted">
-              Клик по снимку — полный размер. Отметь одно фото — оно уйдёт в
-              базу.
+              Клик по снимку — полный размер.
             </span>
             <div
               v-if="draft.photos.length > 0"
@@ -312,9 +341,6 @@ const emit = defineEmits<{ (event: 'close'): void }>()
                     ✓
                   </label>
                 </div>
-                <span class="max-w-24 break-all text-xs text-muted">
-                  {{ photo.fromKmz ? `Из KMZ: ${photo.name}` : photo.name }}
-                </span>
               </div>
             </div>
             <label

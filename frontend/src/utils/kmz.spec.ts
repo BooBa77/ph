@@ -272,6 +272,37 @@ describe('разбор KMZ в браузере', () => {
     ])
   })
 
+  it('текст desc_user внутри служебного блока Locus сохраняется в описании', async () => {
+    const kml = `<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Placemark><name>Точка 25</name>
+        <description><![CDATA[<!-- desc_gen:start -->
+        <font color="black"><table width="100%"><tr><td width="100%">
+        <!-- desc_user:start -->
+        Дубинина, развилка на козью тропу
+        <!-- desc_user:end -->
+        </td></tr><tr><td><table width="100%"><tr><td>Высота</td><td>524 m</td></tr>
+        <tr><td>Азимут</td><td>231 °</td></tr>
+        <tr><td>Точность</td><td>3,8 m</td></tr>
+        <tr><td>Создано</td><td>2026-12-20 12:06:23</td></tr></table></td></tr></table></font>
+        <!-- desc_gen:end -->]]></description>
+        <Point><coordinates>104.3313371,52.3238612</coordinates></Point></Placemark>
+      <Placemark><name>Без текста</name>
+        <description><![CDATA[<!-- desc_gen:start -->
+        <table><tr><td>Высота</td><td>530 m</td></tr></table>
+        <!-- desc_gen:end -->]]></description>
+        <Point><coordinates>104.4,52.4</coordinates></Point></Placemark>
+    </Document></kml>`
+    const file = new File([kml], 'locus-user.kml', {
+      type: 'application/vnd.google-earth.kml+xml',
+    })
+
+    const parsed = await parseKmlFile(file)
+    expect(parsed.pointEntries?.map((entry) => entry.description)).toEqual([
+      'Дубинина, развилка на козью тропу',
+      '',
+    ])
+  })
+
   it('собранный KML не округляет координаты и склеивает сегменты', () => {
     const kml = buildTrackKml([
       [

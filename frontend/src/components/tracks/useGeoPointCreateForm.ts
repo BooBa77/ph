@@ -21,6 +21,13 @@ import {
 import type { GeoFeature } from '@/types/geo'
 
 /**
+ * Псевдотип для секции «пропустить»: не уходит в справочник и на сервер,
+ * просто выключает точку из публикации. Значение с префиксом, чтобы не
+ * совпало ни с одним реальным кодом гео-типа.
+ */
+export const SKIP_TYPE_CODE = '__skip'
+
+/**
  * Состояние формы «Новая точка» (24.12.2026).
  *
  * Логика живёт в странице, а не в компоненте формы: при переключении
@@ -43,8 +50,6 @@ interface DraftPhoto {
   file?: File
   /** Ручное фото уже приведено к 400×400 на клиенте. */
   prepared: boolean
-  /** Фото пришло из KMZ (для подписи). */
-  fromKmz: boolean
   revokeUrl: boolean
 }
 
@@ -174,7 +179,6 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
         src: URL.createObjectURL(file),
         file,
         prepared: false,
-        fromKmz: true,
         revokeUrl: true,
       }
     })
@@ -281,6 +285,21 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     draftActiveIndex.value = draftActiveIndex.value === index ? null : index
   }
 
+  /** Клик по шарику на карте открывает соответствующую секцию. */
+  function openPoint(index: number): void {
+    if (index < 0 || index >= pointDrafts.value.length) return
+    draftActiveIndex.value = index
+  }
+
+  /**
+   * Смена типа точки. «Пропустить» — псевдотип: секция сразу сворачивается
+   * и краснеет, а точка не уходит на сервер.
+   */
+  function onTypeChange(draft: PointDraft, event: Event): void {
+    draft.typeCode = (event.target as HTMLSelectElement).value
+    if (draft.typeCode === SKIP_TYPE_CODE) draftActiveIndex.value = null
+  }
+
   async function onFileChange(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement
     const file = input.files?.[0] ?? null
@@ -380,7 +399,6 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
         src: preview,
         file,
         prepared: true,
-        fromKmz: false,
         revokeUrl: true,
       })
       if (firstKey === null) firstKey = key
@@ -461,8 +479,15 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
           : 'Нет точки для публикации'
       return
     }
+    const pending = pointDrafts.value.filter(
+      (draft) => !draft.published && draft.typeCode !== SKIP_TYPE_CODE,
+    )
+    if (pending.length === 0) {
+      errorMessage.value = 'Все точки пропущены — нечего публиковать'
+      return
+    }
     const untypedIndex = pointDrafts.value.findIndex(
-      (draft) => draft.typeCode === '',
+      (draft) => !draft.published && draft.typeCode === '',
     )
     if (untypedIndex >= 0) {
       draftActiveIndex.value = untypedIndex
@@ -474,7 +499,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     const created: GeoFeature[] = []
     try {
       for (const draft of [...pointDrafts.value]) {
-        if (draft.published) continue
+        if (draft.published || draft.typeCode === SKIP_TYPE_CODE) continue
         const saved = await createGeoObjectPoint(await buildPayload(draft))
         draft.published = true
         created.push(saved)
@@ -540,6 +565,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     onLinkInput,
     closeLightbox,
     activatePoint,
+    openPoint,
+    onTypeChange,
     onFileChange,
     onPhotoCheck,
     onPhotoImport,

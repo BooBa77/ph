@@ -50,7 +50,13 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         initialView: { type: Object, default: null },
         selected: { type: Object, default: null },
       },
-      emits: ['bbox-change', 'view-change', 'select', 'toggle-fullscreen'],
+      emits: [
+        'bbox-change',
+        'view-change',
+        'select',
+        'draft-point-click',
+        'toggle-fullscreen',
+      ],
       setup(props, { emit }) {
         onMounted(() => {
           emit('bbox-change', testData.bbox)
@@ -2005,7 +2011,8 @@ describe('TracksView', () => {
     await wrapper.find('[data-test="photo-lightbox-close"]').trigger('click')
     expect(wrapper.find('[data-test="photo-lightbox"]').exists()).toBe(false)
 
-    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    // Клик по шарику на карте открывает соответствующую секцию.
+    map.vm.$emit('draft-point-click', 1)
     await flushPromises()
     expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="geo-form-point-body-1"]').exists()).toBe(true)
@@ -2032,7 +2039,7 @@ describe('TracksView', () => {
     )
     expect(
       wrapper.find('[data-test="geo-form-point-status-0"]').text(),
-    ).toBe('Тип задан')
+    ).toBe('Изба')
     await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
     await wrapper
       .find('[data-test="geo-form-point-type-1"]')
@@ -2068,6 +2075,106 @@ describe('TracksView', () => {
       'Опубликовано точек: 2',
     )
     expect(map.props('draftPoints')).toEqual([])
+  })
+
+  it('точку можно пропустить: секция краснеет и сворачивается, на сервер она не уходит', async () => {
+    const pointEntries = [
+      {
+        lng: 60.11,
+        lat: 10.11,
+        name: 'Первая',
+        description: 'Описание первой',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+      {
+        lng: 60.12,
+        lat: 10.12,
+        name: 'Вторая',
+        description: 'Описание второй',
+        photos: [],
+        audio: [],
+        video: [],
+      },
+    ]
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [],
+      points: pointEntries.map(({ lng, lat }) => ({ lng, lat })),
+      pointEntries,
+      photos: [],
+    })
+    vi.mocked(createGeoObjectPoint).mockResolvedValue({
+      ...POINT,
+      id: '94',
+      properties: { ...POINT.properties, id: '94', name: 'Новая точка' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'skip.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    const select0 = wrapper.find('[data-test="geo-form-point-type-0"]')
+    expect(
+      select0.findAll('option').map((option) => option.text()),
+    ).toContain('пропустить')
+    await select0.setValue('__skip')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(
+      false,
+    )
+    expect(wrapper.find('[data-test="geo-form-point-0"]').classes()).toContain(
+      'bg-red-50',
+    )
+    expect(
+      wrapper.find('[data-test="geo-form-point-status-0"]').text(),
+    ).toBe('Пропустить')
+    expect(
+      wrapper.findComponent({ name: 'GeoMap' }).props('draftActiveIndex'),
+    ).toBeNull()
+
+    // Вторая точка тоже пропущена — публиковать нечего.
+    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper
+      .find('[data-test="geo-form-point-type-1"]')
+      .setValue('__skip')
+    await flushPromises()
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+    expect(createGeoObjectPoint).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="geo-form-error"]').text()).toContain(
+      'Все точки пропущены',
+    )
+
+    // Вернули тип второй точке — уходит только она.
+    await wrapper.find('[data-test="geo-form-point-toggle-1"]').trigger('click')
+    await flushPromises()
+    await wrapper
+      .find('[data-test="geo-form-point-type-1"]')
+      .setValue('hut')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectPoint).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(createGeoObjectPoint).mock.calls[0]?.[0]).toMatchObject({
+      typeCode: 'hut',
+      description: 'Вторая\n\nОписание второй',
+    })
   })
 
   it('Новая точка: сначала только выбор источника, фильтр сразу свёрнут', async () => {
