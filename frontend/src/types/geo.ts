@@ -98,6 +98,23 @@ export interface GeoTripInfo {
   participants: GeoTripParticipant[]
 }
 
+/**
+ * Развилка на карте (25.12.2026, `GET /geo/forks`).
+ *
+ * Служебная точка линейного трека из `geo_track_forks`: на карте рисуется
+ * значком «X в круге», а не обычной иконкой точечного типа.
+ */
+export interface GeoForkMarker {
+  id: string
+  trackId: string
+  arms: 3 | 4 | 5 | 6
+  lng: number
+  lat: number
+  description: string | null
+  photoUrl: string | null
+  createdAt: string
+}
+
 export interface GeoFeatureProperties {
   id: string
   name: string

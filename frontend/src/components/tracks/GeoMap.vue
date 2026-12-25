@@ -5,7 +5,7 @@ import 'leaflet/dist/leaflet.css'
 
 import { geoPointIconHtml } from '@/components/tracks/geo-type-icons'
 import { geoLineStyle } from '@/components/tracks/geo-line-style'
-import type { GeoBbox, GeoFeature } from '@/types/geo'
+import type { GeoBbox, GeoFeature, GeoForkMarker } from '@/types/geo'
 
 /**
  * Карта гео-объектов на Leaflet (15.12.2026; «Тропы» с 16.12.2026).
@@ -33,8 +33,17 @@ const props = withDefaults(
     focus?: GeoFeature | null
     /** Точка из выбранной записи KMZ/KML: центрируем карту на ней. */
     focusPoint?: { lat: number; lng: number } | null
-    /** Черновые точки формы «Новая точка»: красные шарики на карте. */
-    draftPoints?: { lat: number; lng: number }[]
+    /**
+     * Черновые точки форм: номера секций. Заполненные (выбран тип) —
+     * зелёные, остальные — красные; активная выделена янтарным кольцом.
+     */
+    draftPoints?: { lat: number; lng: number; filled?: boolean }[]
+    /** Сегменты добавляемого трека: линия на карте до публикации. */
+    draftLine?: { lat: number; lng: number }[][] | null
+    /** Развилки треков в окне: X в круге, клик открывает карточку развилки. */
+    forks?: GeoForkMarker[]
+    /** id выбранной развилки: она выделена янтарным кольцом. */
+    selectedFork?: string | null
     /** Индекс раскрытой секции черновой точки; `null` — все свёрнуты. */
     draftActiveIndex?: number | null
     /** Развёрнута ли карта страницей на весь экран. */
@@ -53,6 +62,9 @@ const props = withDefaults(
     focus: null,
     focusPoint: null,
     draftPoints: () => [],
+    draftLine: null,
+    forks: () => [],
+    selectedFork: null,
     draftActiveIndex: null,
     fullscreen: false,
     initialView: null,
@@ -69,6 +81,7 @@ const emit = defineEmits<{
     zoom: number
   }): void
   (event: 'select', feature: GeoFeature): void
+  (event: 'select-fork', fork: GeoForkMarker): void
   (event: 'draft-point-click', index: number): void
   (event: 'toggle-fullscreen'): void
 }>()
@@ -80,6 +93,9 @@ let map: L.Map | null = null
 let featureLayer: L.LayerGroup | null = null
 /** Черновые точки из KMZ: отдельный слой, чтобы не смешивать с объектами. */
 let draftLayer: L.LayerGroup | null = null
+/** Линия добавляемого трека (до публикации) и слой развилок. */
+let draftLineLayer: L.LayerGroup | null = null
+let forkLayer: L.LayerGroup | null = null
 
 /** Атрибуция обязательна при использовании чужих тайлов. */
 const OSM_ATTRIBUTION =
@@ -163,7 +179,7 @@ function drawDraftPoints(): void {
     const number = index + 1
     const icon = L.divIcon({
       className: 'geo-draft-icon',
-      html: `<span class="geo-draft-marker${
+      html: `<span class="geo-draft-marker${point.filled ? ' is-filled' : ''}${
         active ? ' is-active' : ''
       }">${number}</span>`,
       iconSize: [26, 26],
@@ -176,6 +192,73 @@ function drawDraftPoints(): void {
     })
     marker.on('click', () => emit('draft-point-click', index))
     marker.addTo(draftLayer)
+  }
+}
+
+/** Склонение «луча/лучей» после числа лучей развилки. */
+function forkArmsWord(arms: number): string {
+  return arms === 5 || arms === 6 ? 'лучей' : 'луча'
+}
+
+/**
+ * Значок развилки — X в круге (25.12.2026, референс владельца
+ * `fork-icon-1-x-circle.png`): одна линия сплошная, пересекающая её —
+ * пунктиром. Форма развилки на карте не подписывается числом лучей, оно
+ * есть в подсказке.
+ */
+function forkMarkerHtml(fork: GeoForkMarker, active: boolean): string {
+  return (
+    `<span class="geo-fork-marker${active ? ' is-active' : ''}">` +
+    `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" ` +
+    `stroke-width="2" stroke-linecap="round" aria-hidden="true">` +
+    `<circle cx="12" cy="12" r="9.2"/>` +
+    `<path d="M7.2 15.8 16.8 8.2"/>` +
+    `<path d="M6.6 9.4 17.4 14.6" stroke-dasharray="2.1 2.4"/>` +
+    `</svg></span>`
+  )
+}
+
+/** Развилки треков в окне: X в круге, подсказка с числом лучей и описанием. */
+function drawForks(): void {
+  if (!forkLayer) return
+  forkLayer.clearLayers()
+  for (const fork of props.forks) {
+    const icon = L.divIcon({
+      className: 'geo-fork-icon',
+      html: forkMarkerHtml(fork, fork.id === props.selectedFork),
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+      tooltipAnchor: [0, -15],
+    })
+    const marker = L.marker([fork.lat, fork.lng], { icon, keyboard: true })
+    const label = `Развилка — ${fork.arms} ${forkArmsWord(fork.arms)}`
+    const tooltip = fork.description
+      ? `${escapeHtml(label)}<br>${escapeHtml(fork.description)}`
+      : escapeHtml(label)
+    marker.bindTooltip(tooltip, { direction: 'top' })
+    marker.on('click', () => emit('select-fork', fork))
+    marker.addTo(forkLayer)
+  }
+}
+
+/** Добавляемый трек на мини-карте: сегменты линии до сохранения. */
+function drawDraftLine(): void {
+  if (!draftLineLayer) return
+  draftLineLayer.clearLayers()
+  for (const segment of props.draftLine ?? []) {
+    if (segment.length < 2) continue
+    const line = L.polyline(
+      segment.map((point) => [point.lat, point.lng] as [number, number]),
+      {
+        color: '#2563eb',
+        weight: 4,
+        opacity: 0.85,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      },
+    )
+    line.addTo(draftLineLayer)
   }
 }
 
@@ -376,11 +459,15 @@ onMounted(() => {
   }
 
   featureLayer = L.layerGroup().addTo(map)
+  draftLineLayer = L.layerGroup().addTo(map)
   draftLayer = L.layerGroup().addTo(map)
+  forkLayer = L.layerGroup().addTo(map)
 
   map.on('moveend', emitBbox)
   drawFeatures()
+  drawDraftLine()
   drawDraftPoints()
+  drawForks()
   emitBbox()
   focusOn(props.focus)
   focusOnPoint(props.focusPoint)
@@ -391,6 +478,8 @@ onBeforeUnmount(() => {
   map = null
   featureLayer = null
   draftLayer = null
+  draftLineLayer = null
+  forkLayer = null
 })
 
 watch(
@@ -408,6 +497,16 @@ watch(
 watch(
   () => props.features,
   () => drawFeatures(),
+)
+
+watch(
+  () => props.draftLine,
+  () => drawDraftLine(),
+)
+
+watch(
+  [() => props.forks, () => props.selectedFork],
+  () => drawForks(),
 )
 
 watch(
@@ -495,10 +594,40 @@ watch(
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
 }
 
+/* Заполненная черновая точка (выбран тип) — зелёная (25.12.2026). */
+.geo-draft-marker.is-filled {
+  background: #16a34a;
+}
+
 .geo-draft-marker.is-active {
   border-color: #f59e0b;
   box-shadow:
     0 0 0 3px rgb(245 158 11 / 0.45),
+    0 1px 3px rgb(0 0 0 / 0.35);
+}
+
+/* Развилка на карте: X в круге, пересекающая линия — пунктиром. */
+.geo-fork-icon {
+  background: transparent;
+  border: none;
+}
+
+.geo-fork-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.92);
+  color: #111827;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+}
+
+.geo-fork-marker.is-active {
+  box-shadow:
+    0 0 0 3px rgb(245 158 11 / 0.55),
     0 1px 3px rgb(0 0 0 / 0.35);
 }
 

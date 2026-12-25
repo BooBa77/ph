@@ -18,6 +18,7 @@ import {
   editGeoObject,
   getGeoObject,
   getGeoStatus,
+  listGeoForks,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
@@ -60,6 +61,7 @@ import {
 import type {
   GeoBbox,
   GeoFeature,
+  GeoForkMarker,
   GeoMessage,
   GeoSeason,
   GeoType,
@@ -196,6 +198,31 @@ function readTracksState(): TracksState | null {
   }
 }
 
+/** Размер файла в баннере загрузки большого KMZ. */
+function fileSizeLabel(size: number): string {
+  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} МБ`
+  return `${Math.max(1, Math.round(size / 1024))} КБ`
+}
+
+/** Склонение «луча/лучей» после числа лучей развилки. */
+function forkArmsWord(arms: number): string {
+  return arms === 5 || arms === 6 ? 'лучей' : 'луча'
+}
+
+/** Склонение существительного после числительного: 1 точка, 2 точки, 5 точек. */
+function pluralize(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) return one
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few
+  return many
+}
+/** Строка «На треке N точек» для секции точек трека. */
+const trackPointsLabel = computed(() => {
+  const count = trackPointsForm.drafts.length
+  return `На треке ${count} ${pluralize(count, 'точка', 'точки', 'точек')}`
+})
+
 const auth = useAuthStore()
 const route = useRoute()
 const savedState = readTracksState()
@@ -211,6 +238,9 @@ const selectedAuthors = ref<string[]>(savedState?.authors ?? [])
 const skiSeason = ref<GeoSeason>(savedState?.skiSeason ?? 'current')
 const typesLoaded = ref(false)
 const features = ref<GeoFeature[]>([])
+/** Развилки треков в окне карты (25.12.2026): X в круге поверх карты. */
+const forkMarkers = ref<GeoForkMarker[]>([])
+const selectedFork = ref<GeoForkMarker | null>(null)
 const selectedFeature = ref<GeoFeature | null>(null)
 const focusFeature = ref<GeoFeature | null>(null)
 const loading = ref(false)
@@ -757,14 +787,24 @@ async function loadObjects(): Promise<void> {
   loadError.value = null
 
   try {
-    const result = await listGeoObjects(bbox, codes, authors, season)
+    // Развилки — отдельный слой: их сбой не должен ломать карту объектов.
+    const [result, forks] = await Promise.all([
+      listGeoObjects(bbox, codes, authors, season),
+      listGeoForks(bbox).catch(() => []),
+    ])
     if (seq !== requestSeq) return
 
     features.value = result.features
+    forkMarkers.value = forks
+    if (selectedFork.value !== null) {
+      const found = forks.find((fork) => fork.id === selectedFork.value?.id)
+      selectedFork.value = found ?? null
+    }
   } catch (error) {
     if (seq !== requestSeq) return
 
     features.value = []
+    forkMarkers.value = []
     loadError.value =
       error instanceof Error ? error.message : 'Не удалось загрузить объекты'
   } finally {
@@ -784,6 +824,7 @@ function onViewChange(view: TracksMapView): void {
 
 function onSelect(feature: GeoFeature): void {
   selectedFeature.value = feature
+  selectedFork.value = null
   focusFeature.value = null
   actionError.value = null
   actionNotice.value = null
@@ -795,6 +836,25 @@ function onSelect(feature: GeoFeature): void {
 
 function closeCard(): void {
   selectedFeature.value = null
+  selectedFork.value = null
+  messagesSeq += 1
+  messages.value = []
+  messagesError.value = null
+}
+
+/**
+ * Клик по развилке на карте или мини-карте: показываем её карточку.
+ * Развилка — не гео-объект (`geo_track_forks`), поэтому карточку открываем
+ * отдельно от карточки GeoFeature.
+ */
+function onSelectFork(fork: GeoForkMarker): void {
+  selectedFeature.value = null
+  selectedFork.value = fork
+  focusFeature.value = null
+  actionError.value = null
+  actionNotice.value = null
+  fieldEditor.value = null
+  rejectQuestionOpen.value = false
   messagesSeq += 1
   messages.value = []
   messagesError.value = null
@@ -1326,6 +1386,9 @@ function openCreateForm(): void {
   editingId.value = null
   openFormAttention.value = false
   resetForm('track')
+  // Секции фильтра и экспорта сворачиваем, чтобы карта и форма не мешали.
+  filterOpen.value = false
+  exportOpen.value = false
   objectSectionOpen.value = true
   formOpen.value = true
   // Как у «Новой точки»: один раз жёлтая заливка и плавно к обычному фону.
@@ -1342,8 +1405,9 @@ function openCreatePointForm(): void {
   editingId.value = null
   resetForm('point')
   // Форма новой точки теперь занимает много места, а точки из KMZ видны на
-  // карте: фильтр сразу сворачиваем, чтобы карта оставалась на экране.
+  // карте: фильтр и экспорт сразу сворачиваем, чтобы карта оставалась на экране.
   filterOpen.value = false
+  exportOpen.value = false
   objectSectionOpen.value = true
   formOpen.value = true
   // Один раз вспыхиваем жёлтым и плавно возвращаемся к обычному фону секции.
@@ -1932,6 +1996,24 @@ const mapDraftActiveIndex = computed(() =>
     ? trackPointsForm.activeIndex
     : draftActiveIndex.value,
 )
+/** Добавляемый трек: его линия на карте и мини-картах до публикации. */
+const mapTrackLine = computed<{ lat: number; lng: number }[][] | null>(() => {
+  if (
+    !formOpen.value ||
+    formKind.value !== 'track' ||
+    formMode.value !== 'create'
+  ) {
+    return null
+  }
+  const geometry = parsedFileGeometry.value
+  return geometry ? lineSegmentsOf(geometry) : null
+})
+/** Трек выбранной развилки, если он есть в текущем окне карты. */
+const forkTrackFeature = computed<GeoFeature | null>(() => {
+  const trackId = selectedFork.value?.trackId
+  if (!trackId) return null
+  return features.value.find((feature) => feature.id === trackId) ?? null
+})
 function onDraftPointClick(index: number): void {
   if (formOpen.value && formKind.value === 'track' && formMode.value === 'create') {
     trackPointsForm.openPoint(index)
@@ -2209,7 +2291,12 @@ async function closeRiddleSelected(): Promise<void> {
         :form="pointForm"
         :point-types="pointTypes"
         :disabled="isGeoBanned"
+        :map-features="features"
+        :map-forks="forkMarkers"
+        :map-selected="selectedFeature"
         @close="closeForm"
+        @select="onSelect"
+        @select-fork="onSelectFork"
       />
 
       <template v-else>
@@ -2347,13 +2434,22 @@ async function closeRiddleSelected(): Promise<void> {
           {{ formFile ? `Файл: ${formFile.name}` : 'Файл не выбран' }}
         </span>
 
-        <p
+        <div
           v-if="formFileParsing"
-          class="text-xs text-muted"
+          class="flex items-center gap-2 rounded-xl border border-primary/50 bg-primary/5 px-3 py-2 text-sm text-text"
+          role="status"
+          aria-live="polite"
           data-test="geo-form-file-loading"
         >
-          Читаю файл…
-        </p>
+          <span
+            class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent"
+            aria-hidden="true"
+          />
+          <span class="break-words">
+            Читаю файл{{ formFile ? ` — ${formFile.name}` : ''
+            }}{{ formFile ? ` (${fileSizeLabel(formFile.size)})` : '' }}…
+          </span>
+        </div>
         <p
           v-if="formFileError"
           class="text-xs text-danger"
@@ -2413,13 +2509,26 @@ async function closeRiddleSelected(): Promise<void> {
                 v-if="entry.photos.length > 0"
                 class="flex flex-wrap gap-1"
               >
-                <img
+                <button
                   v-for="(photo, photoIndex) in entry.photos.slice(0, 6)"
                   :key="`${index}-photo-${photoIndex}`"
-                  :src="pointEntryPreviews[index]?.[photoIndex] ?? ''"
-                  :alt="photo.name"
-                  class="h-12 w-12 rounded object-cover"
-                />
+                  type="button"
+                  class="cursor-zoom-in"
+                  :aria-label="`Открыть фото ${photo.name}`"
+                  :data-test="`geo-form-point-preview-open-${index}-${photoIndex}`"
+                  @click.stop.prevent="
+                    openLightbox(
+                      pointEntryPreviews[index]?.[photoIndex] ?? '',
+                      photo.name,
+                    )
+                  "
+                >
+                  <img
+                    :src="pointEntryPreviews[index]?.[photoIndex] ?? ''"
+                    :alt="photo.name"
+                    class="h-12 w-12 rounded object-cover"
+                  />
+                </button>
               </span>
               <span
                 v-if="entry.audio.length > 0"
@@ -2505,7 +2614,7 @@ async function closeRiddleSelected(): Promise<void> {
       >
         <button
           type="button"
-          class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
           :aria-expanded="photosOpen"
           data-test="geo-form-photos-toggle"
           @click="photosOpen = !photosOpen"
@@ -2554,11 +2663,19 @@ async function closeRiddleSelected(): Promise<void> {
                 ✓
               </span>
               <!-- Подписи под миниатюрами нет: имя остаётся только в alt. -->
-              <img
-                :src="photo.src"
-                :alt="photo.name"
-                class="h-20 w-20 rounded object-cover"
-              />
+              <button
+                type="button"
+                class="cursor-zoom-in"
+                :aria-label="`Открыть фото ${photo.name}`"
+                :data-test="`geo-form-photo-open-${index}`"
+                @click.stop.prevent="openLightbox(photo.src, photo.name)"
+              >
+                <img
+                  :src="photo.src"
+                  :alt="photo.name"
+                  class="h-20 w-20 rounded object-cover"
+                />
+              </button>
             </label>
           </div>
           <label
@@ -2595,13 +2712,13 @@ async function closeRiddleSelected(): Promise<void> {
       >
         <button
           type="button"
-          class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
           :aria-expanded="trackPointsOpen"
           data-test="geo-track-points-toggle"
           @click="trackPointsOpen = !trackPointsOpen"
         >
           <span class="text-muted">
-            Точки на треке ({{ trackPointsForm.drafts.length }})
+            {{ trackPointsLabel }}
           </span>
           <span class="text-xs text-muted" aria-hidden="true">
             {{ trackPointsOpen ? '▾' : '▸' }}
@@ -2625,6 +2742,12 @@ async function closeRiddleSelected(): Promise<void> {
           <GeoTrackPointsForm
             :form="trackPointsForm"
             :point-types="pointTypes"
+            :map-features="features"
+            :map-forks="forkMarkers"
+            :map-track-line="mapTrackLine"
+            :map-selected="selectedFeature"
+            @select="onSelect"
+            @select-fork="onSelectFork"
           />
         </template>
       </div>
@@ -2733,6 +2856,9 @@ async function closeRiddleSelected(): Promise<void> {
           :focus="focusFeature"
           :focus-point="pointFocus"
           :draft-points="mapDraftPoints"
+          :draft-line="mapTrackLine"
+          :forks="forkMarkers"
+          :selected-fork="selectedFork?.id ?? null"
           :draft-active-index="mapDraftActiveIndex"
           :fullscreen="fullscreen"
           :initial-view="initialView"
@@ -2740,6 +2866,7 @@ async function closeRiddleSelected(): Promise<void> {
           @bbox-change="onBboxChange"
           @view-change="onViewChange"
           @select="onSelect"
+          @select-fork="onSelectFork"
           @draft-point-click="onDraftPointClick"
           @toggle-fullscreen="toggleFullscreen"
         />
@@ -3571,6 +3698,65 @@ async function closeRiddleSelected(): Promise<void> {
             Сообщений пока нет.
           </p>
         </div>
+      </aside>
+
+      <aside
+        v-if="selectedFork"
+        :class="
+          fullscreen
+            ? 'absolute inset-x-2 bottom-2 z-[1100] max-h-[60vh] overflow-auto rounded-2xl border border-border bg-surface p-4 shadow-xl md:inset-x-auto md:bottom-auto md:right-3 md:top-14 md:w-80 md:max-h-[80vh]'
+            : 'h-fit rounded-2xl border border-border bg-surface p-4'
+        "
+        data-test="geo-fork-card"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <h2 class="text-lg font-semibold text-text">
+            Развилка — {{ selectedFork.arms }}
+            {{ forkArmsWord(selectedFork.arms) }}
+          </h2>
+          <button
+            type="button"
+            class="rounded-lg px-2 py-1 text-lg leading-none text-muted transition-colors hover:bg-field"
+            aria-label="Закрыть карточку развилки"
+            data-test="geo-fork-card-close"
+            @click="selectedFork = null"
+          >
+            ×
+          </button>
+        </div>
+        <p
+          v-if="selectedFork.description"
+          class="mt-2 break-words whitespace-pre-line text-sm text-text"
+          data-test="geo-fork-card-description"
+        >
+          {{ selectedFork.description }}
+        </p>
+        <button
+          v-if="selectedFork.photoUrl"
+          type="button"
+          class="mt-2 block cursor-zoom-in"
+          aria-label="Открыть фото развилки"
+          data-test="geo-fork-card-photo"
+          @click="openLightbox(selectedFork.photoUrl, 'Фото развилки')"
+        >
+          <img
+            :src="selectedFork.photoUrl"
+            alt="Фото развилки"
+            class="h-32 w-32 rounded object-cover"
+          />
+        </button>
+        <p class="mt-2 text-xs text-muted">
+          Трек: #{{ selectedFork.trackId }}
+        </p>
+        <button
+          v-if="forkTrackFeature"
+          type="button"
+          class="mt-2 rounded-xl border border-border px-3 py-1.5 text-sm text-text transition-colors hover:bg-field"
+          data-test="geo-fork-card-track"
+          @click="onSelect(forkTrackFeature)"
+        >
+          Открыть трек
+        </button>
       </aside>
     </div>
 

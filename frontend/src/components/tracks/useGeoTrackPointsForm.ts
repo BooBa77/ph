@@ -21,8 +21,8 @@ import {
 /** Псевдотип секции «Развилка»: уходит не в `geo_objects`, а в `geo_track_forks`. */
 export const FORK_TYPE_CODE = '__fork'
 
-/** Количество лучей развилки, которые сейчас допускает схема. */
-export type ForkArms = 3 | 4 | 6
+/** Количество лучей развилки: 3/4/5/6 (5 разрешено миграцией 154). */
+export type ForkArms = 3 | 4 | 5 | 6
 
 export interface TrackPointPhoto {
   key: string
@@ -104,10 +104,15 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
       : (drafts.value[activeIndex.value] ?? null),
   )
   const activeDraftKey = computed(() => activeDraft.value?.key ?? null)
-  const markers = computed<KmzPoint[]>(() =>
+  const markers = computed<
+    { lat: number; lng: number; filled?: boolean }[]
+  >(() =>
     drafts.value.map((draft) => ({
       lat: draft.entry.lat,
       lng: draft.entry.lng,
+      // Заполненная точка (выбран тип) на карте зелёная, пустая — красная.
+      filled:
+        draft.typeCode !== '' && draft.typeCode !== SKIP_TYPE_CODE,
     })),
   )
   const pendingCount = computed(
@@ -226,7 +231,8 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
     parseSeq += 1
     clearDrafts()
     drafts.value = entries.map(makeDraft)
-    activeIndex.value = drafts.value.length > 0 ? 0 : null
+    // Все секции точек на треке изначально свёрнуты, даже первая.
+    activeIndex.value = null
     if (drafts.value.length > 0) void markDuplicates(parseSeq)
   }
 
@@ -311,7 +317,7 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
   function onForkArmsChange(draft: TrackPointDraft, event: Event): void {
     const raw = (event.target as HTMLInputElement).value
     const arms = Number(raw)
-    if (arms === 3 || arms === 4 || arms === 6) draft.arms = arms
+    if (arms === 3 || arms === 4 || arms === 5 || arms === 6) draft.arms = arms
   }
 
   function onPhotoCheck(
@@ -418,7 +424,7 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
       for (const photo of draft.photos) releasePhoto(photo)
     }
     drafts.value = drafts.value.filter((draft) => !draft.published)
-    activeIndex.value = drafts.value.length > 0 ? 0 : null
+    activeIndex.value = null
   }
 
   /**

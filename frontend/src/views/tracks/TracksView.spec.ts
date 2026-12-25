@@ -3,7 +3,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth'
-import type { GeoFeature, GeoFeatureCollection, GeoType } from '@/types/geo'
+import type {
+  GeoFeature,
+  GeoFeatureCollection,
+  GeoForkMarker,
+  GeoType,
+} from '@/types/geo'
 
 /**
  * Страница «Тропы» (15.12.2026; доработки 16.12.2026).
@@ -45,6 +50,9 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         focus: { type: Object, default: null },
         focusPoint: { type: Object, default: null },
         draftPoints: { type: Array, default: () => [] },
+        draftLine: { type: Array, default: null },
+        forks: { type: Array, default: () => [] },
+        selectedFork: { type: String, default: null },
         draftActiveIndex: { type: Number, default: null },
         fullscreen: { type: Boolean, default: false },
         initialView: { type: Object, default: null },
@@ -55,6 +63,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         'bbox-change',
         'view-change',
         'select',
+        'select-fork',
         'draft-point-click',
         'toggle-fullscreen',
       ],
@@ -71,6 +80,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
           h('div', {
             'data-test': 'geo-map-stub',
             'data-fullscreen': String(props.fullscreen),
+            'data-mini': String(props.mini),
           })
       },
     }),
@@ -98,6 +108,7 @@ vi.mock('@/api/geo', () => ({
   markGeoChatPresence: vi.fn(),
   clearGeoChatPresence: vi.fn(),
   listGeoMessages: vi.fn(),
+  listGeoForks: vi.fn(),
   addGeoMessage: vi.fn(),
   proposeGeoPhoto: vi.fn(),
   acceptGeoPhotoProposal: vi.fn(),
@@ -146,6 +157,7 @@ import {
   editGeoObject,
   getGeoObject,
   getGeoStatus,
+  listGeoForks,
   listGeoMessages,
   listGeoObjects,
   listGeoTypes,
@@ -163,6 +175,7 @@ import {
   isZipFile,
   parseKmzFile,
   readKmzAttachment,
+  type ParsedLocalTrack,
 } from '@/utils/kmz'
 import TracksView from '@/views/tracks/TracksView.vue'
 
@@ -357,6 +370,7 @@ describe('TracksView', () => {
     window.sessionStorage.clear()
     vi.mocked(listGeoTypes).mockResolvedValue(TYPES)
     vi.mocked(listGeoMessages).mockResolvedValue([])
+    vi.mocked(listGeoForks).mockResolvedValue([])
     vi.mocked(getGeoStatus).mockResolvedValue({ banned: false, dislikes: 0 })
     vi.mocked(searchUsers).mockResolvedValue([])
     vi.mocked(listUsersByIds).mockResolvedValue([])
@@ -1037,6 +1051,7 @@ describe('TracksView', () => {
 
   it('флаг <!>: переключатель у поля, активное состояние и отправка', async () => {
     vi.mocked(listGeoMessages).mockResolvedValue([])
+    vi.mocked(listGeoForks).mockResolvedValue([])
     vi.mocked(addGeoMessage).mockResolvedValue({
       id: 'm4',
       body: '<!> Завал',
@@ -1590,6 +1605,26 @@ describe('TracksView', () => {
     expect(
       wrapper.findAll('[data-test^="geo-form-track-point-toggle-"]'),
     ).toHaveLength(2)
+    // Все секции точек изначально свёрнуты, даже первая.
+    expect(
+      wrapper
+        .findAll('[data-test^="geo-form-track-point-toggle-"]')
+        .every((button) => button.attributes('aria-expanded') === 'false'),
+    ).toBe(true)
+    await wrapper.find('[data-test="geo-form-track-point-toggle-0"]').trigger('click')
+    await flushPromises()
+
+    // Мини-карта точки видит окружающие объекты и линию добавляемого трека.
+    const miniMap = wrapper
+      .findAllComponents({ name: 'GeoMap' })
+      .find((component) => component.props('mini'))
+    expect(miniMap?.props('features')).toHaveLength(2)
+    expect(miniMap?.props('draftLine')).toEqual([
+      [
+        { lng: 60.1, lat: 10.1 },
+        { lng: 60.2, lat: 10.2 },
+      ],
+    ])
 
     const select0 = wrapper.find('[data-test="geo-form-track-point-type-0"]')
     const options = select0.findAll('option')
@@ -1613,9 +1648,19 @@ describe('TracksView', () => {
     await wrapper
       .find('[data-test="geo-form-track-point-type-1"]')
       .setValue('__fork')
+    // Кнопки лучей 3/4/5/6 — круглые, без видимых подписей, подпись склоняется.
+    expect(
+      wrapper.findAll('[data-test^="geo-form-track-point-arms-1-"]'),
+    ).toHaveLength(4)
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-fork-1"]').text(),
+    ).toContain('Форма развилки — 3 луча')
     await wrapper
-      .find('[data-test="geo-form-track-point-arms-1-4"]')
+      .find('[data-test="geo-form-track-point-arms-1-5"]')
       .setValue(true)
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-fork-1"]').text(),
+    ).toContain('Форма развилки — 5 лучей')
     expect(
       wrapper.find('[data-test="geo-form-track-point-photos-1"]').exists(),
     ).toBe(false)
@@ -1635,7 +1680,7 @@ describe('TracksView', () => {
     expect(createGeoObjectFork).toHaveBeenCalledTimes(1)
     expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[0]).toBe('92')
     expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[1]).toMatchObject({
-      arms: 4,
+      arms: 5,
       description: 'Развилка на тропу',
     })
     expect(vi.mocked(createGeoObjectFork).mock.calls[0]?.[1]).not.toHaveProperty(
@@ -1780,6 +1825,8 @@ describe('TracksView', () => {
       configurable: true,
     })
     await input.trigger('change')
+    await flushPromises()
+    await wrapper.find('[data-test="geo-form-track-point-toggle-0"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-test="geo-form-track-point-type-0"]').setValue('hut')
     await wrapper.find('[data-test="geo-form-track-point-toggle-1"]').trigger('click')
@@ -2380,7 +2427,7 @@ describe('TracksView', () => {
     expect((season.element as HTMLSelectElement).disabled).toBe(true)
   })
 
-  it('точки из KMZ: секции, первая раскрыта, красные точки на карте, общая публикация', async () => {
+  it('точки из KMZ: секции закрыты, красные и зелёные точки на карте, общая публикация', async () => {
     const pointEntries = [
       {
         lng: 60.3,
@@ -2454,7 +2501,8 @@ describe('TracksView', () => {
     const map = wrapper.findComponent({ name: 'GeoMap' })
     expect(wrapper.find('[data-test="geo-form-point-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="geo-form-point-1"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(true)
+    // Все секции изначально свёрнуты, даже первая.
+    expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="geo-form-point-body-1"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="geo-form-point-0"]').classes()).toContain(
       'bg-amber-50',
@@ -2462,6 +2510,19 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="geo-form-point-status-0"]').text(),
     ).toBe('Тип не задан')
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
+    // Мини-карта в «Новой точке»: не только черновые шарики, но и объекты
+    // по текущему фильтру; клик по соседнему объекту открывает его карточку.
+    const miniMap = wrapper
+      .findAllComponents({ name: 'GeoMap' })
+      .find((component) => component.props('mini'))
+    expect(miniMap?.props('features')).toHaveLength(2)
+    miniMap?.vm.$emit('select', LINE)
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-card"]').exists()).toBe(true)
+    await wrapper.find('[data-test="geo-card-close"]').trigger('click')
+    await flushPromises()
     const typeSelect = wrapper.find('[data-test="geo-form-point-type-0"]')
     expect((typeSelect.element as HTMLSelectElement).value).toBe('')
     const typeOptions = typeSelect.findAll('option')
@@ -2477,8 +2538,8 @@ describe('TracksView', () => {
       ).value,
     ).toBe('Фотография места')
     expect(map.props('draftPoints')).toEqual([
-      { lat: 10.3, lng: 60.3 },
-      { lat: 10.4, lng: 60.4 },
+      { lat: 10.3, lng: 60.3, filled: false },
+      { lat: 10.4, lng: 60.4, filled: false },
     ])
     expect(map.props('draftActiveIndex')).toBe(0)
 
@@ -2516,6 +2577,9 @@ describe('TracksView', () => {
     expect(wrapper.find('[data-test="geo-form-point-0"]').classes()).toContain(
       'bg-emerald-50',
     )
+    expect(
+      (map.props('draftPoints') as Array<{ filled?: boolean }>)[0]?.filled,
+    ).toBe(true)
     expect(
       wrapper.find('[data-test="geo-form-point-status-0"]').text(),
     ).toBe('Изба')
@@ -2606,6 +2670,8 @@ describe('TracksView', () => {
     await input.trigger('change')
     await flushPromises()
 
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
     const select0 = wrapper.find('[data-test="geo-form-point-type-0"]')
     expect(
       select0.findAll('option').map((option) => option.text()),
@@ -2782,6 +2848,8 @@ describe('TracksView', () => {
       .findAll('[data-test^="geo-form-point-toggle-"]')
       .map((button) => button.find('span.truncate').text())
     expect(titles).toEqual(['Точка 1', 'Точка 2', 'Точка 3 — Дубинина'])
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
     expect(
       (
         wrapper.find('[data-test="geo-form-point-description-0"]')
@@ -2875,9 +2943,9 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="geo-form-point-duplicate-0"]').text(),
     ).toBe('Эта точка уже указана на карте')
-    // Активная секция переведена на вторую точку, у дубля тела с выбором типа нет.
+    // Все секции изначально свёрнуты: открываем дубль вручную.
     expect(wrapper.find('[data-test="geo-form-point-body-1"]').exists()).toBe(
-      true,
+      false,
     )
     expect(wrapper.find('[data-test="geo-form-point-body-0"]').exists()).toBe(
       false,
@@ -3019,6 +3087,8 @@ describe('TracksView', () => {
     await input.trigger('change')
     await flushPromises()
 
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
     const select = wrapper.find('[data-test="geo-form-point-type-0"]')
     expect(
       select.findAll('option').map((option) => option.attributes('value')),
@@ -3076,6 +3146,8 @@ describe('TracksView', () => {
     })
     await input.trigger('change')
     await flushPromises()
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
 
     expect(
       wrapper.findAll('[data-test^="geo-form-point-photo-candidate-0-"]'),
@@ -3091,6 +3163,15 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="photo-lightbox-image"]').attributes('src'),
     ).toBe('blob:geo')
+    // Модалка полноэкранная, снимок можно увеличить.
+    await wrapper.find('[data-test="photo-lightbox-zoom-in"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="photo-lightbox-image"]').attributes('data-scale'),
+    ).toBe('1.5')
+    await wrapper.find('[data-test="photo-lightbox-zoom-out"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="photo-lightbox-image"]').attributes('data-scale'),
+    ).toBe('1')
     await wrapper.find('[data-test="photo-lightbox-close"]').trigger('click')
     await wrapper
       .find('[data-test="geo-form-point-type-0"]')
@@ -3142,6 +3223,8 @@ describe('TracksView', () => {
       configurable: true,
     })
     await fileInput.trigger('change')
+    await flushPromises()
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
     await flushPromises()
     await wrapper
       .find('[data-test="geo-form-point-type-0"]')
@@ -3233,6 +3316,8 @@ describe('TracksView', () => {
     })
     await input.trigger('change')
     await flushPromises()
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
     await wrapper
       .find('[data-test="geo-form-point-type-0"]')
       .setValue('hut')
@@ -3258,7 +3343,7 @@ describe('TracksView', () => {
     )
     expect(
       wrapper.findComponent({ name: 'GeoMap' }).props('draftPoints'),
-    ).toEqual([{ lat: 11.0, lng: 61.0 }])
+    ).toEqual([{ lat: 11.0, lng: 61.0, filled: true }])
   })
 
   it('точка ссылкой nakarte: одна секция, тип задаётся вручную, создаётся через точку', async () => {
@@ -3282,6 +3367,8 @@ describe('TracksView', () => {
     expect(wrapper.find('[data-test="geo-form-point-0"]').text()).toContain(
       'Точка по ссылке',
     )
+    await wrapper.find('[data-test="geo-form-point-toggle-0"]').trigger('click')
+    await flushPromises()
     expect(
       (
         wrapper.find('[data-test="geo-form-point-type-0"]')
@@ -3414,5 +3501,97 @@ describe('TracksView', () => {
     const next = wrapper.find('[data-test="geo-chat-input"]')
     expect(next.exists()).toBe(true)
     expect((next.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('«Новая точка» и «Новый трек» сворачивают «Фильтр» и «Скачать карту»', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-types"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="geo-add-point"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-types"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(false)
+
+    // Раскрываем секции обратно и проверяем то же для «Нового трека».
+    await wrapper.find('[data-test="geo-filter-toggle"]').trigger('click')
+    await wrapper.find('[data-test="geo-export-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-types"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(true)
+
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-types"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="geo-export-body"]').exists()).toBe(false)
+  })
+
+  it('большой файл: виден индикатор чтения с именем и размером', async () => {
+    const pendingResolvers: Array<(value: ParsedLocalTrack) => void> = []
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockImplementation(
+      () =>
+        new Promise<ParsedLocalTrack>((resolve) => {
+          pendingResolvers.push(resolve)
+        }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    const big = new File(['PK'], 'big-track.kmz', {
+      type: 'application/vnd.google-earth.kmz',
+    })
+    Object.defineProperty(big, 'size', { value: 78 * 1024 * 1024 })
+    Object.defineProperty(input.element, 'files', {
+      value: [big],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+
+    const banner = wrapper.find('[data-test="geo-form-file-loading"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.attributes('role')).toBe('status')
+    expect(banner.text()).toContain('big-track.kmz')
+    expect(banner.text()).toContain('78.0 МБ')
+
+    pendingResolvers[0]?.({ format: 'kmz', segments: [], points: [], photos: [] })
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-form-file-loading"]').exists()).toBe(
+      false,
+    )
+  })
+
+  it('развилки показываются на карте, клик открывает карточку развилки', async () => {
+    const fork: GeoForkMarker = {
+      id: '501',
+      trackId: '2',
+      arms: 4,
+      lng: 105.2,
+      lat: 51.9,
+      description: 'Развилка на тропу',
+      photoUrl: null,
+      createdAt: '2026-12-26T00:00:00.000Z',
+    }
+    vi.mocked(listGeoForks).mockResolvedValue([fork])
+
+    const wrapper = mountView()
+    await flushPromises()
+    const map = wrapper.findComponent({ name: 'GeoMap' })
+    expect(map.props('forks')).toEqual([fork])
+
+    map.vm.$emit('select-fork', fork)
+    await flushPromises()
+    expect(wrapper.find('[data-test="geo-fork-card"]').text()).toContain(
+      'Развилка — 4 луча',
+    )
+    expect(
+      wrapper.find('[data-test="geo-fork-card-description"]').text(),
+    ).toBe('Развилка на тропу')
+    await wrapper.find('[data-test="geo-fork-card-close"]').trigger('click')
+    expect(wrapper.find('[data-test="geo-fork-card"]').exists()).toBe(false)
   })
 })

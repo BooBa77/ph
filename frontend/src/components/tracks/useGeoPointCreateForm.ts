@@ -110,7 +110,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
   const duplicateCheckError = ref<string | null>(null)
 
   const pointDrafts = ref<PointDraft[]>([])
-  const draftPoints = ref<KmzPoint[]>([])
+  const draftPoints = ref<{ lat: number; lng: number; filled?: boolean }[]>([])
   const draftActiveIndex = ref<number | null>(null)
   const errorMessage = ref<string | null>(null)
   const busy = ref(false)
@@ -138,10 +138,26 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     () => pointDrafts.value.filter((draft) => draft.typeCode === '').length,
   )
 
-  /** Координаты для карты: у ссылки nakarte геометрии до сервера нет. */
-  const markers = computed<KmzPoint[]>(() =>
+  /**
+   * Координаты для карты: у ссылки nakarte геометрии до сервера нет.
+   * `filled` — у точки выбран настоящий тип (не «не задан» и не «пропустить»):
+   * на карте такой шарик зелёный, остальные красные (25.12.2026).
+   */
+  const markers = computed<
+    { lat: number; lng: number; filled?: boolean }[]
+  >(() =>
     pointDrafts.value.flatMap((draft) =>
-      draft.entry ? [{ lat: draft.entry.lat, lng: draft.entry.lng }] : [],
+      draft.entry
+        ? [
+            {
+              lat: draft.entry.lat,
+              lng: draft.entry.lng,
+              filled:
+                draft.typeCode !== '' &&
+                draft.typeCode !== SKIP_TYPE_CODE,
+            },
+          ]
+        : [],
     ),
   )
 
@@ -303,7 +319,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     clearSourceState()
     if (value === 'link' && link.value.trim() !== '') {
       pointDrafts.value = [makeLinkDraft()]
-      draftActiveIndex.value = 0
+      // Все секции точек изначально свёрнуты, даже единственная.
+      draftActiveIndex.value = null
     }
   })
 
@@ -317,7 +334,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     }
     if (pointDrafts.value.length === 0) {
       pointDrafts.value = [makeLinkDraft()]
-      draftActiveIndex.value = 0
+      draftActiveIndex.value = null
     }
   })
 
@@ -435,7 +452,8 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       }
       parsedFormat.value = parsed.format
       pointDrafts.value = entries.map(makeDraftFromEntry)
-      draftActiveIndex.value = 0
+      // Даже первая секция точки открывается свёрнутой (25.12.2026).
+      draftActiveIndex.value = null
       void markExistingDuplicates(seq)
     } catch (error) {
       if (seq !== parseSeq) return
@@ -548,7 +566,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
       for (const photo of draft.photos) releasePhoto(photo)
     }
     pointDrafts.value = pointDrafts.value.filter((draft) => !draft.published)
-    draftActiveIndex.value = pointDrafts.value.length > 0 ? 0 : null
+    draftActiveIndex.value = null
   }
 
   async function publish(): Promise<void> {
@@ -660,6 +678,7 @@ export function useGeoPointCreateForm(options: GeoPointCreateFormOptions) {
     duplicateCheckError,
     pointDrafts,
     draftPoints,
+    markers,
     draftActiveIndex,
     errorMessage,
     busy,

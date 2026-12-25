@@ -1,7 +1,7 @@
-import { flushPromises, mount } from '@vue/test-utils'
+﻿import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { GeoFeature } from '@/types/geo'
+import type { GeoFeature, GeoForkMarker } from '@/types/geo'
 
 /**
  * Карта гео-объектов (15.12.2026; иконки точек и полноэкранный режим —
@@ -560,5 +560,87 @@ describe('GeoMap', () => {
     await flushPromises()
     expect(leaflet.map.invalidateSize).toHaveBeenCalled()
     expect(leaflet.map.fitBounds.mock.calls.length).toBe(fitCalls + 1)
+  })
+
+  it('заполненная черновая точка зелёная, активная — с янтарным кольцом', () => {
+    mount(GeoMap, {
+      props: {
+        features: [],
+        draftPoints: [
+          { lat: 10.3, lng: 60.3, filled: true },
+          { lat: 10.4, lng: 60.4, filled: false },
+        ],
+        draftActiveIndex: 0,
+      },
+    })
+
+    const icons = leaflet.divIcon.mock.calls.map(
+      (call) => call[0] as { html: string },
+    )
+    expect(icons[0]?.html).toContain('geo-draft-marker is-filled is-active')
+    expect(icons[1]?.html).not.toContain('is-filled')
+  })
+
+  it('линия добавляемого трека рисуется до публикации', () => {
+    mount(GeoMap, {
+      props: {
+        features: [],
+        draftLine: [
+          [
+            { lat: 10, lng: 60 },
+            { lat: 11, lng: 61 },
+          ],
+        ],
+      },
+    })
+
+    expect(leaflet.polyline).toHaveBeenCalledWith(
+      [
+        [10, 60],
+        [11, 61],
+      ],
+      expect.objectContaining({ color: '#2563eb', interactive: false }),
+    )
+  })
+
+  it('развилки — X в круге, пересекающая линия пунктиром, клик отдаёт select-fork', async () => {
+    const fork: GeoForkMarker = {
+      id: '501',
+      trackId: '2',
+      arms: 5,
+      lng: 105.2,
+      lat: 51.9,
+      description: 'Развилка на тропу',
+      photoUrl: null,
+      createdAt: '2026-12-26T00:00:00.000Z',
+    }
+    const wrapper = mount(GeoMap, { props: { features: [], forks: [fork] } })
+
+    const icons = leaflet.divIcon.mock.calls.map(
+      (call) => call[0] as { html: string },
+    )
+    const forkHtml = icons.find((icon) => icon.html.includes('geo-fork-marker'))
+    expect(forkHtml?.html).toContain('<circle')
+    expect(forkHtml?.html).toContain('stroke-dasharray')
+
+    const marker = leaflet.marker.mock.results.at(-1)?.value as {
+      handler: null | (() => void)
+      bindTooltip: ReturnType<typeof vi.fn>
+    }
+    expect(marker.bindTooltip.mock.calls[0]?.[0]).toContain('5 лучей')
+    marker.handler?.()
+    expect(wrapper.emitted('select-fork')?.[0]?.[0]).toEqual(fork)
+
+    await wrapper.setProps({ selectedFork: '501' })
+    const activeIcons = leaflet.divIcon.mock.calls.map(
+      (call) => call[0] as { html: string },
+    )
+    expect(
+      activeIcons.some(
+        (icon) =>
+          icon.html.includes('geo-fork-marker is-active') &&
+          icon.html.includes('stroke-dasharray'),
+      ),
+    ).toBe(true)
   })
 })

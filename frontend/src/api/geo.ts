@@ -3,6 +3,7 @@ import type {
   GeoBbox,
   GeoFeature,
   GeoFeatureCollection,
+  GeoForkMarker,
   GeoMessage,
   GeoSeason,
   GeoType,
@@ -60,6 +61,20 @@ export function listGeoObjects(
   return apiFetch<GeoFeatureCollection>(
     `/geo/objects?${geoQueryString(bbox, typeCodes, authorIds, skiSeason)}`,
   )
+}
+
+/**
+ * Развилки треков в окне карты (25.12.2026).
+ *
+ * Отдельная ручка, потому что развилка — не гео-объект и в `GeoJSON`
+ * объектов её нет. На карте показываем все развилки окна: они видны всем
+ * ещё до привязки к узлам топологии.
+ */
+export async function listGeoForks(bbox: GeoBbox): Promise<GeoForkMarker[]> {
+  const response = await apiFetch<{ forks: GeoForkMarker[] }>(
+    `/geo/forks?bbox=${encodeURIComponent(bboxQuery(bbox))}`,
+  )
+  return response.forks
 }
 
 export function downloadGeoGpx(
@@ -122,8 +137,8 @@ export interface GeoTrackPayload {
   sourceFormat?: 'gpx' | 'kml' | 'kmz'
   /** Трек, из точки которого публикуется точка из «Нового трека». */
   trackId?: string
-  /** Количество лучей развилки: 3 = Y/У, 4 = X/Х, 6 = Ж. */
-  arms?: 3 | 4 | 6
+  /** Количество лучей развилки: 3 = Y/У, 4 = X/Х, 5 = звезда, 6 = Ж. */
+  arms?: 3 | 4 | 5 | 6
 }
 
 function geoTrackForm(payload: GeoTrackPayload): FormData {
@@ -173,7 +188,7 @@ export function createGeoObjectPoint(
 export interface GeoTrackForkResult {
   id: string
   trackId: string
-  arms: 3 | 4 | 6
+  arms: 3 | 4 | 5 | 6
   description: string | null
   photoUrl: string | null
   createdAt: string

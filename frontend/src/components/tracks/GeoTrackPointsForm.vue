@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import GeoMap from '@/components/tracks/GeoMap.vue'
+import ForkArmsIcon from '@/components/tracks/ForkArmsIcon.vue'
 import {
   FORK_TYPE_CODE,
   type GeoTrackPointsFormApi,
 } from '@/components/tracks/useGeoTrackPointsForm'
 import { SKIP_TYPE_CODE } from '@/components/tracks/useGeoPointCreateForm'
-import type { GeoType } from '@/types/geo'
-import fork3Icon from '@/assets/geo-forks/fork-3.png'
-import fork4Icon from '@/assets/geo-forks/fork-4.png'
-import fork6Icon from '@/assets/geo-forks/fork-6.png'
+import type { GeoFeature, GeoForkMarker, GeoType } from '@/types/geo'
 
 /**
  * Секции точек трека в форме «Новый трек» (25.12.2026).
@@ -20,17 +18,43 @@ import fork6Icon from '@/assets/geo-forks/fork-6.png'
  * `geo_track_forks`, переключатель лучей 3/4/6, без «Добавить фото»), а у
  * дубля координат обычный точечный тип запрещён.
  */
-const props = defineProps<{
-  form: GeoTrackPointsFormApi
-  /** Точечные типы из справочника (без «Развилки»). */
-  pointTypes: GeoType[]
+const props = withDefaults(
+  defineProps<{
+    form: GeoTrackPointsFormApi
+    /** Точечные типы из справочника (без «Развилки»). */
+    pointTypes: GeoType[]
+    /** Объекты по текущему фильтру — как на основной карте. */
+    mapFeatures?: GeoFeature[]
+    /** Развилки треков в окне карты. */
+    mapForks?: GeoForkMarker[]
+    /** Добавляемый трек: его линия видна на мини-карте до публикации. */
+    mapTrackLine?: { lat: number; lng: number }[][] | null
+    /** Выбранный на основной карте объект — подсветка на мини-карте. */
+    mapSelected?: GeoFeature | null
+  }>(),
+  {
+    mapFeatures: () => [],
+    mapForks: () => [],
+    mapTrackLine: null,
+    mapSelected: null,
+  },
+)
+
+const emit = defineEmits<{
+  (event: 'select', feature: GeoFeature): void
+  (event: 'select-fork', fork: GeoForkMarker): void
 }>()
 
-const forkArms = [
-  { value: 3, label: '3 луча (Y)', icon: fork3Icon },
-  { value: 4, label: '4 луча (X)', icon: fork4Icon },
-  { value: 6, label: '6 лучей (Ж)', icon: fork6Icon },
-] as const
+const forkArms = [3, 4, 5, 6] as const
+
+function forkArmsWord(arms: number): string {
+  return arms === 5 || arms === 6 ? 'лучей' : 'луча'
+}
+
+/** Подпись «3 луча», «4 луча», «5 лучей», «6 лучей». */
+function forkArmsLabel(arms: number): string {
+  return `${arms} ${forkArmsWord(arms)}`
+}
 
 function pointTitle(
   draft: { entry: { name: string } },
@@ -170,38 +194,46 @@ function statusClass(draft: { typeCode: string }): string {
           class="flex flex-col gap-2 rounded-xl border border-sky-300 bg-white/70 p-2"
           :data-test="`geo-form-track-point-fork-${index}`"
         >
-          <span class="text-sm text-text">Форма развилки — количество лучей</span>
-          <div class="flex flex-wrap gap-2">
+          <span class="text-sm text-text">
+            Форма развилки — {{ forkArmsLabel(draft.arms) }}
+          </span>
+          <!--
+            Кнопки полностью круглые, без видимых подписей — только символ
+            лучей; число лучей есть в подсказке, aria-label и подписи выше.
+          -->
+          <div
+            class="flex flex-wrap items-center gap-2"
+            role="radiogroup"
+            :aria-label="`Форма развилки — ${forkArmsLabel(draft.arms)}`"
+          >
             <label
-              v-for="option in forkArms"
-              :key="option.value"
-              class="inline-flex cursor-pointer items-center gap-2 rounded-xl border px-2 py-1.5 text-sm"
-              :class="
-                draft.arms === option.value
-                  ? 'border-sky-500 bg-sky-50 text-text'
-                  : 'border-border bg-white text-muted'
-              "
+              v-for="arms in forkArms"
+              :key="arms"
+              class="inline-flex cursor-pointer"
+              :title="forkArmsLabel(arms)"
             >
               <input
                 type="radio"
                 class="sr-only"
                 name="geo-track-fork-arms"
-                :value="option.value"
-                :checked="draft.arms === option.value"
-                :data-test="`geo-form-track-point-arms-${index}-${option.value}`"
+                :value="arms"
+                :checked="draft.arms === arms"
+                :data-test="`geo-form-track-point-arms-${index}-${arms}`"
                 @change="form.onForkArmsChange(draft, $event)"
               />
-              <img
-                :src="option.icon"
-                :alt="option.label"
-                class="h-7 w-7"
-              />
-              <span>{{ option.label }}</span>
+              <span
+                class="flex h-11 w-11 items-center justify-center rounded-full border-2 transition-colors"
+                :class="
+                  draft.arms === arms
+                    ? 'border-sky-500 bg-sky-100 text-sky-900'
+                    : 'border-border bg-white text-muted hover:border-primary'
+                "
+              >
+                <ForkArmsIcon :arms="arms" :size="22" />
+              </span>
+              <span class="sr-only">{{ forkArmsLabel(arms) }}</span>
             </label>
           </div>
-          <span class="text-xs text-muted">
-            Пятилучевой вариант пока не поддерживается схемой.
-          </span>
         </div>
 
         <label class="flex flex-col gap-1 text-sm text-muted">
@@ -348,11 +380,16 @@ function statusClass(draft: { typeCode: string }): string {
         >
           <span class="text-xs text-muted">Мини-карта с этой точкой</span>
           <GeoMap
-            :features="[]"
+            :features="props.mapFeatures"
+            :forks="props.mapForks"
+            :selected="props.mapSelected"
             :draft-points="form.markers"
+            :draft-line="props.mapTrackLine"
             :draft-active-index="index"
             :focus-point="{ lat: draft.entry.lat, lng: draft.entry.lng }"
             mini
+            @select="emit('select', $event)"
+            @select-fork="emit('select-fork', $event)"
           />
         </div>
       </div>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
+import GeoMap from '@/components/tracks/GeoMap.vue'
 import type { GeoPointCreateFormApi } from '@/components/tracks/useGeoPointCreateForm'
 import { SKIP_TYPE_CODE } from '@/components/tracks/useGeoPointCreateForm'
-import type { GeoType } from '@/types/geo'
+import type { GeoFeature, GeoForkMarker, GeoType } from '@/types/geo'
 
 /**
  * Форма «Новая точка» (24.12.2026) — только разметка.
@@ -11,15 +12,42 @@ import type { GeoType } from '@/types/geo'
  * черновые точки переживают пересоздание формы при переключении полного
  * экрана. Здесь — секции точек, поля, фото/медиа и общая кнопка публикации.
  */
-const props = defineProps<{
-  form: GeoPointCreateFormApi
-  /** Точечные типы из справочника (без «Развилки»). */
-  pointTypes: GeoType[]
-  /** Публикация запрещена (например, автору после 38 дизлайков). */
-  disabled?: boolean
+const props = withDefaults(
+  defineProps<{
+    form: GeoPointCreateFormApi
+    /** Точечные типы из справочника (без «Развилки»). */
+    pointTypes: GeoType[]
+    /** Публикация запрещена (например, автору после 38 дизлайков). */
+    disabled?: boolean
+    /**
+     * Мини-карта в секции точки показывает не только черновые шарики, но и
+     * окружающие объекты по текущему фильтру — как основная карта (25.12.2026).
+     */
+    mapFeatures?: GeoFeature[]
+    /** Развилки треков в окне карты. */
+    mapForks?: GeoForkMarker[]
+    /** Выбранный на основной карте объект — подсветка на мини-карте. */
+    mapSelected?: GeoFeature | null
+  }>(),
+  {
+    disabled: false,
+    mapFeatures: () => [],
+    mapForks: () => [],
+    mapSelected: null,
+  },
+)
+
+const emit = defineEmits<{
+  (event: 'close'): void
+  (event: 'select', feature: GeoFeature): void
+  (event: 'select-fork', fork: GeoForkMarker): void
 }>()
 
-const emit = defineEmits<{ (event: 'close'): void }>()
+/** Размер файла в подписи загрузки: у больших KMZ видно, что читается. */
+function fileSizeLabel(size: number): string {
+  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} МБ`
+  return `${Math.max(1, Math.round(size / 1024))} КБ`
+}
 
 /**
  * Заголовок секции и шарика на карте — один и тот же номер.
@@ -152,13 +180,23 @@ function statusClass(draft: { typeCode: string }): string {
         </span>
       </div>
 
-      <p
+      <div
         v-if="form.fileParsing"
-        class="text-xs text-muted"
+        class="flex items-center gap-2 rounded-xl border border-primary/50 bg-primary/5 px-3 py-2 text-sm text-text"
+        role="status"
+        aria-live="polite"
         data-test="geo-form-file-loading"
       >
-        Читаю файл…
-      </p>
+        <span
+          class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent"
+          aria-hidden="true"
+        />
+        <span class="break-words">
+          Читаю файл{{ form.sourceFile ? ` — ${form.sourceFile.name}` : '' }}{{
+            form.sourceFile ? ` (${fileSizeLabel(form.sourceFile.size)})` : ''
+          }}…
+        </span>
+      </div>
       <p
         v-if="form.fileError"
         class="text-xs text-danger"
@@ -411,6 +449,28 @@ function statusClass(draft: { typeCode: string }): string {
             </label>
           </div>
           </template>
+
+          <div
+            class="flex flex-col gap-1"
+            :data-test="`geo-form-point-map-${index}`"
+          >
+            <span class="text-xs text-muted">Мини-карта с этой точкой</span>
+            <GeoMap
+              :features="props.mapFeatures"
+              :forks="props.mapForks"
+              :selected="props.mapSelected"
+              :draft-points="form.markers"
+              :draft-active-index="index"
+              :focus-point="
+                draft.entry
+                  ? { lat: draft.entry.lat, lng: draft.entry.lng }
+                  : null
+              "
+              mini
+              @select="emit('select', $event)"
+              @select-fork="emit('select-fork', $event)"
+            />
+          </div>
         </div>
       </section>
     </div>
