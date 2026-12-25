@@ -28,6 +28,7 @@ export function useGeoTrackNodesForm() {
   const baseSegments = ref<KmzPoint[][]>([])
   const sources = ref<TrackLineSource[]>([])
   const nodes = ref<TrackNodeDraft[]>([])
+  const activeIndex = ref<number | null>(null)
   const checking = ref(false)
   const error = ref<string | null>(null)
 
@@ -62,6 +63,12 @@ export function useGeoTrackNodesForm() {
       forks,
       network,
     ).map((contact) => ({ ...contact, decision: null }))
+    // Все секции узлов изначально свёрнуты, как и секции точек.
+    activeIndex.value = null
+  }
+
+  function activateNode(index: number): void {
+    activeIndex.value = activeIndex.value === index ? null : index
   }
 
   function setDecision(
@@ -75,6 +82,7 @@ export function useGeoTrackNodesForm() {
     baseSegments.value = []
     sources.value = []
     nodes.value = []
+    activeIndex.value = null
     checking.value = false
     error.value = null
   }
@@ -83,12 +91,14 @@ export function useGeoTrackNodesForm() {
     baseSegments,
     sources,
     nodes,
+    activeIndex,
     checking,
     error,
     pendingCount,
     resolvedSegments,
     hasSource,
     setSource,
+    activateNode,
     setDecision,
     reset,
   })

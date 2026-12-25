@@ -173,6 +173,23 @@ describe('geo-track-merge', () => {
     expect(findNearbyFork(point(1), [existing], forks, 'ski')).toBeNull()
   })
 
+  it('две вершины у одной цели — один узел, ближайшая вершина', () => {
+    const existing = source('e', [[point(-100), point(0)]])
+    const newTrack: KmzPoint[][] = [[point(9), point(2), point(100)]]
+    const contacts = detectTrackContacts(
+      newTrack,
+      [existing],
+      [],
+      'main',
+    )
+    expect(contacts).toHaveLength(1)
+    expect(contacts[0]).toMatchObject({
+      kind: 'end',
+      pointIndex: 1,
+    })
+    expect(contacts[0]!.distanceMeters).toBeCloseTo(2, 1)
+  })
+
   it('сети main и ski не смешиваются', () => {
     const ski = source(
       's',

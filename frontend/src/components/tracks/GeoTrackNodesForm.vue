@@ -91,6 +91,12 @@ function sectionClass(node: TrackNodeDraft): string {
   if (node.decision === 'skip') return 'border-red-400 bg-red-50'
   return 'border-amber-400 bg-amber-50'
 }
+
+function sectionBodyClass(node: TrackNodeDraft): string {
+  if (node.decision === 'join') return 'border-emerald-300 bg-emerald-50/70'
+  if (node.decision === 'skip') return 'border-red-300 bg-red-50/70'
+  return 'border-amber-300 bg-amber-50/70'
+}
 </script>
 
 <template>
@@ -104,25 +110,44 @@ function sectionClass(node: TrackNodeDraft): string {
       :data-kind="node.kind"
       :data-decision="node.decision ?? 'none'"
     >
-      <div class="flex flex-col gap-2 px-3 py-2">
-        <div class="flex min-w-0 flex-wrap items-baseline gap-2">
-          <span class="text-sm font-semibold text-text">
-            Узел {{ index + 1 }} — {{ positionLabel(node) }}.
+      <button
+        type="button"
+        class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left"
+        :aria-expanded="props.form.activeIndex === index"
+        :data-test="`geo-form-track-node-toggle-${index}`"
+        @click="props.form.activateNode(index)"
+      >
+        <span class="flex min-w-0 flex-col gap-0.5">
+          <span class="flex min-w-0 flex-wrap items-baseline gap-2">
+            <span class="text-sm font-semibold text-text">
+              Узел {{ index + 1 }} — {{ positionLabel(node) }}.
+            </span>
+            <span
+              class="text-xs font-medium"
+              :class="statusClass(node)"
+              :data-test="`geo-form-track-node-status-${index}`"
+            >
+              {{ statusLabel(node) }}
+            </span>
           </span>
           <span
-            class="text-xs font-medium"
-            :class="statusClass(node)"
-            :data-test="`geo-form-track-node-status-${index}`"
+            class="text-xs text-muted"
+            :data-test="`geo-form-track-node-target-${index}`"
           >
-            {{ statusLabel(node) }}
+            {{ kindLabel(node) }} · {{ distanceLabel(node.distanceMeters) }}
           </span>
-        </div>
-        <span
-          class="text-xs text-muted"
-          :data-test="`geo-form-track-node-target-${index}`"
-        >
-          {{ kindLabel(node) }} · {{ distanceLabel(node.distanceMeters) }}
         </span>
+        <span class="shrink-0 text-xs text-muted" aria-hidden="true">
+          {{ props.form.activeIndex === index ? '▾' : '▸' }}
+        </span>
+      </button>
+
+      <div
+        v-if="props.form.activeIndex === index"
+        class="flex flex-col gap-3 border-t px-3 py-3"
+        :class="sectionBodyClass(node)"
+        :data-test="`geo-form-track-node-body-${index}`"
+      >
         <div class="flex flex-wrap gap-2">
           <button
             type="button"
@@ -153,27 +178,27 @@ function sectionClass(node: TrackNodeDraft): string {
             Не соединять
           </button>
         </div>
-      </div>
-      <div
-        class="flex flex-col gap-1 border-t border-border/70 px-3 py-2"
-        :data-test="`geo-form-track-node-map-${index}`"
-      >
-        <span class="text-xs text-muted">Мини-карта узла</span>
-        <GeoMap
-          :features="props.mapFeatures"
-          :forks="props.mapForks"
-          :selected="props.mapSelected"
-          :selected-fork="
-            node.kind === 'fork' && node.forkId ? node.forkId : null
-          "
-          :draft-points="props.draftPoints"
-          :draft-line="props.mapTrackLine"
-          :focus-point="{ lat: node.target.lat, lng: node.target.lng }"
-          focus-point-marker
-          mini
-          @select="emit('select', $event)"
-          @select-fork="emit('select-fork', $event)"
-        />
+        <div
+          class="flex flex-col gap-1"
+          :data-test="`geo-form-track-node-map-${index}`"
+        >
+          <span class="text-xs text-muted">Мини-карта узла</span>
+          <GeoMap
+            :features="props.mapFeatures"
+            :forks="props.mapForks"
+            :selected="props.mapSelected"
+            :selected-fork="
+              node.kind === 'fork' && node.forkId ? node.forkId : null
+            "
+            :draft-points="props.draftPoints"
+            :draft-line="props.mapTrackLine"
+            :focus-point="{ lat: node.target.lat, lng: node.target.lng }"
+            focus-point-marker
+            mini
+            @select="emit('select', $event)"
+            @select-fork="emit('select-fork', $event)"
+          />
+        </div>
       </div>
     </section>
   </div>

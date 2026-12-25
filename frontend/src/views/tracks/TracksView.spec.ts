@@ -2027,18 +2027,31 @@ describe('TracksView', () => {
         )
         .exists(),
     ).toBe(true)
-    const nodeMap = wrapper
-      .findAllComponents({ name: 'GeoMap' })
-      .find((component) => component.props('mini'))
-    expect(nodeMap?.props('focusPoint')).toEqual({ lat: 0, lng: 0.00008 })
-    expect(nodeMap?.props('focusPointMarker')).toBe(true)
-    expect(nodeMap?.props('draftLine')?.[0]?.[0]).toEqual({ lng: 0, lat: 0 })
+    // Секция узла свёрнута, как и секция точки: сначала только заголовок.
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-toggle-0"]').attributes(
+        'aria-expanded',
+      ),
+    ).toBe('false')
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-body-0"]').exists(),
+    ).toBe(false)
     expect(
       wrapper.find('[data-test="geo-form-track-node-target-0"]').text(),
     ).toContain('конец трека «Дорога»')
     expect(
       wrapper.find('[data-test="geo-form-track-node-status-0"]').text(),
     ).toBe('Решение не принято')
+
+    await wrapper
+      .find('[data-test="geo-form-track-node-toggle-0"]')
+      .trigger('click')
+    const nodeMap = wrapper
+      .findAllComponents({ name: 'GeoMap' })
+      .find((component) => component.props('mini'))
+    expect(nodeMap?.props('focusPoint')).toEqual({ lat: 0, lng: 0.00008 })
+    expect(nodeMap?.props('focusPointMarker')).toBe(true)
+    expect(nodeMap?.props('draftLine')?.[0]?.[0]).toEqual({ lng: 0, lat: 0 })
 
     // Без решения публикация не уходит.
     await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
@@ -2115,6 +2128,9 @@ describe('TracksView', () => {
     await flushPromises()
     await flushPromises()
 
+    await wrapper
+      .find('[data-test="geo-form-track-node-toggle-0"]')
+      .trigger('click')
     await wrapper.find('[data-test="geo-form-track-node-skip-0"]').trigger('click')
     expect(
       wrapper.find('[data-test="geo-form-track-node-status-0"]').text(),
@@ -2215,6 +2231,9 @@ describe('TracksView', () => {
         .text(),
     ).toContain('Дорога с развилкой')
 
+    await wrapper
+      .find('[data-test="geo-form-track-node-toggle-0"]')
+      .trigger('click')
     await wrapper.find('[data-test="geo-form-track-node-join-0"]').trigger('click')
     await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
     await flushPromises()

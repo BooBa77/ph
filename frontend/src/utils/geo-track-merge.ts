@@ -624,7 +624,36 @@ export function detectTrackContacts(
     }
   }
 
-  return result
+  return dedupeContactsByTarget(result)
+}
+
+/**
+ * Один узел на одно место привязки.
+ *
+ * Две соседние вершины нового трека могут обе попасть в круг одного конца,
+ * развилки или вершины существующего трека. Если оставить оба узла, при
+ * «соединить» обе вершины уедут в одну координату и склеят сегмент. Поэтому
+ * на каждую точку-цель оставляем только ближайшую вершину (при равенстве —
+ * более раннюю по порядку трека).
+ */
+function dedupeContactsByTarget(contacts: readonly TrackContact[]): TrackContact[] {
+  const best = new Map<string, TrackContact>()
+  for (const contact of contacts) {
+    const key = `${contact.target.lat.toFixed(9)},${contact.target.lng.toFixed(9)}`
+    const previous = best.get(key)
+    if (
+      previous === undefined ||
+      contact.distanceMeters < previous.distanceMeters - EPS
+    ) {
+      best.set(key, contact)
+    }
+  }
+  return contacts.filter(
+    (contact) =>
+      best.get(
+        `${contact.target.lat.toFixed(9)},${contact.target.lng.toFixed(9)}`,
+      ) === contact,
+  )
 }
 
 function tieBreaker(candidate: Candidate): string {
