@@ -8,11 +8,12 @@ import {
 } from './geo-duplicates';
 
 /**
- * Защита от дублей линий (18.12.2026).
+ * Защита от дублей линий (18.12.2026; только 100% с 25.12.2026).
  *
- * Сравниваем только с линиями того же автора; ≥10% уникальных точек
- * нового трека, точно совпавших с одной из его линий, — отказ. Подрезанный
- * фрагмент даёт 100%, а визуально похожая линия с другими вершинами — 0%.
+ * Сравниваем только с линиями того же автора; отказ — когда все уникальные
+ * точки нового трека точно совпали с одной из его линий. Частичное наложение
+ * своих треков разрешено: при утверждении такие участки сливаются. Подрезанный
+ * фрагмент даёт 100%, визуально похожая линия с другими вершинами — 0%.
  */
 function line(
   coordinates: Array<[number, number]>,
@@ -28,27 +29,28 @@ function own(id: string, coordinates: Array<[number, number]>): OwnLineGeometry 
 }
 
 describe('защита от дублей линий', () => {
-  it('ровно 10% совпавших точек уже дубль', () => {
-    const existing = Array.from({ length: 10 }, (_, index) => [
-      100 + index,
-      50,
-    ] as [number, number]);
-    const novel: Array<[number, number]> = Array.from({ length: 9 }, (_, index) => [
-      200 + index,
-      60,
-    ]);
-    novel.push([100, 50]);
+  it('100% совпавших точек — дубль', () => {
+    const existing: Array<[number, number]> = [
+      [100, 50],
+      [101, 51],
+      [102, 52],
+    ];
+    const novel: Array<[number, number]> = [
+      [100, 50],
+      [101, 51],
+      [102, 52],
+    ];
 
     const match = findDuplicateOwnLine(line(novel), [own('1', existing)]);
     expect(match).toMatchObject({
       id: '1',
-      matched: 1,
-      total: 10,
+      matched: 3,
+      total: 3,
     });
     expect(match?.ratio).toBeCloseTo(DUPLICATE_LINE_THRESHOLD);
   });
 
-  it('меньше 10% — не дубль', () => {
+  it('частичное наложение своей линии — не дубль', () => {
     const existing: Array<[number, number]> = Array.from(
       { length: 10 },
       (_, index) => [100 + index, 50],
@@ -102,9 +104,9 @@ describe('защита от дублей линий', () => {
       [306, 70],
       [307, 70],
     ]);
-    // С каждой линией совпадает по одной точке из десяти = 10%, и это
-    // именно дубль: порог считается по одной линии, а не по объединению.
-    expect(findDuplicateOwnLine(novel, [first, second])?.id).toBe('1');
+    // С каждой линией совпадает по одной точке из десяти, но ни одна не
+    // даёт 100% — значит, это не дубль.
+    expect(findDuplicateOwnLine(novel, [first, second])).toBeNull();
   });
 
   it('визуально похожая линия с другими точками не блокируется', () => {
@@ -128,18 +130,18 @@ describe('защита от дублей линий', () => {
     ]);
     const novel = line([
       [100, 50],
-      [200, 60],
       [100, 50],
+      [101, 51],
       [100, 50],
+      [101, 51],
       [100, 50],
+      [101, 51],
       [100, 50],
-      [100, 50],
-      [100, 50],
-      [100, 50],
+      [101, 51],
       [100, 50],
     ]);
-    // Уникальных точек две, одна совпала — 50%, а не 10%.
-    expect(findDuplicateOwnLine(novel, [existing])?.ratio).toBe(0.5);
+    // Уникальных точек две, обе совпали — дубль, несмотря на повторы.
+    expect(findDuplicateOwnLine(novel, [existing])?.ratio).toBe(1);
   });
 
   it('MultiLineString тоже считается', () => {
@@ -152,14 +154,14 @@ describe('защита от дублей линий', () => {
       coordinates: [
         [
           [100, 50],
-          [200, 60],
+          [101, 51],
         ],
         [
-          [201, 61],
-          [202, 62],
+          [101, 51],
+          [100, 50],
         ],
       ],
     };
-    expect(findDuplicateOwnLine(novel, [existing])?.ratio).toBe(0.25);
+    expect(findDuplicateOwnLine(novel, [existing])?.ratio).toBe(1);
   });
 });

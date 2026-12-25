@@ -71,9 +71,10 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
   let lineCounter = 0;
 
   /**
-   * Тесты создают много треков одним автором; с 18.12.2026 одинаковые
-   * точки — повод для отказа (защита от дублей). Поэтому однотипным
-   * вызовам даём сдвиг координат, а не одну и ту же линию.
+   * Тесты создают много треков одним автором; с 25.12.2026 отказ только при
+   * 100% совпадении всех уникальных точек своей линии. Поэтому однотипным
+   * вызовам всё равно даём сдвиг координат, чтобы не проверять дубль там,
+   * где сценарий не про него.
    */
   function uniqueLineKml(): string {
     lineCounter += 1;
@@ -788,8 +789,12 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     expect(innerNames.every((name) => name.endsWith('.kmz'))).toBe(true);
   });
 
-  it('дубль своей линии — 409, чужая линия не мешает', async () => {
-    const kml = uniqueLineKml();
+  it('дубль своей линии — 409, частичное наложение и чужая линия не мешают', async () => {
+    const lineKml = (coordinates: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><name>Линия</name><LineString><coordinates>${coordinates}</coordinates></LineString></Placemark>
+</Document></kml>`;
+    const kml = lineKml('62.1,12.1 62.2,12.2 62.3,12.3');
     const first = await createTrack(researcherToken, 'Дубль линии 1', {
       buffer: Buffer.from(kml),
       filename: 'dup.kml',
@@ -802,6 +807,16 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     }).expect(409);
     expect(String(second.body.message)).toContain('совпадает');
     expect(String(second.body.message)).toContain('дублировать свои треки нельзя');
+
+    // С 25.12.2026 частичное наложение своих неутверждённых треков — часть
+    // схемы: такие участки сливаются при утверждении, отказ только за 100%.
+    const partial = await createTrack(researcherToken, 'Частичное наложение', {
+      buffer: Buffer.from(
+        lineKml('62.1,12.1 62.4,12.4 62.5,12.5'),
+      ),
+      filename: 'partial.kml',
+    }).expect(201);
+    createdTrackIds.push(String(partial.body.id));
 
     // Тот же трек у другого автора — не дубль: сравниваем только свои линии.
     const other = await createTrack(outsiderToken, 'Та же линия другого', {
