@@ -17,6 +17,13 @@ import {
   pointDescriptionText,
   SKIP_TYPE_CODE,
 } from '@/components/tracks/useGeoPointCreateForm'
+import {
+  findNearbyFork,
+  type TrackForkMatch,
+  type TrackForkSource,
+  type TrackLineSource,
+  type TrackNetwork,
+} from '@/utils/geo-track-merge'
 
 /** Псевдотип секции «Развилка»: уходит не в `geo_objects`, а в `geo_track_forks`. */
 export const FORK_TYPE_CODE = '__fork'
@@ -44,6 +51,14 @@ export interface TrackPointDraft {
   selectedPhotoKey: string | null
   /** Координаты уже есть на карте: обычный тип нельзя, только пропуск/развилка. */
   duplicate: boolean
+  /**
+   * Развилка существующего трека своей сети в круге 10 м. Если такую точку
+   * пометить «Развилкой», она не публикуется: всё совмещается на развилке
+   * существующего трека (25.12.2026).
+   */
+  forkMatch: TrackForkMatch | null
+  /** Точку-развилку автоматически убрали из публикации: рядом уже есть развилка. */
+  forkAutoSkipped: boolean
   published: boolean
 }
 
@@ -91,6 +106,9 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
   const mediaError = ref<string | null>(null)
   const lightboxSrc = ref<string | null>(null)
   const lightboxAlt = ref('Фото')
+  const existingSources = ref<TrackLineSource[]>([])
+  const existingForks = ref<TrackForkSource[]>([])
+  const forkNetwork = ref<TrackNetwork>('main')
 
   let draftKeySeq = 0
   let photoKeySeq = 0
@@ -176,8 +194,45 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
       photos,
       selectedPhotoKey: photos.length === 1 ? (photos[0]?.key ?? null) : null,
       duplicate: false,
+      forkMatch: null,
+      forkAutoSkipped: false,
       published: false,
     }
+  }
+
+  /** Пересчитать ближайшую существующую развилку для каждой точки. */
+  function applyForkMatches(): void {
+    for (const draft of drafts.value) {
+      const match = findNearbyFork(
+        { lat: draft.entry.lat, lng: draft.entry.lng },
+        existingSources.value,
+        existingForks.value,
+        forkNetwork.value,
+      )
+      draft.forkMatch = match
+      if (draft.typeCode === FORK_TYPE_CODE && match !== null) {
+        draft.typeCode = SKIP_TYPE_CODE
+        draft.forkAutoSkipped = true
+      } else if (match === null) {
+        draft.forkAutoSkipped = false
+      }
+    }
+  }
+
+  /**
+   * Передать существующие треки и развилки своей сети для проверки новых
+   * точек-развилок. Вызывается из страницы после загрузки контекста нового
+   * трека; при смене сети контекст перечитывается.
+   */
+  function setExistingForks(
+    sources: readonly TrackLineSource[],
+    forks: readonly TrackForkSource[],
+    network: TrackNetwork,
+  ): void {
+    existingSources.value = [...sources]
+    existingForks.value = [...forks]
+    forkNetwork.value = network
+    applyForkMatches()
   }
 
   /**
@@ -230,6 +285,8 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
   function setEntries(entries: readonly KmzPointEntry[]): void {
     parseSeq += 1
     clearDrafts()
+    existingSources.value = []
+    existingForks.value = []
     drafts.value = entries.map(makeDraft)
     // Все секции точек на треке изначально свёрнуты, даже первая.
     activeIndex.value = null
@@ -239,6 +296,8 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
   function reset(): void {
     parseSeq += 1
     clearDrafts()
+    existingSources.value = []
+    existingForks.value = []
   }
 
   async function loadDraftMedia(draft: TrackPointDraft | null): Promise<void> {
@@ -302,6 +361,23 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
     ) {
       draft.typeCode = SKIP_TYPE_CODE
       return
+    }
+    draft.forkAutoSkipped = false
+    if (value === FORK_TYPE_CODE) {
+      // Рядом уже есть развилка своей сети: новую не публикуем, всё
+      // совмещается на развилке существующего трека.
+      const match = findNearbyFork(
+        { lat: draft.entry.lat, lng: draft.entry.lng },
+        existingSources.value,
+        existingForks.value,
+        forkNetwork.value,
+      )
+      draft.forkMatch = match
+      if (match !== null) {
+        draft.typeCode = SKIP_TYPE_CODE
+        draft.forkAutoSkipped = true
+        return
+      }
     }
     draft.typeCode = value
     if (value === FORK_TYPE_CODE) {
@@ -440,6 +516,7 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
     const points: GeoFeature[] = []
     let forks = 0
     try {
+      applyForkMatches()
       for (const draft of [...drafts.value]) {
         if (
           draft.published ||
@@ -493,6 +570,7 @@ export function useGeoTrackPointsForm(options: GeoTrackPointsFormOptions) {
     markers,
     pendingCount,
     setEntries,
+    setExistingForks,
     reset,
     activatePoint,
     openPoint,

@@ -1,20 +1,50 @@
 <script setup lang="ts">
+import GeoMap from '@/components/tracks/GeoMap.vue'
 import type {
   GeoTrackNodesFormApi,
   TrackNodeDraft,
 } from '@/components/tracks/useGeoTrackNodesForm'
+import type { GeoFeature, GeoForkMarker } from '@/types/geo'
 
 /**
  * Секции «Узлы трека» формы «Новый трек» (25.12.2026).
  *
- * Каждая секция — место контакта нового трека с существующим. В ней только
- * два решения: «соединить» (вершина нового трека встаёт ровно в выбранную
- * точку существующего) и «не соединять» (геометрия остаётся как есть).
- * «Пропустить» и «не задан» здесь недоступны: без решения публикация не
- * уходит. Это не форма развилки — `geo_track_forks` к узлам не привязана.
+ * Каждая секция — место контакта нового трека с существующим: конец,
+ * развилка, вершина или точка сегмента в круге 10 м. В ней только два
+ * решения: «соединить» (вершина нового трека встаёт ровно в выбранную точку
+ * существующего) и «не соединять» (геометрия остаётся как есть). «Пропустить»
+ * и «не задан» здесь недоступны: без решения публикация не уходит.
+ *
+ * С 25.12.2026 внутри секции есть мини-карта (максимальный зум) и
+ * кольцо в точке привязки, а заголовок говорит о положении узла на новом
+ * треке и статусе: «Узел 1 — начало трека. Не присоединён».
  */
-const props = defineProps<{
-  form: GeoTrackNodesFormApi
+const props = withDefaults(
+  defineProps<{
+    form: GeoTrackNodesFormApi
+    /** Объекты того же контекста нового трека — как на основной карте. */
+    mapFeatures?: GeoFeature[]
+    /** Развилки треков своей сети. */
+    mapForks?: GeoForkMarker[]
+    /** Добавляемый трек: его линия видна на мини-карте до публикации. */
+    mapTrackLine?: { lat: number; lng: number }[][] | null
+    /** Выбранный на основной карте объект — подсветка на мини-карте. */
+    mapSelected?: GeoFeature | null
+    /** Черновые точки трека: видны и на карте узла. */
+    draftPoints?: { lat: number; lng: number; filled?: boolean }[]
+  }>(),
+  {
+    mapFeatures: () => [],
+    mapForks: () => [],
+    mapTrackLine: null,
+    mapSelected: null,
+    draftPoints: () => [],
+  },
+)
+
+const emit = defineEmits<{
+  (event: 'select', feature: GeoFeature): void
+  (event: 'select-fork', fork: GeoForkMarker): void
 }>()
 
 function kindLabel(node: TrackNodeDraft): string {
@@ -29,9 +59,24 @@ function distanceLabel(distance: number): string {
   return `${rounded.replace('.', ',')} м`
 }
 
+/** Положение вершины нового трека: начало/конец трека или участка/середина. */
+function positionLabel(node: TrackNodeDraft): string {
+  const segments = props.form.baseSegments
+  const points = segments[node.segmentIndex] ?? []
+  const isFirst = node.segmentIndex === 0 && node.pointIndex === 0
+  const isLast =
+    node.segmentIndex === segments.length - 1 &&
+    node.pointIndex === points.length - 1
+  if (isFirst) return 'начало трека'
+  if (isLast) return 'конец трека'
+  if (node.pointIndex === 0) return 'начало участка'
+  if (node.pointIndex === points.length - 1) return 'конец участка'
+  return 'середина трека'
+}
+
 function statusLabel(node: TrackNodeDraft): string {
-  if (node.decision === 'join') return 'Соединить'
-  if (node.decision === 'skip') return 'Не соединять'
+  if (node.decision === 'join') return 'Присоединён'
+  if (node.decision === 'skip') return 'Не присоединён'
   return 'Решение не принято'
 }
 
@@ -62,10 +107,7 @@ function sectionClass(node: TrackNodeDraft): string {
       <div class="flex flex-col gap-2 px-3 py-2">
         <div class="flex min-w-0 flex-wrap items-baseline gap-2">
           <span class="text-sm font-semibold text-text">
-            Узел {{ index + 1 }} — {{ kindLabel(node) }}
-          </span>
-          <span class="text-xs text-muted">
-            {{ distanceLabel(node.distanceMeters) }}
+            Узел {{ index + 1 }} — {{ positionLabel(node) }}.
           </span>
           <span
             class="text-xs font-medium"
@@ -75,6 +117,12 @@ function sectionClass(node: TrackNodeDraft): string {
             {{ statusLabel(node) }}
           </span>
         </div>
+        <span
+          class="text-xs text-muted"
+          :data-test="`geo-form-track-node-target-${index}`"
+        >
+          {{ kindLabel(node) }} · {{ distanceLabel(node.distanceMeters) }}
+        </span>
         <div class="flex flex-wrap gap-2">
           <button
             type="button"
@@ -105,6 +153,27 @@ function sectionClass(node: TrackNodeDraft): string {
             Не соединять
           </button>
         </div>
+      </div>
+      <div
+        class="flex flex-col gap-1 border-t border-border/70 px-3 py-2"
+        :data-test="`geo-form-track-node-map-${index}`"
+      >
+        <span class="text-xs text-muted">Мини-карта узла</span>
+        <GeoMap
+          :features="props.mapFeatures"
+          :forks="props.mapForks"
+          :selected="props.mapSelected"
+          :selected-fork="
+            node.kind === 'fork' && node.forkId ? node.forkId : null
+          "
+          :draft-points="props.draftPoints"
+          :draft-line="props.mapTrackLine"
+          :focus-point="{ lat: node.target.lat, lng: node.target.lng }"
+          focus-point-marker
+          mini
+          @select="emit('select', $event)"
+          @select-fork="emit('select-fork', $event)"
+        />
       </div>
     </section>
   </div>

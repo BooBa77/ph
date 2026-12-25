@@ -66,7 +66,11 @@ function pointTitle(
   return `${number} — ${name}`
 }
 
-function statusLabel(draft: { typeCode: string }): string {
+function statusLabel(draft: {
+  typeCode: string
+  forkAutoSkipped: boolean
+}): string {
+  if (draft.forkAutoSkipped) return 'Развилка уже есть'
   if (draft.typeCode === '') return 'Тип не задан'
   if (draft.typeCode === SKIP_TYPE_CODE) return 'Пропустить'
   if (draft.typeCode === FORK_TYPE_CODE) return 'Развилка'
@@ -142,6 +146,15 @@ function statusClass(draft: { typeCode: string }): string {
           >
             Эта точка уже указана на карте
           </span>
+          <span
+            v-if="draft.forkAutoSkipped"
+            class="text-xs text-red-900"
+            :data-test="`geo-form-track-point-fork-duplicate-${index}`"
+          >
+            Развилка уже есть на треке «{{
+              draft.forkMatch?.trackName ?? 'существующий трек'
+            }}» — точка не создаётся
+          </span>
         </span>
         <span class="shrink-0 text-xs text-muted" aria-hidden="true">
           {{ form.activeIndex === index ? '▾' : '▸' }}
@@ -187,6 +200,16 @@ function statusClass(draft: { typeCode: string }): string {
           :data-test="`geo-form-track-point-duplicate-body-${index}`"
         >
           Эта точка уже указана на карте
+        </p>
+
+        <p
+          v-if="draft.forkAutoSkipped"
+          class="text-sm font-semibold text-red-900"
+          :data-test="`geo-form-track-point-fork-duplicate-body-${index}`"
+        >
+          Развилка уже есть на треке «{{
+            draft.forkMatch?.trackName ?? 'существующий трек'
+          }}» — новая точка-развилка не публикуется
         </p>
 
         <div

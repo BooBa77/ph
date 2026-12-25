@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { KmzPoint } from '@/utils/kmz'
 import {
   detectTrackContacts,
+  findNearbyFork,
   findTrackDuplicateSections,
   resolveTrackSegments,
   trackDistanceMeters,
@@ -113,8 +114,10 @@ describe('geo-track-merge', () => {
     expect(contacts[0]!.target.lat).toBeCloseTo(point(0, 1).lat, 12)
   })
 
-  it('внутренняя вершина рядом с существующим треком узлом не считается', () => {
-    const existing = source('e', [[point(-50, 1), point(50, 1)]])
+  it('внутренняя вершина рядом с существующим треком — тоже узел', () => {
+    const existing = source('e', [
+      [point(-50, 1), point(0, 1), point(50, 1)],
+    ])
     const newTrack: KmzPoint[][] = [[point(-100), point(0, 1), point(100)]]
     const contacts = detectTrackContacts(
       newTrack,
@@ -123,7 +126,51 @@ describe('geo-track-merge', () => {
       'main',
     )
 
-    expect(contacts).toHaveLength(0)
+    expect(contacts).toHaveLength(1)
+    expect(contacts[0]).toMatchObject({
+      kind: 'vertex',
+      segmentIndex: 0,
+      pointIndex: 1,
+    })
+    expect(contacts[0]!.target.lat).toBeCloseTo(point(0, 1).lat, 12)
+  })
+
+  it('ближайшая развилка в круге важнее внутренней вершины и сегмента', () => {
+    const existing = source('e', [
+      [point(-50, 1), point(50, 1)],
+    ])
+    const forks: TrackForkSource[] = [
+      { id: 'f', trackId: 'e', ...point(1, 1) },
+    ]
+    const contacts = detectTrackContacts(
+      [[point(-100), point(0), point(100)]],
+      [existing],
+      forks,
+      'main',
+    )
+
+    expect(contacts).toHaveLength(1)
+    expect(contacts[0]).toMatchObject({
+      kind: 'fork',
+      forkId: 'f',
+      pointIndex: 1,
+    })
+  })
+
+  it('новая точка-развилка находит существующую развилку своей сети в круге', () => {
+    const existing = source('e', [[point(0), point(50)]])
+    const forks: TrackForkSource[] = [
+      { id: 'f', trackId: 'e', ...point(2) },
+    ]
+    const match = findNearbyFork(point(1), [existing], forks, 'main')
+    expect(match).toMatchObject({
+      id: 'f',
+      trackId: 'e',
+      trackName: 'Трек e',
+    })
+    expect(match?.distanceMeters).toBeCloseTo(1, 1)
+    expect(findNearbyFork(point(20), [existing], forks, 'main')).toBeNull()
+    expect(findNearbyFork(point(1), [existing], forks, 'ski')).toBeNull()
   })
 
   it('сети main и ski не смешиваются', () => {

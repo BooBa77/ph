@@ -4,8 +4,10 @@ import type { KmzPoint } from '@/utils/kmz'
 /**
  * Узловые точки и длинные дубли нового трека (25.12.2026).
  *
- * Контакт нового трека с существующим ищем в круге 10 м по концам нового
- * трека (начала и концы линий). Приоритет точки привязки: конец существующего трека →
+ * Контакт нового трека с существующим ищем в круге 10 м по **всем вершинам**
+ * нового трека, включая внутренние: пересечения и сближения треков — это
+ * тоже узлы, а развилка существующего трека в круге имеет приоритет над
+ * вершиной и сегментом. Приоритет точки привязки: конец существующего трека →
  * развилка → его вершина → ближайшая точка сегмента. Кандидаты одного
  * приоритета — по расстоянию. Сети `main`/`ski` не смешиваются.
  *
@@ -13,6 +15,10 @@ import type { KmzPoint } from '@/utils/kmz'
  * в среднем не дальше 5 м от его линии, с заметным продвижением вдоль неё.
  * Такой участок заменяется сегментом существующего трека. Существующие
  * треки не меняются, меняется только геометрия нового.
+ *
+ * Отдельно ищем новые точки-развилки в круге существующей развилки своей
+ * сети: такую точку публиковать не нужно, всё совмещается на развилке
+ * существующего трека.
  *
  * Модуль чистый: принятие решений (`соединить` / `не соединять`) и
  * применение правок к геометрии живут здесь, чтобы их можно было проверить
@@ -55,6 +61,56 @@ export interface TrackForkSource {
   trackId: string
   lat: number
   lng: number
+}
+
+/** Существующая развилка в круге новой точки-развилки (25.12.2026). */
+export interface TrackForkMatch extends TrackForkSource {
+  trackName: string
+  distanceMeters: number
+}
+
+/**
+ * Ближайшая развилка существующего трека своей сети в круге 10 м от точки.
+ *
+ * Если новая точка помечена «Развилкой», а рядом уже есть развилка чужого
+ * (существующего) трека, новую точку публиковать не нужно: всё совмещается
+ * на развилке существующего трека. Сеть берём по типу трека-родителя.
+ */
+export function findNearbyFork(
+  point: KmzPoint,
+  sources: readonly TrackLineSource[],
+  forks: readonly TrackForkSource[],
+  network: TrackNetwork,
+): TrackForkMatch | null {
+  const sourceById = new Map(
+    sources
+      .filter((source) => source.network === network)
+      .map((source) => [source.id, source]),
+  )
+  let best: TrackForkMatch | null = null
+  for (const fork of forks) {
+    const source = sourceById.get(fork.trackId)
+    if (source === undefined) continue
+    const distance = trackDistanceMeters(point, fork)
+    if (distance > TRACK_CONTACT_RADIUS_M) continue
+    const candidate: TrackForkMatch = {
+      id: fork.id,
+      trackId: fork.trackId,
+      lat: fork.lat,
+      lng: fork.lng,
+      trackName: source.name,
+      distanceMeters: distance,
+    }
+    if (
+      best === null ||
+      distance < best.distanceMeters - EPS ||
+      (Math.abs(distance - best.distanceMeters) <= EPS &&
+        candidate.id.localeCompare(best.id) < 0)
+    ) {
+      best = candidate
+    }
+  }
+  return best
 }
 
 export interface TrackContact {
@@ -461,11 +517,10 @@ export function detectTrackContacts(
 
   for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
     const points = segments[segmentIndex]!
-    // Узловыми считаем концы нового трека: внутренняя вершина, просто
-    // проходящая рядом с существующим треком, узлом не становится.
-    const probeIndexes =
-      points.length <= 1 ? [0] : [0, points.length - 1]
-    for (const pointIndex of probeIndexes) {
+    // Узловыми считаем все вершины нового трека: пересечение или сближение
+    // с существующим треком может быть и на внутренней вершине. Вершины
+    // длинного дубля пропускаем — этот участок заменяется автоматически.
+    for (let pointIndex = 0; pointIndex < points.length; pointIndex += 1) {
       const point = points[pointIndex]!
       if (duplicateSegments.has(`${segmentIndex}:${pointIndex}`)) continue
 

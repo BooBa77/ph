@@ -49,6 +49,7 @@ vi.mock('@/components/tracks/GeoMap.vue', async () => {
         features: { type: Array, default: () => [] },
         focus: { type: Object, default: null },
         focusPoint: { type: Object, default: null },
+        focusPointMarker: { type: Boolean, default: false },
         draftPoints: { type: Array, default: () => [] },
         draftLine: { type: Array, default: null },
         forks: { type: Array, default: () => [] },
@@ -1603,6 +1604,15 @@ describe('TracksView', () => {
     expect(
       wrapper.find('[data-test="geo-track-points-section"]').exists(),
     ).toBe(true)
+    // Точки вложены в общую секцию «На треке …», а не идут отдельными
+    // соседними секциями формы.
+    expect(
+      wrapper
+        .find(
+          '[data-test="geo-track-points-section"] [data-test="geo-form-track-point-toggle-0"]',
+        )
+        .exists(),
+    ).toBe(true)
     expect(
       wrapper.findAll('[data-test^="geo-form-track-point-toggle-"]'),
     ).toHaveLength(2)
@@ -2009,6 +2019,23 @@ describe('TracksView', () => {
     expect(wrapper.find('[data-test="geo-form-track-node-0"]').exists()).toBe(
       true,
     )
+    // Узел вложен в секцию «Узлы трека», а внутри него есть мини-карта.
+    expect(
+      wrapper
+        .find(
+          '[data-test="geo-track-nodes-section"] [data-test="geo-form-track-node-0"]',
+        )
+        .exists(),
+    ).toBe(true)
+    const nodeMap = wrapper
+      .findAllComponents({ name: 'GeoMap' })
+      .find((component) => component.props('mini'))
+    expect(nodeMap?.props('focusPoint')).toEqual({ lat: 0, lng: 0.00008 })
+    expect(nodeMap?.props('focusPointMarker')).toBe(true)
+    expect(nodeMap?.props('draftLine')?.[0]?.[0]).toEqual({ lng: 0, lat: 0 })
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-target-0"]').text(),
+    ).toContain('конец трека «Дорога»')
     expect(
       wrapper.find('[data-test="geo-form-track-node-status-0"]').text(),
     ).toBe('Решение не принято')
@@ -2089,12 +2116,115 @@ describe('TracksView', () => {
     await flushPromises()
 
     await wrapper.find('[data-test="geo-form-track-node-skip-0"]').trigger('click')
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-status-0"]').text(),
+    ).toBe('Не присоединён')
+    expect(wrapper.find('[data-test="geo-form-track-node-0"]').text()).toContain(
+      'Узел 1 — начало трека. Не присоединён',
+    )
     await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
     await flushPromises()
 
     expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
     const segments = vi.mocked(buildTrackKml).mock.calls.at(-1)?.[0]
     expect(segments?.[0]?.[0]).toEqual({ lng: 0, lat: 0 })
+  })
+
+  it('Новый трек: точка-развилка в круге существующей развилки не публикуется', async () => {
+    const existing: GeoFeature = {
+      ...LINE,
+      id: '9393',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [60.0, 10.0],
+          [60.3, 10.0],
+        ],
+      },
+      properties: {
+        ...LINE.properties,
+        id: '9393',
+        name: 'Дорога с развилкой',
+        type: TYPES[1]!,
+      },
+    }
+    // Новый трек отходит от развилки, а не идёт вдоль существующего.
+    const forkPoint = { lng: 60.1, lat: 10.0 }
+    const fork: GeoForkMarker = {
+      id: 'f1',
+      trackId: '9393',
+      arms: 4,
+      lng: forkPoint.lng,
+      lat: forkPoint.lat,
+      description: 'Старая развилка',
+      photoUrl: null,
+      createdAt: '2026-12-25T00:00:00.000Z',
+    }
+    vi.mocked(listGeoObjects).mockImplementation(async (_bbox, codes) =>
+      codes.includes('trail') ? collection([existing]) : collection([]),
+    )
+    vi.mocked(listGeoForks).mockResolvedValue([fork])
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [[forkPoint, { lng: 60.1, lat: 10.1 }]],
+      points: [forkPoint],
+      photos: [],
+    })
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '9600',
+      properties: { ...LINE.properties, id: '9600', name: 'Новый трек' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'fork-near.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await flushPromises()
+
+    // Узел трека в точке развилки — привязка к развилке существующего.
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-target-0"]').text(),
+    ).toContain('развилка трека «Дорога с развилкой»')
+    await wrapper
+      .find('[data-test="geo-form-track-point-toggle-0"]')
+      .trigger('click')
+    const select = wrapper.find('[data-test="geo-form-track-point-type-0"]')
+    await select.setValue('__fork')
+    await flushPromises()
+
+    // Точка-развилка убрана из публикации: рядом уже есть развилка.
+    expect((select.element as HTMLSelectElement).value).toBe('__skip')
+    expect(
+      wrapper.find('[data-test="geo-form-track-point-status-0"]').text(),
+    ).toBe('Развилка уже есть')
+    expect(
+      wrapper
+        .find('[data-test="geo-form-track-point-fork-duplicate-0"]')
+        .text(),
+    ).toContain('Дорога с развилкой')
+
+    await wrapper.find('[data-test="geo-form-track-node-join-0"]').trigger('click')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    expect(createGeoObjectFork).not.toHaveBeenCalled()
+    expect(createGeoObjectPoint).not.toHaveBeenCalled()
+    // Геометрия нового трека совмещена с существующей развилкой.
+    const segments = vi.mocked(buildTrackKml).mock.calls.at(-1)?.[0]
+    expect(segments?.[0]?.[0]).toEqual({ lng: 60.1, lat: 10.0 })
   })
 
   it('участник без особой роли добавляет трек ссылкой nakarte', async () => {

@@ -54,6 +54,7 @@ import {
   segmentsBBox,
   trackNetworkForTypeCode,
   type TrackForkSource,
+  type TrackNetwork,
 } from '@/utils/geo-track-merge'
 import {
   buildPointKml,
@@ -2015,6 +2016,24 @@ const trackPointsForm = useGeoTrackPointsForm({
 })
 /** Секции «Узлы трека»: контакты нового трека с существующими (25.12.2026). */
 const trackNodesForm = useGeoTrackNodesForm()
+/** Контекст нового трека для мини-карт узлов и проверки точек-развилок. */
+const trackContextFeatures = ref<GeoFeature[]>([])
+const trackContextForks = ref<GeoForkMarker[]>([])
+const nodeMapFeatures = computed(() =>
+  trackContextFeatures.value.length > 0
+    ? trackContextFeatures.value
+    : features.value,
+)
+const nodeMapForks = computed(() =>
+  trackContextForks.value.length > 0 ? trackContextForks.value : forkMarkers.value,
+)
+
+/** Сбросить контекст существующих треков и развилок новой формы. */
+function clearTrackContext(network: TrackNetwork): void {
+  trackContextFeatures.value = []
+  trackContextForks.value = []
+  trackPointsForm.setExistingForks([], [], network)
+}
 
 /**
  * Найти контакты нового трека с существующими одной сети и длинные дубли.
@@ -2022,9 +2041,12 @@ const trackNodesForm = useGeoTrackNodesForm()
  * Ищем только линейные объекты той же сети (`main`/`ski`): лыжня не
  * привязывается к обычной дороге и наоборот. Существующие треки не
  * меняются — результат нужен только для формы и правки геометрии нового.
+ * В тот же контекст попадают точки-развилки: если новая точка-развилка
+ * лежит в круге существующей развилки своей сети, она не публикуется.
  */
 async function detectTrackNodes(): Promise<void> {
   const geometry = parsedFileGeometry.value
+  const network = trackNetworkForTypeCode(formTypeCode.value)
   if (
     !formOpen.value ||
     formKind.value !== 'track' ||
@@ -2033,29 +2055,36 @@ async function detectTrackNodes(): Promise<void> {
   ) {
     trackNodesSeq += 1
     trackNodesForm.reset()
+    clearTrackContext(network)
     return
   }
   const segments = lineSegmentsOf(geometry)
   if (segments.length === 0) {
     trackNodesSeq += 1
     trackNodesForm.reset()
+    clearTrackContext(network)
     return
   }
 
   const seq = ++trackNodesSeq
-  const network = trackNetworkForTypeCode(formTypeCode.value)
   const lineCodes = lineTypes.value
     .filter((type) => trackNetworkForTypeCode(type.code) === network)
     .map((type) => type.code)
   if (lineCodes.length === 0) {
     trackNodesForm.setSource(segments, [], [], network)
+    clearTrackContext(network)
     return
   }
 
   trackNodesForm.checking = true
   trackNodesForm.error = null
   try {
-    const bbox = segmentsBBox(segments, 0.002)
+    // В bbox входят и точки трека: развилка у точки может быть за пределами
+    // самой линии, а её тоже надо проверить на существующую развилку.
+    const pointProbes = trackPointsForm.drafts.map((draft) => [
+      { lat: draft.entry.lat, lng: draft.entry.lng },
+    ])
+    const bbox = segmentsBBox([...segments, ...pointProbes], 0.002)
     const [collection, forks] = await Promise.all([
       listGeoObjects(bbox, lineCodes, [], 'all'),
       listGeoForks(bbox).catch(() => [] as GeoForkMarker[]),
@@ -2066,18 +2095,23 @@ async function detectTrackNodes(): Promise<void> {
       network,
     )
     const known = new Set(sources.map((source) => source.id))
-    const forkSources: TrackForkSource[] = forks
-      .filter((fork) => known.has(fork.trackId))
-      .map((fork) => ({
-        id: fork.id,
-        trackId: fork.trackId,
-        lat: fork.lat,
-        lng: fork.lng,
-      }))
+    const loadedForkMarkers = forks.filter((fork) =>
+      known.has(fork.trackId),
+    )
+    const forkSources: TrackForkSource[] = loadedForkMarkers.map((fork) => ({
+      id: fork.id,
+      trackId: fork.trackId,
+      lat: fork.lat,
+      lng: fork.lng,
+    }))
+    trackContextFeatures.value = collection.features
+    trackContextForks.value = loadedForkMarkers
+    trackPointsForm.setExistingForks(sources, forkSources, network)
     trackNodesForm.setSource(segments, sources, forkSources, network)
   } catch (error) {
     if (seq !== trackNodesSeq) return
     trackNodesForm.setSource(segments, [], [], network)
+    clearTrackContext(network)
     trackNodesForm.error =
       error instanceof Error
         ? error.message
@@ -2091,9 +2125,19 @@ async function detectTrackNodes(): Promise<void> {
 const trackNodesNetwork = computed(() =>
   trackNetworkForTypeCode(formTypeCode.value),
 )
-watch([parsedFileGeometry, trackNodesNetwork, formOpen, formKind, formMode], () => {
-  void detectTrackNodes()
-})
+watch(
+  [
+    parsedFileGeometry,
+    trackNodesNetwork,
+    formOpen,
+    formKind,
+    formMode,
+    () => trackPointsForm.drafts.length,
+  ],
+  () => {
+    void detectTrackNodes()
+  },
+)
 /** Для карты: черновые точки и раскрытая секция. */
 const draftPoints = computed(() => pointForm.draftPoints)
 const draftActiveIndex = computed(() => pointForm.draftActiveIndex)
@@ -2836,12 +2880,12 @@ async function closeRiddleSelected(): Promise<void> {
           formMode === 'create' &&
           trackPointsForm.drafts.length > 0
         "
-        class="flex flex-col gap-2 text-sm"
+        class="overflow-hidden rounded-xl border border-border bg-field/30 text-sm"
         data-test="geo-track-points-section"
       >
         <button
           type="button"
-          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
           :aria-expanded="trackPointsOpen"
           data-test="geo-track-points-toggle"
           @click="trackPointsOpen = !trackPointsOpen"
@@ -2853,7 +2897,10 @@ async function closeRiddleSelected(): Promise<void> {
             {{ trackPointsOpen ? '▾' : '▸' }}
           </span>
         </button>
-        <template v-if="trackPointsOpen">
+        <div
+          v-if="trackPointsOpen"
+          class="flex flex-col gap-2 border-t border-border/70 p-2"
+        >
           <p
             v-if="trackPointsForm.duplicateChecking"
             class="text-xs text-muted"
@@ -2878,12 +2925,13 @@ async function closeRiddleSelected(): Promise<void> {
             @select="onSelect"
             @select-fork="onSelectFork"
           />
-        </template>
+        </div>
       </div>
 
       <!--
-        «Узлы трека» — контакты нового трека с существующими. После секций
-        точек: у каждой секции только «соединить» / «не соединять».
+        «Узлы трека» — контакты нового трека с существующими. Вложены в
+        общую секцию: у каждой секции узла только «соединить» / «не
+        соединять», мини-карта и статус.
       -->
       <div
         v-if="
@@ -2891,12 +2939,12 @@ async function closeRiddleSelected(): Promise<void> {
           formMode === 'create' &&
           (trackNodesForm.nodes.length > 0 || trackNodesForm.error !== null)
         "
-        class="flex flex-col gap-2 text-sm"
+        class="overflow-hidden rounded-xl border border-border bg-field/30 text-sm"
         data-test="geo-track-nodes-section"
       >
         <button
           type="button"
-          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
           :aria-expanded="trackNodesOpen"
           data-test="geo-track-nodes-toggle"
           @click="trackNodesOpen = !trackNodesOpen"
@@ -2908,7 +2956,10 @@ async function closeRiddleSelected(): Promise<void> {
             {{ trackNodesOpen ? '▾' : '▸' }}
           </span>
         </button>
-        <template v-if="trackNodesOpen">
+        <div
+          v-if="trackNodesOpen"
+          class="flex flex-col gap-2 border-t border-border/70 p-2"
+        >
           <p
             v-if="trackNodesForm.checking"
             class="text-xs text-muted"
@@ -2923,8 +2974,17 @@ async function closeRiddleSelected(): Promise<void> {
           >
             {{ trackNodesForm.error }}
           </p>
-          <GeoTrackNodesForm :form="trackNodesForm" />
-        </template>
+          <GeoTrackNodesForm
+            :form="trackNodesForm"
+            :map-features="nodeMapFeatures"
+            :map-forks="nodeMapForks"
+            :map-track-line="mapTrackLine"
+            :map-selected="selectedFeature"
+            :draft-points="trackPointsForm.markers"
+            @select="onSelect"
+            @select-fork="onSelectFork"
+          />
+        </div>
       </div>
 
       <p

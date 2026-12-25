@@ -33,6 +33,8 @@ const props = withDefaults(
     focus?: GeoFeature | null
     /** Точка из выбранной записи KMZ/KML: центрируем карту на ней. */
     focusPoint?: { lat: number; lng: number } | null
+    /** Показать янтарное кольцо вокруг `focusPoint` (мини-карта узла). */
+    focusPointMarker?: boolean
     /**
      * Черновые точки форм: номера секций. Заполненные (выбран тип) —
      * зелёные, остальные — красные; активная выделена янтарным кольцом.
@@ -61,6 +63,7 @@ const props = withDefaults(
   {
     focus: null,
     focusPoint: null,
+    focusPointMarker: false,
     draftPoints: () => [],
     draftLine: null,
     forks: () => [],
@@ -96,6 +99,11 @@ let draftLayer: L.LayerGroup | null = null
 /** Линия добавляемого трека (до публикации) и слой развилок. */
 let draftLineLayer: L.LayerGroup | null = null
 let forkLayer: L.LayerGroup | null = null
+/** Кольцо вокруг узла на мини-карте секции узла. */
+let focusPointLayer: L.LayerGroup | null = null
+
+/** Максимальный зум подложки OSM для мини-карт точек и узлов. */
+const MINI_FOCUS_ZOOM = 19
 
 /** Атрибуция обязательна при использовании чужих тайлов. */
 const OSM_ATTRIBUTION =
@@ -160,7 +168,23 @@ function focusOn(feature: GeoFeature | null | undefined): void {
 /** Подвести карту к выбранной точке файла: центр на неё, зум не ниже 14. */
 function focusOnPoint(point: { lat: number; lng: number } | null | undefined): void {
   if (!map || !point) return
-  map.setView([point.lat, point.lng], Math.max(map.getZoom(), 14))
+  const zoom = props.mini ? MINI_FOCUS_ZOOM : Math.max(map.getZoom(), 14)
+  map.setView([point.lat, point.lng], zoom)
+}
+
+/** Янтарное кольцо вокруг точки узла: на мини-карте видно, куда привязываем. */
+function drawFocusPointMarker(): void {
+  if (!focusPointLayer) return
+  focusPointLayer.clearLayers()
+  if (!props.focusPointMarker || !props.focusPoint) return
+  L.circleMarker([props.focusPoint.lat, props.focusPoint.lng], {
+    radius: 9,
+    color: '#f59e0b',
+    weight: 3,
+    fillColor: '#f59e0b',
+    fillOpacity: 0.12,
+    interactive: false,
+  }).addTo(focusPointLayer)
 }
 
 /**
@@ -462,6 +486,7 @@ onMounted(() => {
   draftLineLayer = L.layerGroup().addTo(map)
   draftLayer = L.layerGroup().addTo(map)
   forkLayer = L.layerGroup().addTo(map)
+  focusPointLayer = L.layerGroup().addTo(map)
 
   map.on('moveend', emitBbox)
   drawFeatures()
@@ -471,6 +496,7 @@ onMounted(() => {
   emitBbox()
   focusOn(props.focus)
   focusOnPoint(props.focusPoint)
+  drawFocusPointMarker()
 })
 
 onBeforeUnmount(() => {
@@ -480,6 +506,7 @@ onBeforeUnmount(() => {
   draftLayer = null
   draftLineLayer = null
   forkLayer = null
+  focusPointLayer = null
 })
 
 watch(
@@ -521,7 +548,15 @@ watch(
 
 watch(
   () => props.focusPoint,
-  (point) => focusOnPoint(point),
+  (point) => {
+    focusOnPoint(point)
+    drawFocusPointMarker()
+  },
+)
+
+watch(
+  () => props.focusPointMarker,
+  () => drawFocusPointMarker(),
 )
 
 watch(

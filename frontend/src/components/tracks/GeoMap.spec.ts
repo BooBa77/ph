@@ -429,6 +429,23 @@ describe('GeoMap', () => {
     )
   })
 
+  it('мини-карта точки и узла — максимальный зум, у узла кольцо в точке', () => {
+    mount(GeoMap, {
+      props: {
+        features: [],
+        mini: true,
+        focusPoint: { lat: 10.25, lng: 60.5 },
+        focusPointMarker: true,
+      },
+    })
+
+    expect(leaflet.map.setView).toHaveBeenCalledWith([10.25, 60.5], 19)
+    expect(leaflet.circleMarker).toHaveBeenCalledWith(
+      [10.25, 60.5],
+      expect.objectContaining({ color: '#f59e0b' }),
+    )
+  })
+
   it('выбранный объект — красная мигающая подсветка, снимается при сбросе выбора', async () => {
     const point = feature()
     const line = feature({
