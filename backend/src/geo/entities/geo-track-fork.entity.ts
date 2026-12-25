@@ -12,8 +12,12 @@ import {
 import { Photo } from '../../storage/entities/photo.entity';
 import { GeoFeature } from './geo-feature.entity';
 
-/** Ожидаемая итоговая степень узла развилки: Y/У, X/Х или Ж. */
-export type GeoTrackForkArms = 3 | 4 | 6;
+/**
+ * Ожидаемая итоговая степень узла развилки: Y/У, X/Х, пятилучевая или Ж.
+ *
+ * Пять лучей разрешены миграцией 154 (25.12.2026).
+ */
+export type GeoTrackForkArms = 3 | 4 | 5 | 6;
 
 /**
  * Служебная развилка на линейном гео-объекте (22.12.2026, миграция 152).
@@ -21,7 +25,7 @@ export type GeoTrackForkArms = 3 | 4 | 6;
  * Отдельная таблица, а не `geo_objects` и не `geo_types`: развилка — не
  * самостоятельный объект карты, а ожидаемая точка ветвления на конкретном
  * линейном треке. `arms` — ожидаемая итоговая степень узла: 3 — Y/У,
- * 4 — X/Х, 6 — Ж. Без проверки топографом, видна всем.
+ * 4 — X/Х, 5 — пятилучевая, 6 — Ж. Без проверки топографом, видна всем.
  *
  * Когда все лучи собраны на принятом треке, развилка удаляется (логика
  * следующей сессии). Родитель — линейный geo-объект; при его удалении
@@ -32,7 +36,7 @@ export type GeoTrackForkArms = 3 | 4 | 6;
 @Entity('geo_track_forks')
 @Index('IDX_geo_track_forks_track_id', ['trackId'])
 @Index('IDX_geo_track_forks_geom', ['geom'], { spatial: true })
-@Check('chk_geo_track_forks_arms', `"arms" IN (3, 4, 6)`)
+@Check('chk_geo_track_forks_arms', `"arms" IN (3, 4, 5, 6)`)
 export class GeoTrackFork {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;

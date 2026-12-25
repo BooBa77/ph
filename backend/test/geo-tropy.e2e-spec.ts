@@ -1145,6 +1145,85 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     ).toBe(true);
   });
 
+  it('трек «туда-обратно» сворачивается до одной линии и не задваивает рёбра топологии', async () => {
+    const lineKml = (coordinates: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><LineString><coordinates>${coordinates}</coordinates></LineString></Placemark>
+</Document></kml>`;
+
+    const created = await createTrack(researcherToken, 'Трек туда-обратно', {
+      buffer: Buffer.from(
+        lineKml('80.3,30.3 80.4,30.3 80.3,30.3'),
+      ),
+      filename: 'out-and-back.kml',
+    }).expect(201);
+    const trackId = String(created.body.id);
+    createdTrackIds.push(trackId);
+
+    // Геометрия сохранена уже свёрнутой: одна линия A→B без обратного прохода.
+    const stored = await dataSource.query(
+      `SELECT ST_AsGeoJSON(geom) AS geojson,
+              ST_NPoints(geom) AS npoints,
+              ST_Length(geom::geography) AS length_m
+         FROM geo_objects WHERE id = $1`,
+      [trackId],
+    );
+    const geometry = JSON.parse(stored[0].geojson as string) as {
+      type: string;
+      coordinates: [number, number][];
+    };
+    expect(geometry.type).toBe('LineString');
+    expect(Number(stored[0].npoints)).toBe(2);
+    expect(geometry.coordinates).toHaveLength(2);
+    expect(geometry.coordinates[0]![0]).toBeCloseTo(80.3, 8);
+    expect(geometry.coordinates[0]![1]).toBeCloseTo(30.3, 8);
+    expect(geometry.coordinates[1]![0]).toBeCloseTo(80.4, 8);
+    expect(geometry.coordinates[1]![1]).toBeCloseTo(30.3, 8);
+
+    const expected = await dataSource.query(
+      `SELECT ST_Distance(
+                ST_SetSRID(ST_MakePoint(80.3, 30.3), 4326)::geography,
+                ST_SetSRID(ST_MakePoint(80.4, 30.3), 4326)::geography
+              ) AS length_m`,
+    );
+    const expectedLength = Number(expected[0].length_m);
+    expect(
+      Math.abs(Number(stored[0].length_m) - expectedLength),
+    ).toBeLessThan(1);
+
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackId}/approve`)
+      .set('Authorization', `Bearer ${topographers[0]!.token}`)
+      .expect(200);
+
+    // В топологии одна линия A→B: одно ребро и два узла, без задвоения.
+    const edges = (await dataSource.query(
+      `SELECT network, type_id::text AS type_id,
+              ST_Length(geom::geography) AS length_m
+         FROM topology_edges
+        WHERE geom && ST_MakeEnvelope(80.29, 30.29, 80.41, 30.31, 4326)`,
+    )) as Array<{
+      network: string;
+      type_id: string;
+      length_m: string | number;
+    }>;
+    expect(edges).toHaveLength(1);
+    expect(edges[0]).toMatchObject({
+      network: 'main',
+      type_id: lineTypeId,
+    });
+    expect(
+      Math.abs(Number(edges[0]!.length_m) - expectedLength),
+    ).toBeLessThan(1);
+
+    const nodes = await dataSource.query(
+      `SELECT id FROM topology_nodes
+        WHERE geom && ST_MakeEnvelope(80.29, 30.29, 80.41, 30.31, 4326)`,
+    );
+    expect(nodes).toHaveLength(2);
+  });
+
   it('развилка и точка из трека: geo_track_forks, arms, track_id и права', async () => {
     const pointKml = (lng: number, lat: number, name: string): Buffer =>
       Buffer.from(
@@ -1163,18 +1242,21 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     const trackId = String(track.body.id);
     createdTrackIds.push(trackId);
 
+    const forkPhoto = await makeJpeg('#336699');
     const fork = await request(app.getHttpServer())
       .post(`/api/geo/tracks/${trackId}/forks`)
       .set('Authorization', `Bearer ${researcherToken}`)
       .field('arms', '4')
       .field('description', 'Развилка e2e')
       .attach('file', pointKml(60.771, 10.771, 'Развилка'), 'fork.kml')
+      .attach('photos', forkPhoto, 'fork.jpg')
       .expect(201);
     expect(fork.body).toMatchObject({
       trackId,
       arms: 4,
       description: 'Развилка e2e',
     });
+    expect(typeof fork.body.photoUrl).toBe('string');
     const forkRows = await dataSource.query(
       `SELECT track_id::text AS "trackId", arms, description,
               ST_X(geom)::float8 AS lng, ST_Y(geom)::float8 AS lat
@@ -1188,6 +1270,15 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       lng: 60.771,
       lat: 10.771,
     });
+    // Фото развилки живёт в общем складе `photos`.
+    const forkPhotoRows = await dataSource.query(
+      `SELECT p.url AS url
+         FROM geo_track_forks f
+         JOIN photos p ON p.id = f.photo_id
+        WHERE f.id = $1`,
+      [fork.body.id],
+    );
+    expect(forkPhotoRows[0]?.url).toBe(fork.body.photoUrl);
     // Развилка — не geo_objects: самостоятельной точки на этих координатах нет.
     const forkGeo = await dataSource.query(
       `SELECT id FROM geo_objects
@@ -1196,13 +1287,37 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
     );
     expect(forkGeo).toHaveLength(0);
 
-    // Пятилучевого варианта в схеме нет.
-    await request(app.getHttpServer())
+    // Пять лучей разрешены (миграция 154): развилка создаётся и попадает в БД.
+    const five = await request(app.getHttpServer())
       .post(`/api/geo/tracks/${trackId}/forks`)
       .set('Authorization', `Bearer ${researcherToken}`)
       .field('arms', '5')
       .field('description', 'Пять лучей')
       .attach('file', pointKml(60.773, 10.773, 'Пять'), 'fork.kml')
+      .expect(201);
+    expect(five.body).toMatchObject({
+      trackId,
+      arms: 5,
+      description: 'Пять лучей',
+    });
+    const fiveRows = await dataSource.query(
+      `SELECT arms, ST_X(geom)::float8 AS lng, ST_Y(geom)::float8 AS lat
+         FROM geo_track_forks WHERE id = $1`,
+      [five.body.id],
+    );
+    expect(fiveRows[0]).toMatchObject({
+      arms: 5,
+      lng: 60.773,
+      lat: 10.773,
+    });
+
+    // Семёрка лучей невалидна.
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackId}/forks`)
+      .set('Authorization', `Bearer ${researcherToken}`)
+      .field('arms', '7')
+      .field('description', 'Семь лучей')
+      .attach('file', pointKml(60.775, 10.775, 'Семь'), 'fork.kml')
       .expect(400);
 
     // Чужой трек обрастать развилками нельзя.
@@ -1213,6 +1328,64 @@ describe('Тропы: KMZ, фильтр, внимание, правка и уд�
       .field('description', 'Чужая развилка')
       .attach('file', pointKml(60.774, 10.774, 'Чужая'), 'fork.kml')
       .expect(403);
+
+    // Развилки окна карты: видны все, с координатами, описанием и фото.
+    const forksInWindow = await request(app.getHttpServer())
+      .get('/api/geo/forks')
+      .query({ bbox: BBOX })
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .expect(200);
+    const markers = forksInWindow.body.forks as Array<{
+      id: string;
+      trackId: string;
+      arms: number;
+      lng: number;
+      lat: number;
+      description: string | null;
+      photoUrl: string | null;
+      createdAt: string;
+    }>;
+    const marker = markers.find((item) => item.id === String(fork.body.id));
+    expect(marker).toMatchObject({
+      id: String(fork.body.id),
+      trackId,
+      arms: 4,
+      lng: 60.771,
+      lat: 10.771,
+      description: 'Развилка e2e',
+      photoUrl: fork.body.photoUrl,
+    });
+    expect(typeof marker!.createdAt).toBe('string');
+    const fiveMarker = markers.find((item) => item.id === String(five.body.id));
+    expect(fiveMarker).toMatchObject({
+      trackId,
+      arms: 5,
+      lng: 60.773,
+      lat: 10.773,
+      description: 'Пять лучей',
+      photoUrl: null,
+    });
+    // Порядок стабильный — по возрастанию id.
+    const markerIds = markers.map((item) => BigInt(item.id));
+    expect(markerIds).toEqual(
+      [...markerIds].sort((first, second) =>
+        first < second ? -1 : first > second ? 1 : 0,
+      ),
+    );
+
+    // Развилки вне окна не возвращаются.
+    const forksOutside = await request(app.getHttpServer())
+      .get('/api/geo/forks')
+      .query({ bbox: '0,0,1,1' })
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .expect(200);
+    expect(forksOutside.body.forks).toEqual([]);
+
+    // Ручка под тем же JWT-guard, что и остальные гео-ручки.
+    await request(app.getHttpServer())
+      .get('/api/geo/forks')
+      .query({ bbox: BBOX })
+      .expect(401);
 
     const point = await request(app.getHttpServer())
       .post('/api/geo/points')

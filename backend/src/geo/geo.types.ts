@@ -132,7 +132,25 @@ export interface GeoFeatureCollectionDto {
 export interface GeoTrackForkDto {
   id: string;
   trackId: string;
-  arms: 3 | 4 | 6;
+  arms: 3 | 4 | 5 | 6;
+  description: string | null;
+  photoUrl: string | null;
+  createdAt: string;
+}
+
+/**
+ * Развилка для показа на карте (25.12.2026, `GET /geo/forks`).
+ *
+ * То же, что `GeoTrackForkDto`, плюс координаты точки: карте нужны `lng` и
+ * `lat`, а не GeoJSON. Показываются все развилки окна, без фильтра по
+ * утверждению: они видны всем ещё до привязки к узлам топологии.
+ */
+export interface GeoTrackForkMapDto {
+  id: string;
+  trackId: string;
+  arms: 3 | 4 | 5 | 6;
+  lng: number;
+  lat: number;
   description: string | null;
   photoUrl: string | null;
   createdAt: string;

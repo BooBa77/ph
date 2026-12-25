@@ -47,6 +47,7 @@ import type {
   GeoFeatureDto,
   GeoMessageDto,
   GeoTrackForkDto,
+  GeoTrackForkMapDto,
   GeoTypeDto,
 } from './geo.types';
 
@@ -103,6 +104,21 @@ export class GeoController {
     @Query() query: GeoQueryDto,
   ): Promise<GeoFeatureCollectionDto> {
     return this.geo.listObjects(authUser.id, query);
+  }
+
+  /**
+   * Развилки треков в окне карты (25.12.2026).
+   *
+   * Отдельная ручка, потому что развилка — не гео-объект и в GeoJSON
+   * объектов её нет. Видны все развилки окна, без фильтра по утверждению.
+   */
+  @Get('forks')
+  @ApiOperation({ summary: 'Развилки треков окна карты' })
+  @ApiOkResponse({ description: 'Список развилок с координатами и фото' })
+  async getForks(
+    @Query() query: GeoQueryDto,
+  ): Promise<{ forks: GeoTrackForkMapDto[] }> {
+    return { forks: await this.geo.listForks(query) };
   }
 
   @Get('objects/:id')

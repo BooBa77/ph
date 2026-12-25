@@ -29,6 +29,7 @@ import { ProjectHistoryEntry } from '../trips/entities/project-history.entity';
 import { extractTrackKeys, normalizeTrackUrl } from '../trips/trip-tracks.link';
 import { tripVisibleToViewerSql } from '../trips/trip-visibility';
 import { parseNakarteLink } from '../trips/nakarte-link';
+import { collapseOutAndBack } from '../trips/track-out-and-back';
 import {
   isKmzBuffer,
   parseTrackFile,
@@ -61,6 +62,7 @@ import {
   renderGeoKml,
   type GeoKmlObject,
 } from './geo-kml';
+import type { GeoTrackForkArms } from './entities/geo-track-fork.entity';
 import type {
   GeoFeatureCollectionDto,
   GeoFeatureDto,
@@ -71,6 +73,7 @@ import type {
   GeoReviewAssigneeDto,
   GeoReviewDto,
   GeoTrackForkDto,
+  GeoTrackForkMapDto,
   GeoTripParticipantDto,
   GeoTypeDto,
 } from './geo.types';
@@ -204,6 +207,18 @@ interface TripParticipantRow {
 interface Assignee {
   id: string;
   displayName: string;
+}
+
+/** Строка выборки развилок для карты (25.12.2026, `GET /geo/forks`). */
+interface ForkMapRow {
+  id: string;
+  trackId: string;
+  arms: GeoTrackForkArms;
+  lng: number;
+  lat: number;
+  description: string | null;
+  photoUrl: string | null;
+  createdAt: Date | string;
 }
 
 interface MessageRow {
@@ -504,6 +519,50 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     );
 
     return { type: 'FeatureCollection', features };
+  }
+
+  /**
+   * Развилки треков в окне карты (25.12.2026, `GET /geo/forks`).
+   *
+   * Развилка — не `geo_objects`, поэтому в GeoJSON объектов её нет, и для
+   * карты нужна отдельная выборка. Берём все развилки, чья точка попадает
+   * в окно (`ST_Intersects` с `ST_MakeEnvelope`, SRID 4326), без фильтра по
+   * утверждению: развилки видны всем ещё до привязки к узлам топологии.
+   * Фото — из общего склада `photos` по `photo_id` (тот же приём, что у
+   * `geo_objects`); если фото нет или он удалён, `photoUrl` — `null`.
+   * Порядок — по `id`, чтобы ответ был стабильным.
+   */
+  async listForks(query: GeoQueryDto): Promise<GeoTrackForkMapDto[]> {
+    const bbox = parseBbox(query.bbox);
+    const rows = (await this.dataSource.query(
+      `SELECT f.id::text AS id,
+              f.track_id::text AS "trackId",
+              f.arms,
+              ST_X(f.geom)::float8 AS lng,
+              ST_Y(f.geom)::float8 AS lat,
+              f.description,
+              p.url AS "photoUrl",
+              f.created_at AS "createdAt"
+         FROM geo_track_forks f
+         LEFT JOIN photos p ON p.id = f.photo_id
+        WHERE ST_Intersects(
+                f.geom,
+                ST_MakeEnvelope($1, $2, $3, $4, 4326)
+              )
+        ORDER BY f.id`,
+      [bbox.minLon, bbox.minLat, bbox.maxLon, bbox.maxLat],
+    )) as ForkMapRow[];
+
+    return rows.map((row) => ({
+      id: row.id,
+      trackId: row.trackId,
+      arms: row.arms,
+      lng: Number(row.lng),
+      lat: Number(row.lat),
+      description: row.description,
+      photoUrl: row.photoUrl,
+      createdAt: new Date(row.createdAt).toISOString(),
+    }));
   }
 
   /** Один объект по id — для перехода из уведомления на трек. */
@@ -1030,7 +1089,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         )) as Array<{
           id: string;
           trackId: string;
-          arms: 3 | 4 | 6;
+          arms: 3 | 4 | 5 | 6;
           description: string | null;
           createdAt: string | Date;
         }>;
@@ -4467,6 +4526,25 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
         segment.map((point) => [point.lng, point.lat] as [number, number]),
       );
       source = 'nakarte';
+    }
+
+    // Предварительная обработка трека «Троп» (25.12.2026): проход
+    // «туда-обратно» (A→B→A или сегменты A→B + B→A) сохраняем одной линией,
+    // чтобы на карте и в топологии не было задвоенного пути. Это только
+    // гео-треки: маршруты и треки походов своим парсером не меняются.
+    const collapsed = collapseOutAndBack(
+      segments.map((segment) =>
+        segment.map(([lng, lat]) => ({ lat, lng })),
+      ),
+      segmentElevations ?? undefined,
+    );
+    segments = collapsed.segments.map((segment) =>
+      segment.map(
+        (point) => [point.lng, point.lat] as [number, number],
+      ),
+    );
+    if (segmentElevations !== null && collapsed.segmentElevations) {
+      segmentElevations = collapsed.segmentElevations;
     }
 
     // Сегменты короче двух вершин геометрией не становятся, поэтому высоты
