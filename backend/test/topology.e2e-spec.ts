@@ -61,14 +61,22 @@ describe('Топология: API, права и SSE (e2e)', () => {
 </Document></kml>`;
   }
 
+  function pointKml(lng: number, lat: number): string {
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <Placemark><Point><coordinates>${lng},${lat}</coordinates></Point></Placemark>
+</Document></kml>`;
+  }
+
   async function createLine(
     name: string,
     coordinates: string,
     typeCode = lineCode,
+    token = authorToken,
   ): Promise<string> {
     const created = await request(app.getHttpServer())
       .post('/api/geo/tracks')
-      .set('Authorization', `Bearer ${authorToken}`)
+      .set('Authorization', `Bearer ${token}`)
       .field('name', name)
       .field('typeCode', typeCode)
       .field('description', 'Описание e2e топологии')
@@ -331,6 +339,176 @@ describe('Топология: API, права и SSE (e2e)', () => {
       .set('Authorization', `Bearer ${topographerToken}`)
       .expect(200);
     expect(rebuilt.body).toEqual({ rebuilt: true });
+  });
+
+  it('развилки привязываются к узлам своей сети, высота — из профиля трека', async () => {
+    async function createFork(
+      token: string,
+      trackId: string,
+      lng: number,
+      lat: number,
+    ): Promise<string> {
+      const created = await request(app.getHttpServer())
+        .post(`/api/geo/tracks/${trackId}/forks`)
+        .set('Authorization', `Bearer ${token}`)
+        .field('arms', '3')
+        .attach('file', Buffer.from(pointKml(lng, lat)), 'fork.kml')
+        .expect(201);
+      return String(created.body.id);
+    }
+
+    const forkRow = async (
+      id: string,
+    ): Promise<{ altitude_m: number | null }> => {
+      const rows = await dataSource.query(
+        `SELECT altitude_m FROM geo_track_forks WHERE id = $1`,
+        [id],
+      );
+      return { altitude_m: rows[0]?.altitude_m ?? null };
+    };
+
+    const nodeAt = async (
+      lng: number,
+      lat: number,
+      network: string,
+    ): Promise<{ id: string; fork_id: string | null } | undefined> => {
+      const rows = await dataSource.query(
+        `SELECT id::text AS id, fork_id::text AS fork_id
+           FROM topology_nodes
+          WHERE network = $3
+            AND abs(ST_X(geom) - $1) < 1e-9
+            AND abs(ST_Y(geom) - $2) < 1e-9`,
+        [lng, lat, network],
+      );
+      return rows[0];
+    };
+
+    // Трек A с высотами 100 → 150; у развилки в конце высота вершины.
+    const trackA = await createLine(
+      'Топология развилок: A',
+      '142.0,62.0,100 142.1,62.0,150',
+    );
+    const forkAEnd = await createFork(
+      authorToken,
+      trackA,
+      142.1,
+      62.0,
+    );
+    // Внутренняя развилка: узла в этой точке у одной линии нет.
+    const forkAInside = await createFork(
+      authorToken,
+      trackA,
+      142.05,
+      62.0,
+    );
+
+    // До утверждения родителя связи и высоты нет.
+    expect(await forkRow(forkAEnd)).toEqual({ altitude_m: null });
+    expect(await nodeAt(142.1, 62.0, 'main')).toBeUndefined();
+
+    await approve(trackA);
+    const endNode = await nodeAt(142.1, 62.0, 'main');
+    expect(endNode?.fork_id).toBe(forkAEnd);
+    expect((await forkRow(forkAEnd)).altitude_m).toBeCloseTo(150, 6);
+    // Внутренняя развилка получила высоту (линейно: 100 + 50 × 0,5), но
+    // узла в её точке ещё нет — связь не выдумана.
+    expect((await forkRow(forkAInside)).altitude_m).toBeCloseTo(125, 6);
+    expect(await nodeAt(142.05, 62.0, 'main')).toBeUndefined();
+
+    // Трек B без высот: развилка на его конце остаётся без высоты.
+    // Автор другой — общий конец с A не считается дублем своей линии.
+    const trackB = await createLine(
+      'Топология развилок: B',
+      '142.1,62.0 142.1,62.1',
+      lineCode,
+      outsiderToken,
+    );
+    const forkB = await createFork(outsiderToken, trackB, 142.1, 62.1);
+    await approve(trackB);
+    const bEndNode = await nodeAt(142.1, 62.1, 'main');
+    expect(bEndNode?.fork_id).toBe(forkB);
+    expect(await forkRow(forkB)).toEqual({ altitude_m: null });
+
+    // Основная линия D пересекает A в точке внутренней развилки: узел
+    // появляется и связывается с развилкой.
+    const trackD = await createLine(
+      'Топология развилок: D',
+      '142.05,61.9,140 142.05,62.1,180',
+    );
+    await approve(trackD);
+    const mainNode = await nodeAt(142.05, 62.0, 'main');
+    expect(mainNode?.fork_id).toBe(forkAInside);
+
+    // Лыжня C идёт по той же линии: у ski свой узел и своя развилка,
+    // сети не смешиваются. Автор другой — не дубль линии D.
+    const trackC = await createLine(
+      'Топология развилок: C',
+      '142.05,61.9,110 142.05,62.1,130',
+      'ski_track',
+      outsiderToken,
+    );
+    const forkC = await createFork(outsiderToken, trackC, 142.05, 62.0);
+    // Вторая лыжня E пересекает C в точке развилки: узел ski появляется
+    // только внутри лыжной сети, хотя под ней проходит основная линия A.
+    const trackE = await createLine(
+      'Топология развилок: E',
+      '142.0,62.0 142.05,62.0',
+      'ski_track',
+      outsiderToken,
+    );
+    await approve(trackC);
+    await approve(trackE);
+    const skiNode = await nodeAt(142.05, 62.0, 'ski');
+    expect((await nodeAt(142.05, 62.0, 'main'))?.fork_id).toBe(
+      forkAInside,
+    );
+    expect(skiNode?.fork_id).toBe(forkC);
+    expect((await forkRow(forkC)).altitude_m).toBeCloseTo(120, 6);
+
+    // Развилка на уже принятом треке сразу попадает в граф без ручной
+    // пересборки: узел начала A получает её fork_id и высоту 100.
+    const forkAStart = await createFork(
+      authorToken,
+      trackA,
+      142.0,
+      62.0,
+    );
+    const startNode = await nodeAt(142.0, 62.0, 'main');
+    expect(startNode?.fork_id).toBe(forkAStart);
+    expect((await forkRow(forkAStart)).altitude_m).toBeCloseTo(100, 6);
+
+    // Удаление B убирает его развилку и узел, но общий узел с A остаётся
+    // (A заканчивается там) и связь с развилкой A не теряется.
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackB}/delete-request`)
+      .set('Authorization', `Bearer ${topographerToken}`)
+      .expect(204);
+    const assignments = await dataSource.query(
+      `SELECT a.user_id
+         FROM geo_delete_request_assignments a
+         JOIN geo_delete_requests r ON r.id = a.request_id
+        WHERE r.geo_object_id = $1 AND r.status = 'pending'
+          AND a.round = r.round`,
+      [trackB],
+    );
+    const assignedIds = (assignments as Array<{ user_id: string }>).map(
+      (row) => row.user_id,
+    );
+    const confirmerToken = assignedIds.includes(topographerId)
+      ? topographerToken
+      : assignedIds.includes(secondTopographerId)
+        ? secondTopographerToken
+        : null;
+    expect(confirmerToken).not.toBeNull();
+    await request(app.getHttpServer())
+      .post(`/api/geo/tracks/${trackB}/delete-request/approve`)
+      .set('Authorization', `Bearer ${confirmerToken}`)
+      .expect(204);
+    expect(await nodeAt(142.1, 62.1, 'main')).toBeUndefined();
+    expect(await nodeAt(142.1, 62.0, 'main')).toMatchObject({
+      fork_id: forkAEnd,
+    });
+    expect((await forkRow(forkAEnd)).altitude_m).toBeCloseTo(150, 6);
   });
 
   it('SSE: утверждение, смена типа, удаление и пересборка шлют кадр графа', async () => {

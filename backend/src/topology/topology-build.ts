@@ -1,3 +1,4 @@
+import type { ElevationProfile } from '../trips/track-elevation';
 import type { TopologyNetwork } from './topology.types';
 
 /**
@@ -660,6 +661,95 @@ function canonicalize(
     );
 
   return { nodes: sortedNodes, edges: sortedEdges };
+}
+
+/**
+ * Высота точки на линии трека по профилю высот (25.12.2026).
+ *
+ * Развилка привязана к треку и стоит в его точке; высоту не выдумываем:
+ * берём её из `elevation_profile` того же трека, что и геометрия. Если
+ * точка совпала с вершиной — высота этой вершины (первая известная, если
+ * вершина встречается в нескольких компонентах). Если точка лежит внутри
+ * отрезка — линейная интерполяция между высотами его концов, но только
+ * когда известны обе; одна известная высота ничего не даёт, иначе мы бы
+ * выдумали вторую. Вне линии, без профиля или с пропущенной высотой —
+ * `null`: в БД это `NULL`, а не ноль.
+ */
+export function forkAltitudeAtCoordinate(
+  lines: readonly (readonly TopologyPoint[])[],
+  profile: ElevationProfile | null,
+  point: TopologyPoint,
+): number | null {
+  if (profile === null) return null;
+
+  let vertexFound = false;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!;
+    const heights = profile[lineIndex];
+    if (!Array.isArray(heights)) continue;
+    for (let index = 0; index < line.length; index += 1) {
+      if (!sameCoordinate(line[index]!, point)) continue;
+      vertexFound = true;
+      const height = heights[index];
+      if (typeof height === 'number' && Number.isFinite(height)) return height;
+    }
+  }
+  if (vertexFound) return null;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!;
+    const heights = profile[lineIndex];
+    if (!Array.isArray(heights)) continue;
+    for (let index = 0; index + 1 < line.length; index += 1) {
+      const t = projectionOnSegment(point, line[index]!, line[index + 1]!);
+      if (t === null) continue;
+      const start = heights[index];
+      const end = heights[index + 1];
+      if (
+        typeof start !== 'number' ||
+        typeof end !== 'number' ||
+        !Number.isFinite(start) ||
+        !Number.isFinite(end)
+      ) {
+        continue;
+      }
+      return start + (end - start) * t;
+    }
+  }
+  return null;
+}
+
+function sameCoordinate(
+  first: TopologyPoint,
+  second: TopologyPoint,
+): boolean {
+  return (
+    Math.abs(first[0] - second[0]) <= COORD_EPS &&
+    Math.abs(first[1] - second[1]) <= COORD_EPS
+  );
+}
+
+/** Доля вдоль отрезка, если точка лежит на нём (с допуском COORD_EPS). */
+function projectionOnSegment(
+  point: TopologyPoint,
+  a: TopologyPoint,
+  b: TopologyPoint,
+): number | null {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return null;
+
+  const t =
+    ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / lengthSquared;
+  if (t < -PARAM_EPS || t > 1 + PARAM_EPS) return null;
+
+  const clamped = Math.min(1, Math.max(0, t));
+  const nearest: TopologyPoint = [
+    a[0] + clamped * dx,
+    a[1] + clamped * dy,
+  ];
+  return sameCoordinate(point, nearest) ? clamped : null;
 }
 
 function compareCoordinates(

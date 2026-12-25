@@ -1060,9 +1060,10 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
 
     const savedPhotoUrls: string[] = [];
     let created: GeoTrackForkDto | null = null;
+    let topologyChanged = false;
     try {
       await this.dataSource.transaction(async (manager) => {
-        await this.assertOwnLineTrack(manager, userId, trackId);
+        const track = await this.assertOwnLineTrack(manager, userId, trackId);
 
         const savedPhoto = photoBuffer
           ? await this.photoService.saveProcessed(photoBuffer, {
@@ -1102,6 +1103,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
           photoUrl: savedPhoto?.url ?? null,
           createdAt: new Date(row.createdAt).toISOString(),
         };
+        // Развилка на уже принятом треке должна сразу попасть в граф:
+        // пересобираем его в той же транзакции, чтобы узел получил fork_id,
+        // а развилка — высоту по профилю трека (25.12.2026).
+        if (track.approvedAt !== null) {
+          await this.topology.rebuild(manager);
+          topologyChanged = true;
+        }
       });
     } catch (error) {
       for (const url of savedPhotoUrls) {
@@ -1110,6 +1118,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
       throw error;
     }
 
+    if (topologyChanged) this.topologyEvents.emitGraphChanged(userId);
     return created!;
   }
 
@@ -4293,12 +4302,13 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     manager: EntityManager,
     userId: string,
     trackId: string,
-  ): Promise<void> {
+  ): Promise<{ approvedAt: Date | null }> {
     if (!/^\d{1,18}$/.test(trackId)) {
       throw new BadRequestException('Некорректный id трека');
     }
     const rows = (await manager.query(
       `SELECT g.id::text AS id, g.author_user_id AS "authorUserId",
+              g.approved_at AS "approvedAt",
               t.geometry_kind AS "geometryKind"
          FROM geo_objects g
          JOIN geo_types t ON t.id = g.type_id
@@ -4307,6 +4317,7 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     )) as Array<{
       id: string;
       authorUserId: string;
+      approvedAt: Date | string | null;
       geometryKind: string;
     }>;
     const row = rows[0];
@@ -4316,6 +4327,12 @@ export class GeoService implements OnModuleInit, OnModuleDestroy {
     if (row.authorUserId !== userId) {
       throw new ForbiddenException('Это чужой трек');
     }
+    return {
+      approvedAt:
+        row.approvedAt === null || row.approvedAt === undefined
+          ? null
+          : new Date(row.approvedAt),
+    };
   }
 
   /**

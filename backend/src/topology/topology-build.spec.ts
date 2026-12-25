@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildTopologyGraph,
+  forkAltitudeAtCoordinate,
   topologyNetworkForTypeCode,
   type TopologyGraphDraft,
   type TopologyPoint,
@@ -310,5 +311,80 @@ describe('topologyNetworkForTypeCode', () => {
     expect(topologyNetworkForTypeCode('trail')).toBe('main');
     expect(topologyNetworkForTypeCode('road')).toBe('main');
     expect(topologyNetworkForTypeCode('trip')).toBe('main');
+  });
+});
+
+describe('forkAltitudeAtCoordinate', () => {
+  const linePoints: TopologyPoint[] = [
+    [0, 0],
+    [1, 0],
+    [2, 0],
+  ];
+
+  it('высота совпавшей вершины, включая нулевую', () => {
+    const lines = [linePoints];
+    expect(
+      forkAltitudeAtCoordinate(lines, [[100, 150, 200]], [1, 0]),
+    ).toBe(150);
+    expect(forkAltitudeAtCoordinate(lines, [[0, 150, 200]], [0, 0])).toBe(0);
+  });
+
+  it('внутри отрезка — линейная интерполяция высот концов', () => {
+    const lines = [
+      [
+        [0, 0],
+        [2, 0],
+      ] as TopologyPoint[],
+    ];
+    expect(
+      forkAltitudeAtCoordinate(lines, [[100, 200]], [1, 0]),
+    ).toBe(150);
+    expect(
+      forkAltitudeAtCoordinate(lines, [[100, 200]], [0.5, 0]),
+    ).toBe(125);
+  });
+
+  it('пропущенная высота или профиль не дают высоту', () => {
+    const lines = [
+      [
+        [0, 0],
+        [2, 0],
+      ] as TopologyPoint[],
+    ];
+    expect(
+      forkAltitudeAtCoordinate(lines, [[null, 200]], [1, 0]),
+    ).toBeNull();
+    expect(
+      forkAltitudeAtCoordinate(lines, [[100, null]], [1, 0]),
+    ).toBeNull();
+    expect(forkAltitudeAtCoordinate(lines, null, [1, 0])).toBeNull();
+    expect(
+      forkAltitudeAtCoordinate(lines, [[null, 200]], [0, 0]),
+    ).toBeNull();
+  });
+
+  it('точка вне линии — null', () => {
+    const lines = [linePoints];
+    expect(
+      forkAltitudeAtCoordinate(lines, [[100, 150, 200]], [1, 1]),
+    ).toBeNull();
+  });
+
+  it('мультилиния: профиль по компонентам, высота из своего', () => {
+    const lines: TopologyPoint[][] = [
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      [
+        [5, 5],
+        [6, 5],
+      ],
+    ];
+    const profile = [
+      [10, 20],
+      [300, 400],
+    ];
+    expect(forkAltitudeAtCoordinate(lines, profile, [5.5, 5])).toBe(350);
   });
 });
