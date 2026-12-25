@@ -1945,6 +1945,158 @@ describe('TracksView', () => {
     ).toBe(false)
   })
 
+  it('Новый трек: узел у конца существующего, решение обязательно, «соединить» двигает начало', async () => {
+    const existing: GeoFeature = {
+      ...LINE,
+      id: '9391',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0.0002, 0],
+          [0.00008, 0],
+        ],
+      },
+      properties: {
+        ...LINE.properties,
+        id: '9391',
+        name: 'Дорога',
+        type: TYPES[1]!,
+      },
+    }
+    vi.mocked(listGeoObjects).mockImplementation(async (_bbox, codes) => {
+      if (codes.length === 1 && codes[0] === 'trail') {
+        return collection([existing])
+      }
+      return collection([])
+    })
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 0, lat: 0 },
+          { lng: 0.001, lat: 0 },
+        ],
+      ],
+      points: [],
+      photos: [],
+    })
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '9500',
+      properties: { ...LINE.properties, id: '9500', name: 'Новый трек' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'near-end.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="geo-track-nodes-section"]').exists()).toBe(
+      true,
+    )
+    expect(wrapper.find('[data-test="geo-form-track-node-0"]').exists()).toBe(
+      true,
+    )
+    expect(
+      wrapper.find('[data-test="geo-form-track-node-status-0"]').text(),
+    ).toBe('Решение не принято')
+
+    // Без решения публикация не уходит.
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+    expect(createGeoObjectTrack).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="geo-form-error"]').text()).toContain(
+      'по каждому узлу трека',
+    )
+
+    await wrapper.find('[data-test="geo-form-track-node-join-0"]').trigger('click')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    const segments = vi.mocked(buildTrackKml).mock.calls.at(-1)?.[0]
+    expect(segments?.[0]?.[0]).toEqual({ lng: 0.00008, lat: 0 })
+  })
+
+  it('Новый трек: «не соединять» оставляет геометрию как есть', async () => {
+    const existing: GeoFeature = {
+      ...LINE,
+      id: '9392',
+      geometry: {
+        type: 'LineString',
+        coordinates: [
+          [0.0002, 0],
+          [0.00008, 0],
+        ],
+      },
+      properties: {
+        ...LINE.properties,
+        id: '9392',
+        name: 'Дорога',
+        type: TYPES[1]!,
+      },
+    }
+    vi.mocked(listGeoObjects).mockImplementation(async (_bbox, codes) => {
+      if (codes.length === 1 && codes[0] === 'trail') {
+        return collection([existing])
+      }
+      return collection([])
+    })
+    vi.mocked(isZipFile).mockResolvedValue(true)
+    vi.mocked(parseKmzFile).mockResolvedValue({
+      format: 'kmz',
+      segments: [
+        [
+          { lng: 0, lat: 0 },
+          { lng: 0.001, lat: 0 },
+        ],
+      ],
+      points: [],
+      photos: [],
+    })
+    vi.mocked(createGeoObjectTrack).mockResolvedValue({
+      ...LINE,
+      id: '9501',
+      properties: { ...LINE.properties, id: '9501', name: 'Новый трек' },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-test="geo-add"]').trigger('click')
+    const input = wrapper.find('[data-test="geo-form-file"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        new File(['PK'], 'near-end.kmz', {
+          type: 'application/vnd.google-earth.kmz',
+        }),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await flushPromises()
+    await flushPromises()
+
+    await wrapper.find('[data-test="geo-form-track-node-skip-0"]').trigger('click')
+    await wrapper.find('[data-test="geo-form-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(createGeoObjectTrack).toHaveBeenCalledTimes(1)
+    const segments = vi.mocked(buildTrackKml).mock.calls.at(-1)?.[0]
+    expect(segments?.[0]?.[0]).toEqual({ lng: 0, lat: 0 })
+  })
+
   it('участник без особой роли добавляет трек ссылкой nakarte', async () => {
     vi.mocked(createGeoObjectTrack).mockResolvedValue({
       ...LINE,

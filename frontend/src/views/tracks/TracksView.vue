@@ -36,7 +36,9 @@ import GeoFilterPanel from '@/components/tracks/GeoFilterPanel.vue'
 import GeoExportPanel from '@/components/tracks/GeoExportPanel.vue'
 import GeoPointCreateForm from '@/components/tracks/GeoPointCreateForm.vue'
 import GeoTrackPointsForm from '@/components/tracks/GeoTrackPointsForm.vue'
+import GeoTrackNodesForm from '@/components/tracks/GeoTrackNodesForm.vue'
 import { useGeoPointCreateForm } from '@/components/tracks/useGeoPointCreateForm'
+import { useGeoTrackNodesForm } from '@/components/tracks/useGeoTrackNodesForm'
 import { useGeoTrackPointsForm } from '@/components/tracks/useGeoTrackPointsForm'
 import PhotoLightbox from '@/components/ui/PhotoLightbox.vue'
 import UserAvatar from '@/components/ui/UserAvatar.vue'
@@ -47,6 +49,12 @@ import {
   defaultSelectedTypeCodes,
 } from '@/utils/geo-tracks'
 import { toSquarePhoto } from '@/utils/photo'
+import {
+  existingTrackSourcesFromFeatures,
+  segmentsBBox,
+  trackNetworkForTypeCode,
+  type TrackForkSource,
+} from '@/utils/geo-track-merge'
 import {
   buildPointKml,
   buildTrackKml,
@@ -303,6 +311,7 @@ const fieldHighlighted = ref(false)
 /** Сворачиваемые секции «Фото» и «Точки на треке» формы трека. */
 const photosOpen = ref(true)
 const trackPointsOpen = ref(true)
+const trackNodesOpen = ref(true)
 /** Трек уже создан при частичном сбое: осталось опубликовать точки. */
 const publishedTrackFeature = ref<GeoFeature | null>(null)
 const trackPublishedPoints = ref(0)
@@ -337,6 +346,7 @@ let photoKeySeq = 0
 let localParseSeq = 0
 let pointMediaSeq = 0
 let pointMediaKeySeq = 0
+let trackNodesSeq = 0
 
 const mapView = ref<TracksMapView | null>(savedState?.view ?? null)
 let currentBbox: GeoBbox | null = savedState?.view?.bbox ?? null
@@ -1303,6 +1313,7 @@ function clearFileSource(): void {
   clearFilePhotoCandidates()
   clearPointFileState()
   trackPointsForm.reset()
+  trackNodesForm.reset()
   formFile.value = null
   parsedFileGeometry.value = null
   formFileParsing.value = false
@@ -1327,6 +1338,7 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
   localParseSeq += 1
   pointForm.reset()
   trackPointsForm.reset()
+  trackNodesForm.reset()
   clearPointMedia()
   clearFilePhotoCandidates()
   clearAllPhotoCandidates()
@@ -1351,6 +1363,7 @@ function resetForm(kind: 'track' | 'point' = 'track'): void {
   formSemanticOnly.value = false
   photosOpen.value = true
   trackPointsOpen.value = true
+  trackNodesOpen.value = true
   publishedTrackFeature.value = null
   trackPublishedPoints.value = 0
   trackPublishedForks.value = 0
@@ -1755,6 +1768,21 @@ async function submitForm(): Promise<void> {
       return
     }
   }
+  if (isTrackCreate && !trackAlreadyPublished) {
+    if (trackNodesForm.checking) {
+      formError.value = 'Проверяю узлы трека — подожди немного'
+      return
+    }
+    if (trackNodesForm.error !== null) {
+      formError.value = trackNodesForm.error
+      return
+    }
+    if (trackNodesForm.pendingCount > 0) {
+      formError.value =
+        'Выберите «соединить» или «не соединять» по каждому узлу трека'
+      return
+    }
+  }
 
   let payload: GeoTrackPayload | null = null
   if (!trackAlreadyPublished) {
@@ -1776,7 +1804,10 @@ async function submitForm(): Promise<void> {
           }
         } else if (parsedFileGeometry.value !== null) {
           // Геометрию уже разобрал браузер: на сервер едет только она.
-          const segments = lineSegmentsOf(parsedFileGeometry.value)
+          // Узлы и длинные дубли учтены в `resolvedTrackSegments`.
+          const segments =
+            resolvedTrackSegments.value ??
+            lineSegmentsOf(parsedFileGeometry.value)
           payload.file = new File(
             [buildTrackKml(segments)],
             'track.kml',
@@ -1982,6 +2013,87 @@ const trackPointsForm = useGeoTrackPointsForm({
   getSourceFile: () => formFile.value,
   getSourceFormat: () => parsedFileGeometry.value?.format ?? 'kml',
 })
+/** Секции «Узлы трека»: контакты нового трека с существующими (25.12.2026). */
+const trackNodesForm = useGeoTrackNodesForm()
+
+/**
+ * Найти контакты нового трека с существующими одной сети и длинные дубли.
+ *
+ * Ищем только линейные объекты той же сети (`main`/`ski`): лыжня не
+ * привязывается к обычной дороге и наоборот. Существующие треки не
+ * меняются — результат нужен только для формы и правки геометрии нового.
+ */
+async function detectTrackNodes(): Promise<void> {
+  const geometry = parsedFileGeometry.value
+  if (
+    !formOpen.value ||
+    formKind.value !== 'track' ||
+    formMode.value !== 'create' ||
+    geometry === null
+  ) {
+    trackNodesSeq += 1
+    trackNodesForm.reset()
+    return
+  }
+  const segments = lineSegmentsOf(geometry)
+  if (segments.length === 0) {
+    trackNodesSeq += 1
+    trackNodesForm.reset()
+    return
+  }
+
+  const seq = ++trackNodesSeq
+  const network = trackNetworkForTypeCode(formTypeCode.value)
+  const lineCodes = lineTypes.value
+    .filter((type) => trackNetworkForTypeCode(type.code) === network)
+    .map((type) => type.code)
+  if (lineCodes.length === 0) {
+    trackNodesForm.setSource(segments, [], [], network)
+    return
+  }
+
+  trackNodesForm.checking = true
+  trackNodesForm.error = null
+  try {
+    const bbox = segmentsBBox(segments, 0.002)
+    const [collection, forks] = await Promise.all([
+      listGeoObjects(bbox, lineCodes, [], 'all'),
+      listGeoForks(bbox).catch(() => [] as GeoForkMarker[]),
+    ])
+    if (seq !== trackNodesSeq) return
+    const sources = existingTrackSourcesFromFeatures(
+      collection.features,
+      network,
+    )
+    const known = new Set(sources.map((source) => source.id))
+    const forkSources: TrackForkSource[] = forks
+      .filter((fork) => known.has(fork.trackId))
+      .map((fork) => ({
+        id: fork.id,
+        trackId: fork.trackId,
+        lat: fork.lat,
+        lng: fork.lng,
+      }))
+    trackNodesForm.setSource(segments, sources, forkSources, network)
+  } catch (error) {
+    if (seq !== trackNodesSeq) return
+    trackNodesForm.setSource(segments, [], [], network)
+    trackNodesForm.error =
+      error instanceof Error
+        ? error.message
+        : 'Не удалось найти узлы трека'
+  } finally {
+    if (seq === trackNodesSeq) trackNodesForm.checking = false
+  }
+}
+
+/** Смена сети (лыжня/обычный) меняет и существующие треки для контактов. */
+const trackNodesNetwork = computed(() =>
+  trackNetworkForTypeCode(formTypeCode.value),
+)
+watch([parsedFileGeometry, trackNodesNetwork, formOpen, formKind, formMode], () => {
+  void detectTrackNodes()
+})
 /** Для карты: черновые точки и раскрытая секция. */
 const draftPoints = computed(() => pointForm.draftPoints)
 const draftActiveIndex = computed(() => pointForm.draftActiveIndex)
@@ -1996,6 +2108,24 @@ const mapDraftActiveIndex = computed(() =>
     ? trackPointsForm.activeIndex
     : draftActiveIndex.value,
 )
+/**
+ * Геометрия нового трека после решений по узлам и замены длинных дублей.
+ * Пока узел не соединён, его вершина остаётся как была.
+ */
+const resolvedTrackSegments = computed<KmzPoint[][] | null>(() => {
+  const geometry = parsedFileGeometry.value
+  if (geometry === null) return null
+  const segments = lineSegmentsOf(geometry)
+  if (
+    formOpen.value &&
+    formKind.value === 'track' &&
+    formMode.value === 'create' &&
+    trackNodesForm.hasSource
+  ) {
+    return trackNodesForm.resolvedSegments
+  }
+  return segments
+})
 /** Добавляемый трек: его линия на карте и мини-картах до публикации. */
 const mapTrackLine = computed<{ lat: number; lng: number }[][] | null>(() => {
   if (
@@ -2005,8 +2135,7 @@ const mapTrackLine = computed<{ lat: number; lng: number }[][] | null>(() => {
   ) {
     return null
   }
-  const geometry = parsedFileGeometry.value
-  return geometry ? lineSegmentsOf(geometry) : null
+  return resolvedTrackSegments.value
 })
 /** Трек выбранной развилки, если он есть в текущем окне карты. */
 const forkTrackFeature = computed<GeoFeature | null>(() => {
@@ -2749,6 +2878,52 @@ async function closeRiddleSelected(): Promise<void> {
             @select="onSelect"
             @select-fork="onSelectFork"
           />
+        </template>
+      </div>
+
+      <!--
+        «Узлы трека» — контакты нового трека с существующими. После секций
+        точек: у каждой секции только «соединить» / «не соединять».
+      -->
+      <div
+        v-if="
+          formKind === 'track' &&
+          formMode === 'create' &&
+          (trackNodesForm.nodes.length > 0 || trackNodesForm.error !== null)
+        "
+        class="flex flex-col gap-2 text-sm"
+        data-test="geo-track-nodes-section"
+      >
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border bg-field/40 px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-field"
+          :aria-expanded="trackNodesOpen"
+          data-test="geo-track-nodes-toggle"
+          @click="trackNodesOpen = !trackNodesOpen"
+        >
+          <span class="text-muted">
+            Узлы трека ({{ trackNodesForm.nodes.length }})
+          </span>
+          <span class="text-xs text-muted" aria-hidden="true">
+            {{ trackNodesOpen ? '▾' : '▸' }}
+          </span>
+        </button>
+        <template v-if="trackNodesOpen">
+          <p
+            v-if="trackNodesForm.checking"
+            class="text-xs text-muted"
+            data-test="geo-form-track-nodes-checking"
+          >
+            Проверяю узлы трека…
+          </p>
+          <p
+            v-if="trackNodesForm.error"
+            class="text-xs text-danger"
+            data-test="geo-form-track-nodes-check-error"
+          >
+            {{ trackNodesForm.error }}
+          </p>
+          <GeoTrackNodesForm :form="trackNodesForm" />
         </template>
       </div>
 
