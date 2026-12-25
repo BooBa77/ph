@@ -25,9 +25,11 @@ import type { TrackElevation } from './track-elevation';
  *
  * Сравнение идёт по длине дуги: обе половины (или два сегмента) делятся
  * на одинаковое число долей длины и соответствующие точки сравниваются по
- * расстоянию на местности. Допуск — 20 м GPS-шума. Разница длин
- * допускается небольшая: не больше допуска или 2 % длины более длинного
- * сегмента — иначе это уже другой путь, а не повтор.
+ * расстоянию на местности. По решению владельца 25.12.2026 совпадающими
+ * считаются проходы, у которых **среднее** расстояние между линиями не
+ * больше 5 м. Разница длин допускается небольшая: не больше допуска или
+ * 2 % длины более длинного сегмента — иначе это уже другой путь, а не
+ * повтор.
  *
  * Высоты: функция параллельно ведёт массивы высот и возвращает их в том
  * же виде, что и сегменты (по массиву на сегмент). При обрезке до середины
@@ -36,15 +38,15 @@ import type { TrackElevation } from './track-elevation';
  * выдумываем. Если высоты не переданы, результат их не содержит.
  */
 
-/** Допуск GPS-шума при сравнении соответствующих точек, метров. */
-export const OUT_AND_BACK_TOLERANCE_M = 20;
+/** Среднее расстояние между линиями, при котором проход считается повтором. */
+export const OUT_AND_BACK_TOLERANCE_M = 5;
 
 /** Допустимая разница длин двух проходов одного пути (доля длины). */
 export const OUT_AND_BACK_LENGTH_RATIO = 0.02;
 
 /**
  * Минимальная длина сегмента или петли, которую вообще имеет смысл
- * сравнивать: короче 2×20 м — это шум, а не маршрут «туда-обратно».
+ * сравнивать: короче 2×5 м — это шум, а не маршрут «туда-обратно».
  */
 export const OUT_AND_BACK_MIN_LENGTH_M = 2 * OUT_AND_BACK_TOLERANCE_M;
 
@@ -199,6 +201,7 @@ function halvesMatchReverse(
 ): boolean {
   const total = cumulative[cumulative.length - 1] ?? 0;
   const half = total / 2;
+  let distanceSum = 0;
   for (let step = 0; step <= OUT_AND_BACK_SAMPLES; step += 1) {
     const fraction = step / OUT_AND_BACK_SAMPLES;
     const first = pointAtDistance(
@@ -213,11 +216,11 @@ function halvesMatchReverse(
       cumulative,
       total - half * fraction,
     );
-    if (distanceMeters(first.point, second.point) > OUT_AND_BACK_TOLERANCE_M) {
-      return false;
-    }
+    distanceSum += distanceMeters(first.point, second.point);
   }
-  return true;
+  return (
+    distanceSum / (OUT_AND_BACK_SAMPLES + 1) <= OUT_AND_BACK_TOLERANCE_M
+  );
 }
 
 /**
@@ -286,6 +289,7 @@ function isReverseRepeat(later: Segment, earlier: Segment): boolean {
   );
   if (Math.abs(laterLength - earlierLength) > lengthTolerance) return false;
 
+  let distanceSum = 0;
   for (let step = 0; step <= OUT_AND_BACK_SAMPLES; step += 1) {
     const fraction = step / OUT_AND_BACK_SAMPLES;
     const forward = pointAtDistance(
@@ -300,11 +304,11 @@ function isReverseRepeat(later: Segment, earlier: Segment): boolean {
       laterCumulative,
       laterLength * (1 - fraction),
     );
-    if (distanceMeters(forward.point, backward.point) > OUT_AND_BACK_TOLERANCE_M) {
-      return false;
-    }
+    distanceSum += distanceMeters(forward.point, backward.point);
   }
-  return true;
+  return (
+    distanceSum / (OUT_AND_BACK_SAMPLES + 1) <= OUT_AND_BACK_TOLERANCE_M
+  );
 }
 
 /**

@@ -190,6 +190,93 @@ describe('buildTopologyGraph', () => {
     expect(degree(graph, nodeIndex(graph, [1, 0]))).toBe(2);
   });
 
+  it('дубль вдоль принятого трека не добавляет узлов и рёбер', () => {
+    const base: TopologyTrackInput = {
+      id: 'a',
+      typeId: '1',
+      typeCode: 'trail',
+      lines: [
+        [
+          [0, 0],
+          [0.5, 0],
+          [1, 0],
+        ],
+      ],
+    };
+    const duplicate: TopologyTrackInput = {
+      id: 'b',
+      typeId: '1',
+      typeCode: 'trail',
+      lines: [
+        [
+          [0, 0],
+          [0.25, 0],
+          [0.75, 0],
+          [1, 0],
+        ],
+      ],
+    };
+
+    const graph = buildTopologyGraph([base]);
+    expect(buildTopologyGraph([base, duplicate])).toEqual(graph);
+    expect(buildTopologyGraph([duplicate, base])).toEqual(graph);
+    expect(graph.nodes).toHaveLength(2);
+    expect(graph.edges).toHaveLength(1);
+    expect(graph.edges[0]!.nodeA).not.toBe(graph.edges[0]!.nodeB);
+  });
+
+  it('наложившийся участок игнорируется, а новый сегмент в сторону остаётся', () => {
+    const graph = buildTopologyGraph([
+      line('base', '1', [
+        [0, 0],
+        [4, 0],
+      ]),
+      line('branch', '1', [
+        [2, 0],
+        [4, 0],
+        [4, 2],
+      ]),
+    ]);
+
+    expect(graph.nodes).toHaveLength(3);
+    expect(graph.edges).toHaveLength(2);
+    // Точка стыка на середине старого трека не появилась: дубль её не режет.
+    expect(nodeIndex(graph, [2, 0])).toBe(-1);
+    expect(nodeIndex(graph, [4, 0])).toBeGreaterThanOrEqual(0);
+    expect(nodeIndex(graph, [4, 2])).toBeGreaterThanOrEqual(0);
+  });
+
+  it('старший трек задаёт тип ребра при полном наложении', () => {
+    const older: TopologyTrackInput = {
+      id: 'z',
+      typeId: '2',
+      typeCode: 'trail',
+      priority: 1,
+      lines: [
+        [
+          [0, 0],
+          [2, 0],
+        ],
+      ],
+    };
+    const newer: TopologyTrackInput = {
+      id: 'a',
+      typeId: '1',
+      typeCode: 'trail',
+      priority: 2,
+      lines: [
+        [
+          [0, 0],
+          [2, 0],
+        ],
+      ],
+    };
+    const graph = buildTopologyGraph([newer, older]);
+    expect(graph.edges).toHaveLength(1);
+    expect(graph.edges[0]!.typeId).toBe('2');
+    expect(buildTopologyGraph([older, newer])).toEqual(graph);
+  });
+
   it('порядок треков не меняет итог', () => {
     const tracks = [
       line('a', '1', [

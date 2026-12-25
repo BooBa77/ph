@@ -27,6 +27,7 @@ interface TopologyObjectRow {
   type_id: string;
   type_code: string;
   geojson: string;
+  approved_at: string | Date;
 }
 
 interface InsertedNodeRow {
@@ -67,7 +68,8 @@ export class TopologyService {
 
     const rows = await manager.query<TopologyObjectRow[]>(
       `SELECT g.id::text AS id, g.type_id::text AS type_id,
-              t.code AS type_code, ST_AsGeoJSON(g.geom) AS geojson
+              t.code AS type_code, ST_AsGeoJSON(g.geom) AS geojson,
+              g.approved_at AS approved_at
          FROM geo_objects g
          JOIN geo_types t ON t.id = g.type_id
         WHERE g.approved_at IS NOT NULL
@@ -84,6 +86,9 @@ export class TopologyService {
         typeId: row.type_id,
         typeCode: row.type_code,
         lines,
+        // Принятый раньше трек старше: наложившиеся вершины нового трека
+        // не меняют уже собранную топологию.
+        priority: new Date(row.approved_at).getTime(),
       });
     }
 

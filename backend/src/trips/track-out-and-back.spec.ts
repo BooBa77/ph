@@ -71,9 +71,10 @@ describe('track-out-and-back', () => {
     expect(result.segments).toEqual([[A, B, C]]);
   });
 
-  it('шум в пределах допуска не мешает свернуть возврат', () => {
-    // Возвращается почти в ту же точку: ~5 м в сторону, это меньше 20 м.
-    const noisyStart: NakartePoint = { lat: A.lat + 0.00005, lng: A.lng };
+  it('шум в пределах среднего допуска 5 м не мешает свернуть возврат', () => {
+    // Возвращается почти в ту же точку: ~3,3 м в сторону, среднее
+    // расстояние между линиями меньше 5 м.
+    const noisyStart: NakartePoint = { lat: A.lat + 0.00003, lng: A.lng };
     const result = collapseOutAndBack([[A, B, noisyStart]]);
     expect(result.segments).toHaveLength(1);
     expect(result.segments[0]!.length).toBeLessThan(3);
@@ -81,6 +82,19 @@ describe('track-out-and-back', () => {
     const end = result.segments[0]![result.segments[0]!.length - 1]!;
     expect(distanceMeters(end, B)).toBeLessThan(20);
     expect(result.segments[0]![0]).toEqual(A);
+  });
+
+  it('возврат на средней дистанции больше 5 м — это уже другой путь', () => {
+    // Вторая половина сдвинута на ~7,8 м по долготе: среднее больше 5 м.
+    const shifted: NakartePoint = { lat: A.lat, lng: A.lng + 0.0001 };
+    const result = collapseOutAndBack([[A, B, shifted]]);
+    expect(result.segments[0]).toHaveLength(3);
+  });
+
+  it('среднее по линии укладывается в 5 м при сдвиге 3,3 м', () => {
+    const shifted: NakartePoint = { lat: A.lat + 0.00003, lng: A.lng };
+    const result = collapseOutAndBack([[A, B, shifted]]);
+    expect(result.segments[0]!.length).toBeLessThan(3);
   });
 
   it('возврат в другое место — это не повтор, линия остаётся', () => {

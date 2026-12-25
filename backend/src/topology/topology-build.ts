@@ -25,6 +25,12 @@ export interface TopologyTrackInput {
   typeCode: string;
   /** Компоненты геометрии: LineString или MultiLineString. */
   lines: TopologyPoint[][];
+  /**
+   * Порядок старшинства при наложении: у принятого раньше трека меньшее
+   * значение. Без него порядок задаёт id (так чистый тест не зависит от
+   * порядка массива).
+   */
+  priority?: number;
 }
 
 export interface TopologyNodeDraft {
@@ -154,17 +160,37 @@ export function buildTopologyGraph(
   const lines: PreparedLine[] = [];
   const linesByNetwork = new Map<TopologyNetwork, number[]>();
 
-  for (const track of tracks) {
+  // Сначала старшие треки: их геометрия остаётся в графе, а участки младших,
+  // наложившиеся на неё, не добавляют ни новых рёбер, ни лишних узлов.
+  const orderedTracks = [...tracks].sort(compareTracks);
+  const acceptedByNetwork = new Map<TopologyNetwork, TopologyPoint[][]>();
+
+  for (const track of orderedTracks) {
     const network = topologyNetworkForTypeCode(track.typeCode);
+    const accepted = acceptedByNetwork.get(network) ?? [];
+    acceptedByNetwork.set(network, accepted);
+    const normalizedLines: TopologyPoint[][] = [];
+    const additions: PreparedLine[] = [];
+
     for (const rawLine of track.lines) {
       const points = normalizeLine(rawLine);
       if (points.length < 2) continue;
+      normalizedLines.push(points);
+      for (const piece of subtractCoveredLine(points, accepted)) {
+        additions.push({ network, typeId: track.typeId, points: piece });
+      }
+    }
+
+    for (const addition of additions) {
       const lineIndex = lines.length;
-      lines.push({ network, typeId: track.typeId, points });
+      lines.push(addition);
       const indexes = linesByNetwork.get(network) ?? [];
       indexes.push(lineIndex);
       linesByNetwork.set(network, indexes);
     }
+    // Для следующих треков покрытием считаем всю геометрию уже принятых,
+    // даже ту, что сама была закрыта более старшим треком.
+    accepted.push(...normalizedLines);
   }
 
   const splits: SplitPoint[][] = lines.map(() => []);
@@ -281,6 +307,161 @@ export function buildTopologyGraph(
   }
 
   return canonicalize(nodes, edges);
+}
+
+/** Детерминированный порядок треков: старшинство, затем id и геометрия. */
+function compareTracks(
+  first: TopologyTrackInput,
+  second: TopologyTrackInput,
+): number {
+  const firstPriority = first.priority ?? 0;
+  const secondPriority = second.priority ?? 0;
+  if (firstPriority !== secondPriority) return firstPriority - secondPriority;
+  const byId = first.id.localeCompare(second.id);
+  if (byId !== 0) return byId;
+  return JSON.stringify(first.lines).localeCompare(JSON.stringify(second.lines));
+}
+
+interface ParamInterval {
+  start: number;
+  end: number;
+}
+
+/**
+ * Вычесть из линии участки, уже занятые старшими треками.
+ *
+ * Наложившиеся вершины младшего трека, которые не добавляют новый сегмент
+ * в сторону, не попадают в граф: они не создают ни лишних узлов, ни
+ * задвоенных рёбер. Открытые куски линии остаются, а точки стыка с уже
+ * принятой линией потом станут узлами на пересечении.
+ */
+function subtractCoveredLine(
+  line: readonly TopologyPoint[],
+  covers: readonly (readonly TopologyPoint[])[],
+): TopologyPoint[][] {
+  if (covers.length === 0) return [line.map((point) => [...point])];
+
+  const result: TopologyPoint[][] = [];
+  let current: TopologyPoint[] = [];
+  const flush = (): void => {
+    const cleaned = dedupeConsecutive(current);
+    if (cleaned.length >= 2) result.push(cleaned);
+    current = [];
+  };
+  const append = (start: TopologyPoint, end: TopologyPoint): void => {
+    const previous = current[current.length - 1];
+    if (previous === undefined || !samePoint(previous, start)) {
+      flush();
+      current = [start, end];
+    } else {
+      current.push(end);
+    }
+  };
+
+  for (let segmentIndex = 0; segmentIndex + 1 < line.length; segmentIndex += 1) {
+    const a = line[segmentIndex]!;
+    const b = line[segmentIndex + 1]!;
+    const intervals: ParamInterval[] = [];
+    for (const cover of covers) {
+      for (let index = 0; index + 1 < cover.length; index += 1) {
+        const interval = collinearOverlapInterval(
+          a,
+          b,
+          cover[index]!,
+          cover[index + 1]!,
+        );
+        if (interval !== null) intervals.push(interval);
+      }
+    }
+    const uncovered = complementIntervals(mergeIntervals(intervals));
+    if (uncovered.length === 0) {
+      flush();
+      continue;
+    }
+    for (let index = 0; index < uncovered.length; index += 1) {
+      const interval = uncovered[index]!;
+      const startPoint = interpolatePoint(a, b, interval.start);
+      const endPoint = interpolatePoint(a, b, interval.end);
+      append(startPoint, endPoint);
+      if (interval.end < 1 - PARAM_EPS) flush();
+    }
+  }
+  flush();
+  return result;
+}
+
+/** Пересечение двух коллинеарных отрезков как интервал параметра первой линии. */
+function collinearOverlapInterval(
+  a: TopologyPoint,
+  b: TopologyPoint,
+  c: TopologyPoint,
+  d: TopologyPoint,
+): ParamInterval | null {
+  const rx = b[0] - a[0];
+  const ry = b[1] - a[1];
+  const sx = d[0] - c[0];
+  const sy = d[1] - c[1];
+  const rLength = Math.hypot(rx, ry);
+  const sLength = Math.hypot(sx, sy);
+  if (rLength === 0 || sLength === 0) return null;
+
+  // Не параллельны — это обычное пересечение, его обработает сборка узлов.
+  if (Math.abs(rx * sy - ry * sx) > rLength * sLength * 1e-12) return null;
+
+  // Вторая линия не лежит на прямой первой.
+  const distance = Math.abs((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / rLength;
+  if (distance > COORD_EPS) return null;
+
+  const project = (point: TopologyPoint): number =>
+    ((point[0] - a[0]) * rx + (point[1] - a[1]) * ry) / (rLength * rLength);
+  const t1 = project(c);
+  const t2 = project(d);
+  const start = Math.max(0, Math.min(t1, t2));
+  const end = Math.min(1, Math.max(t1, t2));
+  if (end - start <= PARAM_EPS) return null;
+  return { start, end };
+}
+
+function mergeIntervals(intervals: readonly ParamInterval[]): ParamInterval[] {
+  const sorted = [...intervals]
+    .filter((interval) => interval.end - interval.start > PARAM_EPS)
+    .sort((first, second) => first.start - second.start);
+  const result: ParamInterval[] = [];
+  for (const interval of sorted) {
+    const previous = result[result.length - 1];
+    if (previous && interval.start <= previous.end + PARAM_EPS) {
+      previous.end = Math.max(previous.end, interval.end);
+    } else {
+      result.push({ ...interval });
+    }
+  }
+  return result;
+}
+
+function complementIntervals(
+  intervals: readonly ParamInterval[],
+): ParamInterval[] {
+  const result: ParamInterval[] = [];
+  let cursor = 0;
+  for (const interval of intervals) {
+    if (interval.start > cursor + PARAM_EPS) {
+      result.push({ start: cursor, end: interval.start });
+    }
+    cursor = Math.max(cursor, interval.end);
+  }
+  if (cursor < 1 - PARAM_EPS) result.push({ start: cursor, end: 1 });
+  return result;
+}
+
+function interpolatePoint(
+  a: TopologyPoint,
+  b: TopologyPoint,
+  t: number,
+): TopologyPoint {
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+  ];
 }
 
 /** Сортировать разрезы линии и схлопнуть повтор одной и той же точки. */
