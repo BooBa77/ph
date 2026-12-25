@@ -2887,7 +2887,7 @@ async function closeRiddleSelected(): Promise<void> {
         -->
         <div
           v-show="fullscreen"
-          class="absolute left-2 top-20 z-[1100] flex max-h-[calc(100vh-6rem)] w-[calc(100%-1rem)] max-w-96 flex-col gap-2 overflow-auto md:left-3"
+          class="absolute left-2 top-20 z-[1100] flex max-h-[calc(100vh-6rem)] w-[calc(100%-1rem)] max-w-[48rem] flex-col gap-2 overflow-auto md:left-3"
           data-test="geo-fullscreen-panel"
         >
           <div

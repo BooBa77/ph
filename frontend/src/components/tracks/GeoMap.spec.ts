@@ -1,4 +1,4 @@
-﻿import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GeoFeature, GeoForkMarker } from '@/types/geo'
@@ -418,7 +418,9 @@ describe('GeoMap', () => {
   it('мини-карта точки: ниже обычной, без зума, слоёв и кнопки полного экрана', () => {
     const wrapper = mount(GeoMap, { props: { features: [], mini: true } })
 
-    expect(wrapper.find('[data-test="geo-map"]').classes()).toContain('h-44')
+    expect(wrapper.find('[data-test="geo-map"]').classes()).toContain(
+      'aspect-square',
+    )
     expect(wrapper.find('[data-test="geo-fullscreen"]').exists()).toBe(false)
     expect(leaflet.L.control.layers).not.toHaveBeenCalled()
     expect(leaflet.L.map).toHaveBeenCalledWith(

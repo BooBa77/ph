@@ -813,6 +813,7 @@ describe('TracksView', () => {
     expect(panel.exists()).toBe(true)
     expect(panel.find('[data-test="geo-filter"]').exists()).toBe(true)
     const fullscreenPanel = wrapper.find('[data-test="geo-fullscreen-panel"]')
+    expect(fullscreenPanel.classes()).toContain('max-w-[48rem]')
     expect(
       fullscreenPanel.find('[data-test="geo-export-block"]').text(),
     ).toContain('Скачать карту')

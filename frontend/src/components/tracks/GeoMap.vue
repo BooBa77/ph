@@ -545,7 +545,7 @@ watch(
       props.fullscreen
         ? 'relative h-full w-full overflow-hidden bg-surface'
         : props.mini
-          ? 'relative h-44 w-full overflow-hidden rounded-xl border border-border bg-surface'
+          ? 'relative mx-auto aspect-square w-full max-w-[32rem] overflow-hidden rounded-xl border border-border bg-surface'
           : 'relative h-[28rem] w-full overflow-hidden rounded-xl border border-border bg-surface'
     "
     data-test="geo-map"
